@@ -6,6 +6,7 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   android: { allowMixedContent: true },
   server: { androidScheme: 'https', cleartext: true },
+  plugins: { CapacitorHttp: { enabled: true } },
 };
 
 export default config;

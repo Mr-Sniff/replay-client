@@ -1,0 +1,81 @@
+/** User settings, persisted with @capacitor/preferences. */
+
+import { Preferences } from '@capacitor/preferences';
+import type { NetworkState } from '../native/player';
+import type { TranscodeFormat } from '../api/subsonic';
+
+const SETTINGS_KEY = 'rp.settings.v1';
+
+export interface Settings {
+  replayGain: 'off' | 'track' | 'album';
+  preampDb: number;
+  wifiFormat: TranscodeFormat;
+  mobileFormat: TranscodeFormat;
+  scrobble: boolean;
+  scrobblePercent: number;
+  scrobbleMaxSeconds: number;
+  wifiOnly: boolean;
+  limitBytes: number;
+  deviceName: string;
+}
+
+export function defaultSettings(): Settings {
+  return {
+    replayGain: 'off',
+    preampDb: 0,
+    wifiFormat: 'original',
+    mobileFormat: 'opus-128',
+    scrobble: true,
+    scrobblePercent: 50,
+    scrobbleMaxSeconds: 240,
+    wifiOnly: true,
+    limitBytes: 0,
+    deviceName: 'my phone',
+  };
+}
+
+export const LIMIT_PRESETS: { value: number; label: string }[] = [
+  { value: 0, label: 'No limit' },
+  { value: 1 * 1024 ** 3, label: '1 GB' },
+  { value: 2 * 1024 ** 3, label: '2 GB' },
+  { value: 5 * 1024 ** 3, label: '5 GB' },
+  { value: 10 * 1024 ** 3, label: '10 GB' },
+  { value: 25 * 1024 ** 3, label: '25 GB' },
+  { value: 50 * 1024 ** 3, label: '50 GB' },
+];
+
+class SettingsStore {
+  ready = $state(false);
+  s = $state<Settings>(defaultSettings());
+  /** Bumped on every save so the app can push the config to the player. */
+  rev = $state(0);
+
+  async init(): Promise<void> {
+    try {
+      const { value } = await Preferences.get({ key: SETTINGS_KEY });
+      if (value) {
+        const saved = JSON.parse(value) as Partial<Settings>;
+        this.s = { ...defaultSettings(), ...saved };
+      }
+    } catch {
+      // keep defaults
+    }
+    this.ready = true;
+  }
+
+  async patch(partial: Partial<Settings>): Promise<void> {
+    this.s = { ...this.s, ...partial };
+    this.rev += 1;
+    try {
+      await Preferences.set({ key: SETTINGS_KEY, value: JSON.stringify(this.s) });
+    } catch {
+      // ignore
+    }
+  }
+
+  formatFor(network: NetworkState): TranscodeFormat {
+    return network.wifi ? this.s.wifiFormat : this.s.mobileFormat;
+  }
+}
+
+export const settings = new SettingsStore();

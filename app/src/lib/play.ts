@@ -1,0 +1,134 @@
+/** Playback and download actions shared by all screens. */
+
+import { ReplayPlayer } from './native/player';
+import type { DownloadGroup, TrackItem } from './native/player';
+import type { Album, Song } from './api/subsonic';
+import { auth } from './stores/auth.svelte';
+import { settings } from './stores/settings.svelte';
+import { player } from './stores/player.svelte';
+import { library } from './stores/library.svelte';
+import { downloads } from './stores/downloads.svelte';
+import { toast } from './stores/toast.svelte';
+import { friendlyError } from './api/subsonic';
+
+export function trackOf(song: Song): TrackItem {
+  return auth.require().toTrackItem(song, settings.formatFor(player.network));
+}
+
+export function tracksOf(songs: Song[]): TrackItem[] {
+  return songs.map(trackOf);
+}
+
+/** Play a list; startIndex picks the song, shuffle true randomises the order. */
+export async function playSongs(
+  songs: Song[],
+  startIndex = 0,
+  opts: { shuffle?: boolean; reason?: 'clickrow' | 'trackdone' | 'appload' } = {},
+): Promise<void> {
+  if (!songs.length) return;
+  try {
+    await ReplayPlayer.setQueue({
+      items: tracksOf(songs),
+      startIndex: Math.max(0, Math.min(songs.length - 1, startIndex)),
+      shuffle: opts.shuffle ?? false,
+      reason: opts.reason ?? 'clickrow',
+    });
+  } catch (err) {
+    toast.error(friendlyError(err));
+  }
+}
+
+export async function shuffleSongs(songs: Song[]): Promise<void> {
+  if (!songs.length) return;
+  await playSongs(songs, Math.floor(Math.random() * songs.length), { shuffle: true });
+}
+
+export async function playNext(songs: Song[]): Promise<void> {
+  if (!songs.length) return;
+  try {
+    await ReplayPlayer.addNext({ items: tracksOf(songs) });
+    toast.show(songs.length === 1 ? 'Playing next' : `${songs.length} songs play next`);
+  } catch (err) {
+    toast.error(friendlyError(err));
+  }
+}
+
+export async function addToQueue(songs: Song[]): Promise<void> {
+  if (!songs.length) return;
+  try {
+    await ReplayPlayer.addToQueue({ items: tracksOf(songs) });
+    toast.show(songs.length === 1 ? 'Added to queue' : `${songs.length} songs added to queue`);
+  } catch (err) {
+    toast.error(friendlyError(err));
+  }
+}
+
+export async function setSongStar(song: Song, starred: boolean): Promise<void> {
+  const client = auth.require();
+  if (starred) await client.star({ id: song.id });
+  else await client.unstar({ id: song.id });
+  song.starred = starred ? new Date().toISOString() : undefined;
+  library.setStar(song.id, starred);
+}
+
+export async function setAlbumStar(album: Album, starred: boolean): Promise<void> {
+  const client = auth.require();
+  if (starred) await client.star({ albumId: album.id });
+  else await client.unstar({ albumId: album.id });
+  album.starred = starred ? new Date().toISOString() : undefined;
+  library.setStar(album.id, starred);
+}
+
+export async function rateSong(song: Song, rating: number): Promise<void> {
+  await auth.require().setRating(song.id, rating);
+  song.userRating = rating;
+}
+
+export async function addSongToPlaylist(playlistId: string, songId: string): Promise<void> {
+  await auth.require().updatePlaylist({ playlistId, addSongIds: [songId] });
+}
+
+export async function downloadSongs(songs: Song[], group: DownloadGroup): Promise<void> {
+  if (!songs.length) return;
+  try {
+    await ReplayPlayer.download({ items: tracksOf(songs), group });
+    toast.show(`Downloading ${group.name}`);
+  } catch (err) {
+    toast.error(friendlyError(err));
+  }
+}
+
+export async function downloadAlbum(album: Album): Promise<void> {
+  if (!album.song?.length) {
+    try {
+      const full = await auth.require().getAlbum(album.id);
+      album.song = full.song;
+    } catch (err) {
+      toast.error(friendlyError(err));
+      return;
+    }
+  }
+  if (!album.song?.length) return;
+  await downloadSongs(album.song, { type: 'album', id: album.id, name: album.name });
+}
+
+export async function downloadPlaylist(
+  playlistId: string,
+  name: string,
+  songs: Song[],
+): Promise<void> {
+  await downloadSongs(songs, { type: 'playlist', id: playlistId, name });
+}
+
+export async function downloadTrack(song: Song): Promise<void> {
+  await downloadSongs([song], { type: 'track', id: song.id, name: song.title });
+}
+
+export async function removeDownloads(ids: string[]): Promise<void> {
+  try {
+    await ReplayPlayer.deleteDownloads({ ids });
+    await downloads.refresh();
+  } catch (err) {
+    toast.error(friendlyError(err));
+  }
+}
