@@ -1,0 +1,186 @@
+/*
+ * Bridge contract between the Svelte interface and the native player.
+ *
+ * Android: Kotlin Capacitor plugin "ReplayPlayer" (android/app/src/main/java/dev/replay/player/),
+ *          Media3 ExoPlayer in a MediaSessionService. The native side owns the queue, playback,
+ *          tracking, scrobbling and downloads, so everything keeps working with the screen off
+ *          (the WebView is throttled in the background and must not be relied on).
+ * Browser (npm run dev): web fallback in ./player-web.ts using an <audio> element, same API.
+ *
+ * Keep this file the single source of truth. Change it first, then both implementations.
+ */
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+
+/* ---------- tracking (format = ../../../../../replay-tracker/EVENTS.md) ---------- */
+
+export type ReasonStart = 'trackdone' | 'fwdbtn' | 'backbtn' | 'clickrow' | 'appload' | 'remote' | 'unknown';
+export type ReasonEnd = 'trackdone' | 'fwdbtn' | 'backbtn' | 'endplay' | 'pause-timeout' | 'appclose' | 'unknown';
+
+/** One play, exactly the EVENTS.md v1 record plus local-only fields prefixed with "local". */
+export interface PlayEvent {
+  id: string;                 // ULID made on the device
+  device: string;             // from configure().deviceName, default Build.MODEL
+  source: 'player-android' | 'player-desktop' | 'player-web';
+  player: string;             // "Replay Player"
+  start: string;              // ISO UTC, when this song started playing
+  end: string | null;         // ISO UTC, null while still in progress
+  msPlayed: number;           // time actually playing, pauses excluded
+  reasonStart: ReasonStart;
+  reasonEnd: ReasonEnd | null; // null while in progress
+  seeks: number;
+  offline: boolean;           // no validated network connection when the play started or ended
+  shuffle: boolean;
+  track: {
+    title: string;
+    artist: string;
+    album: string;
+    durationMs: number;
+    navidromeId: string;
+  };
+  /* local-only, not sent to Replay */
+  localFromDownload: boolean; // played from a downloaded file
+  localScrobbled: boolean;    // Navidrome scrobble (submission=true) was accepted
+  localSynced: boolean;       // uploaded to Replay (always false until the Replay integration exists)
+}
+
+/* ---------- queue and playback ---------- */
+
+export interface TrackItem {
+  id: string;                 // Navidrome song id
+  title: string;
+  artist: string;
+  album: string;
+  albumId?: string;
+  artistId?: string;
+  durationMs: number;
+  coverUrl?: string;          // full getCoverArt URL incl. auth (used for notification artwork)
+  streamUrl: string;          // full stream.view URL incl. auth and transcoding params
+  downloadUrl?: string;       // full download.view URL (original file), used by download()
+  suffix?: string;            // original file extension, e.g. "flac"
+  replayGainTrack?: number;   // dB, from OpenSubsonic replayGain.trackGain
+  replayGainAlbum?: number;   // dB, from OpenSubsonic replayGain.albumGain
+  starred?: boolean;
+}
+
+export type RepeatMode = 'off' | 'all' | 'one';
+
+export interface PlayerState {
+  playing: boolean;
+  buffering: boolean;
+  index: number;              // index of current item in the queue (play order), -1 if empty
+  current: TrackItem | null;
+  positionMs: number;
+  durationMs: number;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  fromDownload: boolean;      // current item plays from a local file
+  error?: string;             // last playback error, cleared on next successful play
+}
+
+export interface QueueState {
+  items: TrackItem[];         // in play order (shuffle applied)
+  index: number;
+}
+
+export interface PlayerConfig {
+  server: string;             // e.g. "https://music.example.com" (no trailing slash)
+  user: string;
+  token: string;              // md5(password + salt)
+  salt: string;
+  client: string;             // "replay-player"
+  deviceName?: string;
+  scrobble: boolean;          // send Navidrome scrobbles
+  scrobblePercent: number;    // scrobble once msPlayed >= this % of duration (default 50) ...
+  scrobbleMaxSeconds: number; // ... or this many seconds (default 240), whichever comes first; min 30 s
+  replayGain: 'off' | 'track' | 'album';
+  replayGainPreampDb: number; // default 0
+}
+
+/* ---------- downloads ---------- */
+
+export type DownloadStatus = 'queued' | 'downloading' | 'done' | 'failed';
+
+export interface DownloadedTrack {
+  id: string;
+  status: DownloadStatus;
+  bytes: number;
+  totalBytes: number;         // 0 if unknown
+  error?: string;
+  item: TrackItem;            // metadata saved at download time (for offline browsing)
+  coverPath?: string;         // local file path of the cover, use Capacitor.convertFileSrc()
+  groups: DownloadGroup[];    // albums/playlists this track was downloaded as part of
+  addedAt: string;            // ISO
+}
+
+export interface DownloadGroup {
+  type: 'album' | 'playlist' | 'track';
+  id: string;
+  name: string;
+}
+
+export interface DownloadSettings {
+  wifiOnly: boolean;          // default true
+  limitBytes: number;         // 0 = no limit; new downloads fail with "storage limit" when full
+}
+
+export interface NetworkState {
+  online: boolean;            // validated internet connection
+  wifi: boolean;              // unmetered (wifi/ethernet)
+}
+
+/* ---------- plugin ---------- */
+
+export interface ReplayPlayerPlugin {
+  configure(config: PlayerConfig): Promise<void>;
+
+  /** Replace the queue and start playing items[startIndex]. reason is recorded as reasonStart. */
+  setQueue(opts: { items: TrackItem[]; startIndex: number; startPositionMs?: number; shuffle?: boolean; reason?: ReasonStart }): Promise<void>;
+  play(): Promise<void>;
+  pause(): Promise<void>;
+  toggle(): Promise<void>;
+  next(): Promise<void>;                          // reasonEnd/reasonStart = fwdbtn
+  previous(): Promise<void>;                      // restarts the song if position > 3 s, else previous item; backbtn
+  seekTo(opts: { positionMs: number }): Promise<void>;
+  skipTo(opts: { index: number }): Promise<void>; // tap in queue: reasonEnd fwdbtn, reasonStart clickrow
+  addNext(opts: { items: TrackItem[] }): Promise<void>;
+  addToQueue(opts: { items: TrackItem[] }): Promise<void>;
+  removeAt(opts: { index: number }): Promise<void>;
+  move(opts: { from: number; to: number }): Promise<void>;
+  clearQueue(): Promise<void>;                    // ends the current play with endplay
+  setShuffle(opts: { enabled: boolean }): Promise<void>;
+  setRepeat(opts: { mode: RepeatMode }): Promise<void>;
+  getState(): Promise<PlayerState>;
+  getQueue(): Promise<QueueState>;
+
+  /** Plays, newest first. Includes the in-progress play (end === null) at the top if any. */
+  getPlays(opts: { limit: number; beforeStart?: string; sinceStart?: string }): Promise<{ plays: PlayEvent[] }>;
+  deletePlay(opts: { id: string }): Promise<void>;
+  clearPlays(): Promise<void>;
+  /** Pending Navidrome scrobbles that failed and will be retried when online. */
+  getScrobbleQueue(): Promise<{ pending: number }>;
+
+  download(opts: { items: TrackItem[]; group: DownloadGroup }): Promise<void>;
+  getDownloads(): Promise<{ tracks: DownloadedTrack[]; usedBytes: number; freeBytes: number }>;
+  deleteDownloads(opts: { ids: string[] }): Promise<void>;
+  deleteAllDownloads(): Promise<void>;
+  setDownloadSettings(settings: DownloadSettings): Promise<void>;
+  getDownloadSettings(): Promise<DownloadSettings>;
+
+  getNetwork(): Promise<NetworkState>;
+  /** Dominant colours of an image (any URL or local path), via androidx.palette. Up to 5 hex strings, vivid first. */
+  getImageColors(opts: { url: string }): Promise<{ colors: string[] }>;
+
+  /** 'state': on every change and every 1 s while playing. */
+  addListener(event: 'state', fn: (s: PlayerState) => void): Promise<PluginListenerHandle>;
+  /** 'queue': whenever the queue or its order changes. */
+  addListener(event: 'queue', fn: (q: QueueState) => void): Promise<PluginListenerHandle>;
+  /** 'play': a play record was opened, updated (every 10 s) or closed. */
+  addListener(event: 'play', fn: (p: PlayEvent) => void): Promise<PluginListenerHandle>;
+  /** 'downloads': progress or status change of a download. */
+  addListener(event: 'downloads', fn: (d: { track: DownloadedTrack }) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'network', fn: (n: NetworkState) => void): Promise<PluginListenerHandle>;
+}
+
+export const ReplayPlayer = registerPlugin<ReplayPlayerPlugin>('ReplayPlayer', {
+  web: () => import('./player-web').then((m) => new m.ReplayPlayerWeb()),
+});
