@@ -11,7 +11,13 @@ buildscript {
         classpath 'com.google.gms:google-services:4.5.0'
 
         // NOTE: Do not place your application dependencies here; they belong
-        // in the individual module build.gradle files
+        // in the individual module build.gradle files.
+        //
+        // Kotlin: AGP 9.0+ has built-in Kotlin support (KGP 2.2.10), so the
+        // org.jetbrains.kotlin.android plugin must NOT be applied: it fails with
+        // "The 'org.jetbrains.kotlin.android' plugin is no longer required for
+        // Kotlin support since AGP 9.0". Kotlin sources under src/main/java are
+        // compiled automatically with jvmTarget = targetCompatibility (Java 21).
     }
 }
 

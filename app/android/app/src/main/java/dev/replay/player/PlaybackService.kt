@@ -1,0 +1,744 @@
+package dev.replay.player
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import kotlin.math.pow
+
+/**
+ * The native player. Owns one ExoPlayer plus a MediaSession, which gives the notification,
+ * lock screen, Bluetooth/headset buttons and audio focus. All queue operations, tracking and
+ * downloads keep running when the WebView is gone.
+ */
+class PlaybackService : MediaSessionService() {
+
+    companion object {
+        @Volatile
+        var instance: PlaybackService? = null
+            private set
+    }
+
+    private lateinit var player: ExoPlayer
+    private lateinit var session: MediaSession
+    private lateinit var db: Db
+    private lateinit var tracker: PlayTracker
+    private lateinit var scrobbler: Scrobbler
+
+    @Volatile
+    private var config = PlayerConfig()
+    private var lastError: String? = null
+    private var lastTrack: TrackItem? = null
+
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Set while replace-the-queue commands are running, so their transitions are not tracked. */
+    private var suppressTransition = false
+    private var suppressAutoRecord = false
+    private var ignoreNextSeek = false
+    private var pendingStartReason: ReasonStart? = null
+    private var pendingEndReason: ReasonEnd? = null
+    private var lastMediaIndex = -1
+
+    private val networkListener: (NetworkState) -> Unit = { state ->
+        if (state.online) scrobbler.retryPending()
+        emitState()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+
+        NetworkMonitor.init(this)
+        db = Db.get(this)
+        config = ConfigStore.loadConfig(this)
+        Downloads.get(this).init()
+
+        player = ExoPlayer.Builder(this)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                /* handleAudioFocus= */ true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+        player.repeatMode = Player.REPEAT_MODE_OFF
+
+        scrobbler = Scrobbler(db) { config }
+        tracker = PlayTracker(player, db, { config }, scrobbler) { event ->
+            event?.let { EventBus.emitPlay(it.toJson()) }
+        }
+        scrobbler.onScrobbled = { playId -> tracker.onScrobbled(playId) }
+        player.addListener(playerListener)
+
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val sessionActivity = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        session = MediaSession.Builder(this, player)
+            .setSessionActivity(sessionActivity)
+            .build()
+        // Register the session with the service now: without a MediaController connection
+        // nothing else would add it, and the notification / foreground service would never
+        // appear.
+        addSession(session)
+
+        // Any record left open in a previous process is orphaned: close it at its checkpoint.
+        db.closeOpenPlaysOnStartup()
+
+        NetworkMonitor.addListener(networkListener)
+        ServiceHub.attach(this)
+        startTickers()
+        if (NetworkMonitor.online) scrobbler.retryPending()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    /* --------------------------------------------------------------------- */
+    /* Player events                                                          */
+    /* --------------------------------------------------------------------- */
+
+    private val playerListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem == null) {
+                lastMediaIndex = -1
+                return
+            }
+            if (suppressTransition) {
+                suppressTransition = false
+                lastMediaIndex = player.currentMediaItemIndex
+                return
+            }
+
+            val track = trackOf(mediaItem)
+            if (track == null) return
+
+            // A queue edit / remote skip that only makes an item current while nothing is
+            // playing must not open a play record.
+            if (pendingStartReason == null && pendingEndReason == null &&
+                tracker.current == null && !player.isPlaying
+            ) {
+                lastMediaIndex = player.currentMediaItemIndex
+                emitQueue()
+                return
+            }
+
+            val startReason: ReasonStart
+            val endReason: ReasonEnd
+            if (pendingStartReason != null || pendingEndReason != null) {
+                startReason = pendingStartReason ?: ReasonStart.UNKNOWN
+                endReason = pendingEndReason ?: ReasonEnd.UNKNOWN
+            } else {
+                when (reason) {
+                    Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                    Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> {
+                        startReason = ReasonStart.TRACKDONE
+                        endReason = ReasonEnd.TRACKDONE
+                    }
+                    Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> {
+                        val backward = isBackward(player.currentMediaItemIndex, lastMediaIndex)
+                        startReason = if (backward) ReasonStart.BACKBTN else ReasonStart.FWDBTN
+                        endReason = if (backward) ReasonEnd.BACKBTN else ReasonEnd.FWDBTN
+                    }
+                    else -> {
+                        startReason = ReasonStart.UNKNOWN
+                        endReason = ReasonEnd.UNKNOWN
+                    }
+                }
+            }
+            pendingStartReason = null
+            pendingEndReason = null
+            lastMediaIndex = player.currentMediaItemIndex
+            lastError = null
+
+            tracker.start(
+                track = track,
+                startReason = startReason,
+                endReason = endReason,
+                fromDownload = isDownloaded(mediaItem),
+                durationMs = track.durationMs,
+            )
+            lastTrack = track
+            applyReplayGain(track)
+
+            // A repeat / single-item next also reports a SEEK discontinuity; it belongs to
+            // the transition we just recorded, not to a user seek inside the new play.
+            ignoreNextSeek = true
+            main.post { ignoreNextSeek = false }
+
+            emitQueue()
+            emitState()
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                tracker.closeIfPauseExpired()
+                ensureRecord(remoteStart = true)
+                tracker.onPlayingStarted()
+            } else {
+                tracker.onPlayingStopped()
+            }
+            emitState()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            emitState()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            when (playbackState) {
+                Player.STATE_READY -> lastError = null
+                Player.STATE_ENDED -> tracker.close(ReasonEnd.TRACKDONE)
+            }
+            emitState()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason != Player.DISCONTINUITY_REASON_SEEK) return
+            if (ignoreNextSeek) {
+                ignoreNextSeek = false
+                return
+            }
+            if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex) return
+            tracker.onSeek()
+            emitState()
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            emitQueue()
+            emitState()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            emitState()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            emitQueue()
+            emitState()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            lastError = error.message ?: "Playback error"
+            emitState()
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Commands used by the plugin                                            */
+    /* --------------------------------------------------------------------- */
+
+    fun updateConfig(newConfig: PlayerConfig) {
+        config = newConfig
+        applyReplayGain(lastTrack ?: currentTrack())
+        emitState()
+    }
+
+    fun setQueue(
+        items: List<TrackItem>,
+        startIndex: Int,
+        startPositionMs: Long,
+        shuffle: Boolean?,
+        reason: ReasonStart,
+    ) {
+        pendingStartReason = null
+        pendingEndReason = null
+        ignoreNextSeek = true
+        suppressAutoRecord = true
+        lastError = null
+        try {
+            tracker.close(ReasonEnd.FWDBTN)
+            if (items.isEmpty()) {
+                player.stop()
+                player.clearMediaItems()
+                lastTrack = null
+                lastMediaIndex = -1
+            } else {
+                val mediaItems = items.map { buildMediaItem(it) }
+                val index = startIndex.coerceIn(0, mediaItems.lastIndex)
+                suppressTransition = true
+                if (shuffle != null) player.shuffleModeEnabled = shuffle
+                player.setMediaItems(mediaItems, index, startPositionMs.coerceAtLeast(0L))
+                tracker.start(
+                    track = items[index],
+                    startReason = reason,
+                    endReason = null,
+                    fromDownload = isDownloaded(mediaItems[index]),
+                    durationMs = items[index].durationMs,
+                )
+                lastTrack = items[index]
+                lastMediaIndex = player.currentMediaItemIndex
+                applyReplayGain(items[index])
+                player.prepare()
+                player.playWhenReady = true
+            }
+        } catch (e: Exception) {
+            lastError = e.message ?: "Could not start playback"
+        } finally {
+            suppressTransition = false
+            suppressAutoRecord = false
+            ignoreNextSeek = false
+            main.post { ignoreNextSeek = false }
+        }
+        emitQueue()
+        emitState()
+    }
+
+    fun play() {
+        if (player.mediaItemCount == 0) return
+        if (player.playbackState == Player.STATE_ENDED) {
+            pendingStartReason = ReasonStart.UNKNOWN
+            player.seekTo(0, 0L)
+        }
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        ensureRecord(remoteStart = false)
+        player.playWhenReady = true
+        lastError = null
+        emitState()
+    }
+
+    fun pause() {
+        player.pause()
+        emitState()
+    }
+
+    fun toggle() {
+        if (player.playWhenReady) pause() else play()
+    }
+
+    fun next() {
+        if (player.mediaItemCount == 0) return
+        pendingEndReason = ReasonEnd.FWDBTN
+        pendingStartReason = ReasonStart.FWDBTN
+        player.seekToNextMediaItem()
+        if (pendingStartReason != null) {
+            pendingStartReason = null
+            pendingEndReason = null
+        }
+        emitState()
+    }
+
+    fun previous() {
+        if (player.mediaItemCount == 0) return
+        if (player.currentPosition > 3000L) {
+            // Restarting the song is a seek, not a new play record.
+            player.seekTo(0L)
+            emitState()
+            return
+        }
+        pendingEndReason = ReasonEnd.BACKBTN
+        pendingStartReason = ReasonStart.BACKBTN
+        player.seekToPreviousMediaItem()
+        if (pendingStartReason != null) {
+            // No previous item (start of a non-repeating queue): restart this one.
+            pendingStartReason = null
+            pendingEndReason = null
+            player.seekTo(0L)
+        }
+        emitState()
+    }
+
+    fun seekTo(positionMs: Long) {
+        player.seekTo(positionMs.coerceAtLeast(0L))
+        emitState()
+    }
+
+    fun skipTo(index: Int) {
+        val order = playOrderIndices()
+        if (index !in order.indices) return
+        val mediaIndex = order[index]
+        if (mediaIndex == player.currentMediaItemIndex) {
+            player.seekTo(0L)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            player.playWhenReady = true
+            emitState()
+            return
+        }
+        pendingEndReason = ReasonEnd.FWDBTN
+        pendingStartReason = ReasonStart.CLICKROW
+        player.seekTo(mediaIndex, 0L)
+        if (pendingStartReason != null) {
+            pendingStartReason = null
+            pendingEndReason = null
+        }
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        player.playWhenReady = true
+        emitState()
+    }
+
+    fun addNext(items: List<TrackItem>) {
+        if (items.isEmpty()) return
+        val mediaItems = items.map { buildMediaItem(it) }
+        val index = if (player.mediaItemCount == 0) {
+            0
+        } else {
+            (player.currentMediaItemIndex + 1).coerceAtMost(player.mediaItemCount)
+        }
+        player.addMediaItems(index, mediaItems)
+        lastMediaIndex = player.currentMediaItemIndex
+        emitQueue()
+        emitState()
+    }
+
+    fun addToQueue(items: List<TrackItem>) {
+        if (items.isEmpty()) return
+        player.addMediaItems(items.map { buildMediaItem(it) })
+        lastMediaIndex = player.currentMediaItemIndex
+        emitQueue()
+        emitState()
+    }
+
+    fun removeAt(index: Int) {
+        val order = playOrderIndices()
+        if (index !in order.indices) return
+        val mediaIndex = order[index]
+        val wasCurrent = mediaIndex == player.currentMediaItemIndex
+        if (wasCurrent) {
+            pendingEndReason = ReasonEnd.UNKNOWN
+            pendingStartReason = ReasonStart.UNKNOWN
+        }
+        player.removeMediaItem(mediaIndex)
+        if (wasCurrent && player.mediaItemCount == 0) {
+            tracker.close(ReasonEnd.UNKNOWN)
+        }
+        lastMediaIndex = player.currentMediaItemIndex
+        emitQueue()
+        emitState()
+    }
+
+    fun move(from: Int, to: Int) {
+        val order = playOrderIndices()
+        if (from !in order.indices || to !in order.indices || from == to) return
+        player.moveMediaItem(order[from], order[to])
+        lastMediaIndex = player.currentMediaItemIndex
+        emitQueue()
+        emitState()
+    }
+
+    fun clearQueue() {
+        pendingStartReason = null
+        pendingEndReason = null
+        suppressTransition = true
+        try {
+            tracker.close(ReasonEnd.ENDPLAY)
+            player.stop()
+            player.clearMediaItems()
+            lastTrack = null
+            lastMediaIndex = -1
+        } finally {
+            suppressTransition = false
+        }
+        emitQueue()
+        emitState()
+    }
+
+    fun setShuffle(enabled: Boolean) {
+        player.shuffleModeEnabled = enabled
+        emitQueue()
+        emitState()
+    }
+
+    fun setRepeat(mode: String) {
+        player.repeatMode = when (mode.lowercase()) {
+            "one" -> Player.REPEAT_MODE_ONE
+            "all" -> Player.REPEAT_MODE_ALL
+            else -> Player.REPEAT_MODE_OFF
+        }
+        emitState()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Reads used by the plugin                                               */
+    /* --------------------------------------------------------------------- */
+
+    fun stateJson(): JSONObject {
+        val count = player.mediaItemCount
+        val item = player.currentMediaItem
+        val track = item?.let { trackOf(it) }
+        val playerDuration = player.duration
+        val duration = when {
+            playerDuration != C.TIME_UNSET && playerDuration > 0 -> playerDuration
+            track != null && track.durationMs > 0 -> track.durationMs
+            else -> 0L
+        }
+        return JSONObject().apply {
+            put("playing", player.isPlaying)
+            put("buffering", player.playbackState == Player.STATE_BUFFERING)
+            put("index", if (count == 0) -1 else playOrderPosition(player.currentMediaItemIndex))
+            put("current", track?.toJson() ?: JSONObject.NULL)
+            put("positionMs", if (count == 0) 0L else player.currentPosition.coerceAtLeast(0L))
+            put("durationMs", duration)
+            put("shuffle", player.shuffleModeEnabled)
+            put("repeat", repeatName(player.repeatMode))
+            put("fromDownload", item?.let { isDownloaded(it) } ?: false)
+            lastError?.let { put("error", it) }
+        }
+    }
+
+    fun queueJson(): JSONObject {
+        val order = playOrderIndices()
+        val items = JSONArray()
+        for (mediaIndex in order) {
+            val item = player.getMediaItemAt(mediaIndex)
+            trackOf(item)?.let { items.put(it.toJson()) }
+        }
+        val current = if (order.isEmpty()) {
+            -1
+        } else {
+            val position = order.indexOf(player.currentMediaItemIndex)
+            if (position < 0) -1 else position
+        }
+        return JSONObject().apply {
+            put("items", items)
+            put("index", current)
+        }
+    }
+
+    fun getPlays(limit: Int, beforeStart: String?, sinceStart: String?): List<PlayEvent> {
+        val before = parseIsoUtc(beforeStart)
+        val since = parseIsoUtc(sinceStart)
+        val rows = db.getPlays(limit, before, since).toMutableList()
+        val live = tracker.snapshot()
+        if (live != null &&
+            (before == null || live.startMs < before) &&
+            (since == null || live.startMs >= since)
+        ) {
+            val index = rows.indexOfFirst { it.id == live.id }
+            if (index >= 0) rows[index] = live else rows.add(0, live)
+        }
+        rows.sortByDescending { it.startMs }
+        return rows
+    }
+
+    fun deletePlay(id: String) {
+        if (tracker.current?.id == id) tracker.close(ReasonEnd.UNKNOWN)
+        db.deletePlay(id)
+    }
+
+    fun clearPlays() {
+        if (tracker.current != null) tracker.close(ReasonEnd.UNKNOWN)
+        db.clearPlays()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Internals                                                              */
+    /* --------------------------------------------------------------------- */
+
+    private fun ensureRecord(remoteStart: Boolean) {
+        if (suppressAutoRecord) return
+        if (tracker.current != null) return
+        val item = player.currentMediaItem ?: return
+        val track = trackOf(item) ?: return
+        val reason = tracker.resumeReason
+            ?: if (remoteStart) ReasonStart.REMOTE else ReasonStart.UNKNOWN
+        tracker.start(
+            track = track,
+            startReason = reason,
+            endReason = null,
+            fromDownload = isDownloaded(item),
+            durationMs = track.durationMs,
+        )
+        lastTrack = track
+    }
+
+    private fun currentTrack(): TrackItem? = player.currentMediaItem?.let { trackOf(it) }
+
+    private fun trackOf(item: MediaItem): TrackItem? =
+        item.mediaMetadata.extras?.getString("track")?.let { TrackItem.fromJson(it) }
+
+    private fun isDownloaded(item: MediaItem): Boolean =
+        item.mediaMetadata.extras?.getBoolean("fromDownload") == true
+
+    private fun buildMediaItem(track: TrackItem): MediaItem {
+        val downloads = Downloads.get(this)
+        val localAudio = downloads.localFile(track)
+        val localCover = downloads.localCover(track)
+
+        val extras = Bundle().apply {
+            putString("track", track.toJson().toString())
+            putBoolean("fromDownload", localAudio != null)
+        }
+        val artworkUri = when {
+            localCover != null -> Uri.fromFile(File(localCover))
+            !track.coverUrl.isNullOrBlank() -> Uri.parse(track.coverUrl)
+            else -> null
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+            .setArtworkUri(artworkUri)
+            .setExtras(extras)
+            .build()
+
+        val builder = MediaItem.Builder()
+            .setMediaId(track.id)
+            .setMediaMetadata(metadata)
+        if (localAudio != null) {
+            builder.setUri(Uri.fromFile(localAudio))
+        } else if (track.streamUrl.isNotBlank()) {
+            builder.setUri(Uri.parse(track.streamUrl))
+        }
+        return builder.build()
+    }
+
+    private fun applyReplayGain(track: TrackItem?) {
+        if (track == null) {
+            player.volume = 1f
+            return
+        }
+        val gainDb = when (config.replayGain) {
+            "track" -> track.replayGainTrack ?: track.replayGainAlbum
+            "album" -> track.replayGainAlbum ?: track.replayGainTrack
+            else -> null
+        }
+        player.volume = if (gainDb == null) {
+            1f
+        } else {
+            val linear = 10.0.pow((gainDb + config.replayGainPreampDb) / 20.0)
+            linear.coerceIn(0.0, 1.0).toFloat()
+        }
+    }
+
+    /** The queue in play order: identity when unshuffled, the ExoPlayer shuffle order otherwise. */
+    @OptIn(UnstableApi::class)
+    private fun playOrderIndices(): IntArray {
+        val count = player.mediaItemCount
+        if (count <= 0) return IntArray(0)
+        if (count == 1) return intArrayOf(0)
+        if (!player.shuffleModeEnabled) return IntArray(count) { it }
+
+        val shuffleOrder = player.getShuffleOrder()
+        val seen = BooleanArray(count)
+        val result = IntArray(count)
+        var index = shuffleOrder.getFirstIndex()
+        var written = 0
+        while (written < count && index in 0 until count && !seen[index]) {
+            seen[index] = true
+            result[written++] = index
+            index = shuffleOrder.getNextIndex(index)
+        }
+        if (written < count) {
+            for (i in 0 until count) {
+                if (!seen[i]) result[written++] = i
+            }
+        }
+        return result
+    }
+
+    private fun playOrderPosition(mediaIndex: Int): Int {
+        if (mediaIndex < 0 || player.mediaItemCount == 0) return -1
+        val order = playOrderIndices()
+        val position = order.indexOf(mediaIndex)
+        return if (position < 0) -1 else position
+    }
+
+    private fun isBackward(newIndex: Int, oldIndex: Int): Boolean {
+        if (oldIndex < 0) return false
+        val order = playOrderIndices()
+        val oldPosition = order.indexOf(oldIndex)
+        val newPosition = order.indexOf(newIndex)
+        if (oldPosition < 0 || newPosition < 0) return newIndex < oldIndex
+        if (order.size > 1 && newPosition == 0 && oldPosition == order.size - 1) return false
+        if (order.size > 1 && oldPosition == 0 && newPosition == order.size - 1) return true
+        return newPosition < oldPosition
+    }
+
+    private fun repeatName(mode: Int): String = when (mode) {
+        Player.REPEAT_MODE_ONE -> "one"
+        Player.REPEAT_MODE_ALL -> "all"
+        else -> "off"
+    }
+
+    private fun emitState() {
+        if (!::player.isInitialized) return
+        EventBus.emitState(stateJson())
+    }
+
+    private fun emitQueue() {
+        if (!::player.isInitialized) return
+        EventBus.emitQueue(queueJson())
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Tickers                                                                */
+    /* --------------------------------------------------------------------- */
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            try {
+                if (player.isPlaying) ensureRecord(remoteStart = false)
+                tracker.tick()
+                if (player.isPlaying) emitState()
+            } catch (_: Throwable) {
+                // Never let the ticker die.
+            }
+            main.postDelayed(this, 1000L)
+        }
+    }
+
+    private val retryTicker = object : Runnable {
+        override fun run() {
+            runCatching { scrobbler.retryPending() }
+            main.postDelayed(this, 180_000L)
+        }
+    }
+
+    private fun startTickers() {
+        main.removeCallbacks(ticker)
+        main.removeCallbacks(retryTicker)
+        main.postDelayed(ticker, 1000L)
+        main.postDelayed(retryTicker, 180_000L)
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Lifecycle                                                              */
+    /* --------------------------------------------------------------------- */
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Swiping the app away while music plays keeps playing (and tracking). If nothing is
+        // playing, Media3 stops the service and onDestroy closes the open play with appclose.
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacks(ticker)
+        main.removeCallbacks(retryTicker)
+        if (::tracker.isInitialized) tracker.close(ReasonEnd.APPCLOSE)
+        NetworkMonitor.removeListener(networkListener)
+        if (::session.isInitialized) session.release()
+        if (::player.isInitialized) player.release()
+        instance = null
+        ServiceHub.detach(this)
+        super.onDestroy()
+    }
+}
