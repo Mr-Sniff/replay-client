@@ -1,0 +1,1750 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay Player — Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0e0f11;
+  --surface:#16181b;
+  --raised:#1d2024;
+  --hairline:#2a2d32;
+  --bar:#34383e;
+  --text:#ecedee;
+  --text-soft:#b9bec5;
+  --muted:#9a9fa6;
+  --faint:#6c7178;
+  --accent:#f5a524;
+  --ink:#0e0f11;
+  --white:#ffffff;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:transparent}
+body{
+  display:flex;
+  justify-content:center;
+  padding:8px 0;
+  font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  color:var(--text);
+  -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+h1,h2,p,dl,dd,dt,pre{margin:0}
+h1,h2{font-weight:600}
+
+/* ---------- frame ---------- */
+.phone{
+  width:375px;
+  height:812px;
+  border-radius:44px;
+  overflow:hidden;
+  position:relative;
+  background:var(--bg);
+  border:1px solid var(--hairline);
+  flex:none;
+}
+.status{
+  position:absolute;top:0;left:0;right:0;height:44px;
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 24px;z-index:30;
+  font-size:12px;font-weight:600;letter-spacing:.01em;
+  pointer-events:none;
+}
+.sb-r{display:flex;align-items:center;gap:4px}
+.sb-r svg{display:block}
+
+/* ---------- type ---------- */
+.page-title{font-size:28px;line-height:1.15;letter-spacing:-.02em}
+.sub{font-size:12px;line-height:1.4;color:var(--muted);margin-top:8px}
+.label{font-size:11px;line-height:1.3;text-transform:uppercase;letter-spacing:.06em;font-weight:500;color:var(--muted)}
+.tab{font-variant-numeric:tabular-nums}
+.muted{color:var(--muted)}
+.small{font-size:12px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;letter-spacing:0}
+
+/* ---------- shared controls ---------- */
+.iconbtn{
+  width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center;
+  border-radius:999px;color:var(--muted);position:relative;flex:none;
+  transition:color .15s,background .15s,transform .12s;
+}
+.iconbtn:hover{color:var(--text)}
+.iconbtn:active{transform:scale(.97)}
+.iconbtn.on{color:var(--accent)}
+.pill{
+  height:44px;display:inline-flex;align-items:center;gap:8px;padding:0 20px;
+  border-radius:999px;background:var(--text);color:var(--ink);
+  font-size:14px;font-weight:600;transition:transform .12s,background .15s;
+}
+.pill:hover{background:var(--white)}
+.pill:active{transform:scale(.97)}
+.textbtn{
+  height:44px;padding-left:12px;display:inline-flex;align-items:center;
+  font-size:11px;text-transform:uppercase;letter-spacing:.06em;font-weight:500;
+  color:var(--muted);transition:color .15s;
+}
+.textbtn:hover{color:var(--text)}
+.textbtn:active{opacity:.7}
+
+/* ---------- screen ---------- */
+.view{
+  position:absolute;left:0;right:0;top:44px;bottom:124px;
+  overflow-y:auto;overflow-x:hidden;
+  scrollbar-width:none;-ms-overflow-style:none;
+  overscroll-behavior:contain;
+}
+.view::-webkit-scrollbar{display:none}
+.screen{padding:24px 20px 32px}
+.screen.enter{animation:screenIn .2s ease-out}
+@keyframes screenIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.head{margin-bottom:24px}
+
+/* ---------- covers ---------- */
+.cover{
+  position:relative;overflow:hidden;border-radius:10px;aspect-ratio:1;
+  background:linear-gradient(150deg,var(--c1),var(--c2));
+  isolation:isolate;
+}
+.cover::before,.cover::after{content:"";position:absolute;z-index:1;pointer-events:none}
+.cv-scrim{position:absolute;inset:0;z-index:2;background:linear-gradient(180deg,transparent 46%,rgba(0,0,0,.4))}
+.cv-mark{
+  position:absolute;left:12px;bottom:12px;z-index:3;
+  font-size:20px;line-height:1;font-weight:600;letter-spacing:-.02em;
+  color:rgba(255,255,255,.94);
+}
+.cover.xl .cv-mark{font-size:28px}
+.cover.xs .cv-mark{display:none}
+.cover[data-m="rings"]{background:linear-gradient(155deg,var(--c1),var(--c2))}
+.cover[data-m="rings"]::before{
+  width:58%;aspect-ratio:1;border-radius:50%;
+  border:1px solid rgba(255,255,255,.55);
+  left:50%;top:44%;transform:translate(-50%,-50%);
+  box-shadow:0 0 0 12px rgba(255,255,255,.07),0 0 0 24px rgba(255,255,255,.045);
+}
+.cover[data-m="tide"]{background:linear-gradient(170deg,var(--c1),var(--c2) 75%)}
+.cover[data-m="tide"]::before{
+  inset:0;
+  background:repeating-linear-gradient(180deg,rgba(255,255,255,.16) 0 1px,transparent 1px 12px);
+}
+.cover[data-m="tide"]::after{
+  width:34%;aspect-ratio:1;border-radius:50%;
+  background:rgba(255,255,255,.14);right:14%;top:16%;
+}
+.cover[data-m="glass"]{background:linear-gradient(140deg,var(--c1),var(--c2))}
+.cover[data-m="glass"]::before{
+  inset:0;
+  background:repeating-linear-gradient(90deg,rgba(255,255,255,.22) 0 3px,transparent 3px 14px);
+}
+.cover[data-m="glass"]::after{
+  width:46%;aspect-ratio:1;border-radius:50%;
+  background:rgba(0,0,0,.22);left:58%;top:60%;transform:translate(-50%,-50%);
+}
+.cover[data-m="kite"]{background:linear-gradient(160deg,var(--c2),rgba(0,0,0,.55))}
+.cover[data-m="kite"]::before{
+  width:44%;aspect-ratio:1;border:1px solid rgba(94,230,176,.9);
+  left:62%;top:34%;transform:translate(-50%,-50%) rotate(45deg);
+}
+.cover[data-m="kite"]::after{
+  width:18%;aspect-ratio:1;background:rgba(94,230,176,.3);
+  left:62%;top:34%;transform:translate(-50%,-50%) rotate(45deg);
+}
+.cover[data-m="north"]{background:linear-gradient(155deg,var(--c2),rgba(0,0,0,.55))}
+.cover[data-m="north"]::before{
+  inset:16%;border:1px solid rgba(233,226,208,.4);
+  background-image:
+    repeating-linear-gradient(90deg,rgba(233,226,208,.28) 0 1px,transparent 1px 25%),
+    repeating-linear-gradient(0deg,rgba(233,226,208,.28) 0 1px,transparent 1px 25%);
+}
+.cover[data-m="north"]::after{
+  width:30%;height:22%;background:rgba(233,226,208,.85);left:54%;bottom:16%;
+}
+.cover[data-m="salt"]{background:linear-gradient(160deg,var(--c1),var(--c2) 72%)}
+.cover[data-m="salt"]::before{
+  width:150%;aspect-ratio:1;border-radius:50%;left:-35%;top:52%;
+  background:repeating-radial-gradient(circle at 50% 50%,rgba(255,255,255,.35) 0 1px,transparent 1px 12px);
+}
+.cover[data-m="salt"]::after{
+  width:10%;aspect-ratio:1;border-radius:50%;
+  background:rgba(255,255,255,.9);right:20%;top:22%;
+}
+
+/* ---------- home ---------- */
+.continue{
+  display:flex;align-items:center;gap:12px;width:100%;
+  padding:12px;background:var(--surface);border:1px solid var(--hairline);
+  border-radius:10px;transition:transform .12s,background .15s;
+}
+.continue:hover{background:var(--raised)}
+.continue:active{transform:scale(.99)}
+.continue .cover{width:48px;flex:none}
+.cont-text{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.cont-title{font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cont-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cont-play{
+  width:40px;height:40px;border-radius:999px;background:var(--text);color:var(--ink);
+  display:grid;place-items:center;flex:none;
+}
+.today-strip{
+  display:grid;grid-template-columns:repeat(3,1fr);
+  border-top:1px solid var(--hairline);border-bottom:1px solid var(--hairline);
+  margin-top:24px;padding:16px 0;
+}
+.tc{display:flex;flex-direction:column;gap:4px;padding-left:16px;min-width:0}
+.tc:first-child{padding-left:0}
+.tc+.tc{border-left:1px solid var(--hairline)}
+.tc-num{font-size:20px;line-height:1.1;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums}
+.section{margin-top:24px}
+.sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.hrow{
+  display:flex;gap:12px;overflow-x:auto;
+  margin:0 -20px;padding:0 20px 4px;
+  scrollbar-width:none;scroll-snap-type:x proximity;scroll-padding-inline:20px;
+}
+.hrow::-webkit-scrollbar{display:none}
+.hitem{width:100px;flex:none;display:flex;flex-direction:column;gap:8px;scroll-snap-align:start;min-width:0;transition:transform .12s}
+.hitem:active{transform:scale(.97)}
+.hitem .cover{width:100px}
+.hitem .t{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hitem .a{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.observation{margin-top:24px;border-top:1px solid var(--hairline);padding-top:16px}
+.observation p{font-size:16px;line-height:1.5;letter-spacing:-.01em;margin-top:8px}
+
+/* ---------- library / album ---------- */
+.album-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px 16px}
+.album-card{display:flex;flex-direction:column;gap:8px;min-width:0;transition:transform .12s}
+.album-card:active{transform:scale(.97)}
+.album-card .cover{width:100%}
+.ac-title{font-size:14px;font-weight:500;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ac-artist{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.navrow{height:44px;display:flex;align-items:center;margin-bottom:8px}
+.backbtn{
+  display:inline-flex;align-items:center;gap:8px;height:44px;padding:0 8px;margin-left:-8px;
+  border-radius:999px;color:var(--muted);font-size:11px;text-transform:uppercase;
+  letter-spacing:.06em;font-weight:500;transition:color .15s,transform .12s;
+}
+.backbtn:hover{color:var(--text)}
+.backbtn:active{transform:scale(.97)}
+.album-hero{display:flex;flex-direction:column;align-items:flex-start}
+.album-hero .cover{width:180px}
+.album-name{
+  margin-top:20px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.hero-actions{display:flex;align-items:center;gap:8px;margin-top:16px}
+.tracklist{margin-top:24px;border-top:1px solid var(--hairline)}
+.track-row{
+  display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:12px;
+  width:100%;height:56px;border-bottom:1px solid var(--hairline);
+  transition:background .12s;
+}
+.track-row:hover{background:rgba(255,255,255,.02)}
+.track-row:active{background:var(--surface)}
+.tr-idx{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.tr-title{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tr-dur{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.eq{display:flex;align-items:flex-end;gap:2px;height:14px}
+.eq i{display:block;width:2px;background:var(--accent);height:6px;border-radius:1px}
+.eq i:nth-child(2){height:12px}
+.eq i:nth-child(3){height:8px}
+.eq.play i{animation:eq .9s ease-in-out infinite}
+.eq.play i:nth-child(2){animation-delay:.15s}
+.eq.play i:nth-child(3){animation-delay:.3s}
+@keyframes eq{0%,100%{height:4px}50%{height:14px}}
+
+/* ---------- log ---------- */
+.chips{display:flex;gap:8px;margin-top:16px}
+.chip{
+  height:44px;padding:0 16px;border-radius:999px;
+  background:var(--raised);border:1px solid var(--hairline);color:var(--muted);
+  font-size:11px;text-transform:uppercase;letter-spacing:.06em;font-weight:500;
+  transition:background .15s,color .15s,border-color .15s,transform .12s;
+}
+.chip:hover{color:var(--text)}
+.chip.active{background:var(--text);color:var(--ink);border-color:var(--text)}
+.chip:active{transform:scale(.97)}
+.now-card{
+  margin-top:16px;padding:16px;background:var(--surface);
+  border:1px solid var(--hairline);border-radius:10px;
+}
+.now-head{display:flex;align-items:center;gap:8px}
+.live{
+  width:6px;height:6px;border-radius:999px;background:var(--accent);
+  animation:pulse 2s ease-in-out infinite;flex:none;
+}
+.live.paused{animation:none;opacity:.45}
+.now-label{color:var(--accent)}
+.now-frac{margin-left:auto;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.now-mid{display:flex;align-items:center;gap:12px;margin-top:12px}
+.now-mid .cover{width:40px;flex:none}
+.now-text{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
+.now-title{font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now-artist{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{height:3px;background:var(--hairline);border-radius:999px;overflow:hidden;margin-top:12px}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:999px;transition:width .25s linear}
+.bar.tiny{height:3px;width:64px;margin-top:0;flex:none}
+.empty-now p{font-size:12px;line-height:1.5;color:var(--muted);margin-top:8px}
+.day{margin-top:24px}
+.day-head{
+  position:sticky;top:0;z-index:3;
+  display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+  padding:8px 0;background:var(--bg);border-bottom:1px solid var(--hairline);
+}
+.day-total{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.log-item{border-bottom:1px solid var(--hairline)}
+.log-row{
+  display:grid;grid-template-columns:40px 1fr auto;gap:12px;align-items:center;
+  width:100%;height:56px;transition:background .12s;
+}
+.log-row:hover{background:rgba(255,255,255,.02)}
+.log-row:active{background:var(--surface);transform:none}
+.lr-time{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.lr-main{min-width:0;display:flex;flex-direction:column;gap:4px}
+.lr-title{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lr-meta{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);min-width:0}
+.lr-meta span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lr-right{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.lr-frac{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.chev{
+  width:5px;height:5px;border-right:1px solid var(--faint);border-bottom:1px solid var(--faint);
+  transform:rotate(45deg) translateY(-1px);flex:none;transition:transform .15s;
+}
+.chev.up{transform:rotate(225deg) translateY(-1px)}
+.detail{
+  background:var(--surface);border:1px solid var(--hairline);border-radius:10px;
+  padding:16px;margin:0 0 16px;
+}
+.fields{display:flex;flex-direction:column;gap:4px}
+.field{display:grid;grid-template-columns:96px 1fr;gap:12px;align-items:baseline}
+.field dt{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:500}
+.field dd{font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.json{
+  margin-top:12px;padding:12px;background:var(--bg);border:1px solid var(--hairline);
+  border-radius:10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font-size:11px;line-height:1.6;color:var(--text-soft);overflow:auto;max-height:240px;
+  scrollbar-width:thin;
+}
+.json::-webkit-scrollbar{width:8px;height:8px}
+.json::-webkit-scrollbar-thumb{background:var(--hairline);border-radius:999px}
+.empty{padding:24px 0;border-top:1px solid var(--hairline)}
+.empty p{font-size:16px;line-height:1.5;color:var(--muted);margin-top:8px}
+
+/* ---------- stats ---------- */
+.stat-cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.stat-card{
+  background:var(--surface);border:1px solid var(--hairline);border-radius:10px;
+  padding:16px;display:flex;flex-direction:column;gap:4px;
+}
+.stat-num{font-size:28px;line-height:1.1;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.split{height:6px;background:var(--hairline);border-radius:999px;overflow:hidden;margin-top:12px}
+.split i{display:block;height:100%;background:var(--accent);border-radius:999px}
+.split-legend{display:flex;gap:16px;margin-top:12px;font-size:11px;color:var(--muted)}
+.split-legend span{display:flex;align-items:center;gap:8px}
+.dot{width:6px;height:6px;border-radius:999px;display:inline-block;flex:none}
+.dot.amber{background:var(--accent)}
+.dot.grey{background:var(--faint)}
+.rank-list{margin-top:12px;border-top:1px solid var(--hairline)}
+.rank-row{
+  display:grid;grid-template-columns:24px 1fr auto;gap:12px;align-items:center;
+  height:56px;border-bottom:1px solid var(--hairline);
+}
+.rank-n{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.rank-main{min-width:0;display:flex;flex-direction:column;gap:4px}
+.rank-title{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rank-sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rank-val{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.chart{display:flex;align-items:flex-end;gap:2px;height:96px;margin-top:16px}
+.cb{flex:1;background:var(--hairline);border-radius:999px;min-height:2px}
+.cb.on{background:var(--accent)}
+.axis{display:flex;justify-content:space-between;margin-top:8px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* ---------- settings ---------- */
+.set-group{background:var(--surface);border:1px solid var(--hairline);border-radius:10px;padding:0 16px}
+.set-row{
+  display:flex;align-items:center;justify-content:space-between;gap:16px;
+  height:56px;border-bottom:1px solid var(--hairline);font-size:14px;
+}
+.set-row:last-child{border-bottom:0}
+.set-val{font-size:12px;color:var(--muted);text-align:right}
+.set-note{font-size:12px;line-height:1.5;color:var(--muted);margin-top:16px}
+
+/* ---------- mini + tabs ---------- */
+.mini{
+  position:absolute;left:0;right:0;bottom:64px;height:60px;
+  background:var(--surface);border-top:1px solid var(--hairline);
+  display:flex;align-items:center;padding:0 20px;z-index:20;
+}
+.mini-main{
+  display:flex;align-items:center;gap:12px;flex:1;min-width:0;height:100%;
+  text-align:left;transition:opacity .15s;
+}
+.mini-main:active{opacity:.75}
+.mini-main .cover{width:40px;flex:none}
+.mini-text{display:flex;flex-direction:column;gap:4px;min-width:0}
+.mini-title{font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini-artist{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini-play{width:44px;height:44px;display:grid;place-items:center;color:var(--text);border-radius:999px;flex:none}
+.mini-play:active{transform:scale(.97)}
+.mini-bar{position:absolute;top:-1px;left:0;right:0;height:2px;background:var(--hairline)}
+.mini-bar i{display:block;height:100%;background:var(--accent);width:0;transition:width .25s linear}
+.tabbar{
+  position:absolute;left:0;right:0;bottom:0;height:64px;
+  background:var(--bg);border-top:1px solid var(--hairline);
+  display:grid;grid-template-columns:repeat(5,1fr);z-index:20;padding-bottom:8px;
+}
+.tabbtn{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  height:100%;color:var(--muted);
+  font-size:11px;text-transform:uppercase;letter-spacing:.06em;font-weight:500;
+  transition:color .15s,transform .12s;
+}
+.tabbtn.active{color:var(--accent)}
+.tabbtn:active{transform:scale(.97)}
+.tabbtn svg{display:block}
+
+/* ---------- now playing ---------- */
+.now{
+  position:absolute;left:0;right:0;top:44px;bottom:0;
+  background:var(--bg);z-index:40;
+  transform:translateY(100%);
+  transition:transform .24s cubic-bezier(.2,.7,.2,1);
+  pointer-events:none;
+}
+.now.open{transform:translateY(0);pointer-events:auto}
+.now-inner{
+  height:100%;display:flex;flex-direction:column;
+  padding:8px 20px 20px;overflow-y:auto;scrollbar-width:none;
+}
+.now-inner::-webkit-scrollbar{display:none}
+.np-top{height:44px;display:flex;align-items:center;justify-content:space-between;position:relative;flex:none}
+.np-top>.label{position:absolute;left:50%;transform:translateX(-50%)}
+.np-cover{margin-top:12px;flex:none}
+.np-cover .cover{width:100%}
+.np-meta{margin-top:20px;flex:none}
+.np-title{font-size:28px;line-height:1.15;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.np-artist{font-size:12px;color:var(--muted);margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.np-seek{margin-top:20px;flex:none}
+.wave{
+  display:flex;align-items:center;gap:2px;height:56px;
+  cursor:pointer;touch-action:none;border-radius:10px;user-select:none;
+}
+.wave:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.wave .b{flex:1;min-width:2px;background:var(--bar);border-radius:999px;transition:background .1s}
+.wave .b.on{background:var(--accent)}
+.np-times{
+  display:grid;grid-template-columns:1fr auto 1fr;align-items:center;
+  margin-top:8px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;
+}
+.np-times .dur{text-align:right}
+.speed{
+  width:44px;height:44px;display:grid;place-items:center;border-radius:999px;
+  font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.06em;
+  transition:color .15s,transform .12s;
+}
+.speed.on{color:var(--accent)}
+.speed:active{transform:scale(.97)}
+.np-controls{display:flex;align-items:center;justify-content:space-between;margin-top:16px;flex:none}
+.playbtn{
+  width:64px;height:64px;border-radius:999px;background:var(--text);color:var(--ink);
+  display:grid;place-items:center;transition:transform .12s,background .15s;
+}
+.playbtn:hover{background:var(--white)}
+.playbtn:active{transform:scale(.97)}
+.np-controls .iconbtn{color:var(--muted)}
+.np-controls .iconbtn.on{color:var(--accent)}
+.rep-one{
+  position:absolute;top:8px;right:8px;font-size:11px;line-height:1;font-weight:600;
+  color:var(--accent);background:var(--bg);padding:0 4px;border-radius:999px;
+}
+.np-next{
+  margin-top:auto;border-top:1px solid var(--hairline);padding-top:12px;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none;
+}
+.np-next-t{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){
+  *{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+<div class="phone">
+  <div class="status">
+    <span class="tab" id="sb-time">9:41</span>
+    <span class="sb-r" aria-hidden="true">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M2 17h3v4H2zM7 13h3v8H7zM12 9h3v12h-3zM17 5h3v16h-3z"/></svg>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M3 9.5a13 13 0 0 1 18 0M6.5 13a8.5 8.5 0 0 1 11 0M10 16.5a4 4 0 0 1 4 0"/><circle cx="12" cy="20" r=".8" fill="currentColor" stroke="none"/></svg>
+      <svg width="16" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="7" width="18" height="10" rx="2"/><rect x="4" y="9" width="12" height="6" rx="1" fill="currentColor" stroke="none"/><path d="M22 10v4"/></svg>
+    </span>
+  </div>
+  <div class="view" id="view"></div>
+  <div class="mini" id="mini"></div>
+  <nav class="tabbar" id="tabbar" aria-label="Sections"></nav>
+  <div class="now" id="now" aria-hidden="true"><div class="now-inner" id="now-inner"></div></div>
+</div>
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ data */
+
+const ALBUMS = [
+  {
+    id:"twt", title:"talk with your Teeth", artist:"Helen Sun", year:2024,
+    c1:"#ff7a66", c2:"#6b3cff", mark:"TT", motif:"rings",
+    tracks:[
+      {id:"twt1", title:"Soft Teeth", dur:204},
+      {id:"twt2", title:"Maybe", dur:145},
+      {id:"twt3", title:"Open Wide", dur:242},
+      {id:"twt4", title:"Chlorine", dur:191},
+      {id:"twt5", title:"Talk Slowly", dur:303}
+    ]
+  },
+  {
+    id:"low", title:"Low Season", artist:"Marlow Reed", year:2023,
+    c1:"#1f6f78", c2:"#0d1f2d", mark:"LS", motif:"tide",
+    tracks:[
+      {id:"low1", title:"Tidewater", dur:185},
+      {id:"low2", title:"Low Season", dur:258},
+      {id:"low3", title:"Harbour Lights", dur:167},
+      {id:"low4", title:"Cold Front", dur:216},
+      {id:"low5", title:"The Long Way Down", dur:291}
+    ]
+  },
+  {
+    id:"gh", title:"Glass Hours", artist:"Ova Lune", year:2025,
+    c1:"#ffd166", c2:"#ef476f", mark:"GH", motif:"glass",
+    tracks:[
+      {id:"gh1", title:"Glass Hours", dur:232},
+      {id:"gh2", title:"Pink Static", dur:178},
+      {id:"gh3", title:"Sunroom", dur:247},
+      {id:"gh4", title:"After the Tone", dur:199}
+    ]
+  },
+  {
+    id:"kf", title:"Kitefall", artist:"Kestrel Bay", year:2022,
+    c1:"#5ee6b0", c2:"#1b4b6b", mark:"KF", motif:"kite",
+    tracks:[
+      {id:"kf1", title:"Kitefall", dur:266},
+      {id:"kf2", title:"Updraft", dur:182},
+      {id:"kf3", title:"String & Wind", dur:153},
+      {id:"kf4", title:"Over the Ridge", dur:310}
+    ]
+  },
+  {
+    id:"nr", title:"Northern Rooms", artist:"The Quiet Assembly", year:2021,
+    c1:"#e9e2d0", c2:"#3a3a3a", mark:"NR", motif:"north",
+    tracks:[
+      {id:"nr1", title:"Northlight", dur:284},
+      {id:"nr2", title:"Rooms Without Doors", dur:209},
+      {id:"nr3", title:"Winter Study", dur:171},
+      {id:"nr4", title:"Pale Fire", dur:252},
+      {id:"nr5", title:"Homecoming", dur:220}
+    ]
+  },
+  {
+    id:"ss", title:"Salt & Signal", artist:"Pia Marr", year:2025,
+    c1:"#9ad1ff", c2:"#1c3f8f", mark:"SS", motif:"salt",
+    tracks:[
+      {id:"ss1", title:"Salt & Signal", dur:217},
+      {id:"ss2", title:"Radio Silence", dur:164},
+      {id:"ss3", title:"Blue Hour", dur:273},
+      {id:"ss4", title:"Signal Fire", dur:188}
+    ]
+  }
+];
+
+const state = {
+  tab:"home",
+  libView:{type:"grid", id:null},
+  track:null,
+  queue:[],
+  index:0,
+  position:0,
+  playing:false,
+  speed:1,
+  shuffle:false,
+  repeat:"off",
+  records:[],
+  openRecord:null,
+  filter:"all",
+  expanded:new Set(),
+  nowOpen:false,
+  lastKey:null
+};
+
+/* --------------------------------------------------------------- helpers */
+
+const $ = id => document.getElementById(id);
+
+function esc(value){
+  return String(value).replace(/[&<>"']/g, c => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+  }[c]));
+}
+
+function fmt(ms){
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+}
+
+function hoursText(ms){
+  const m = Math.round(ms / 60000);
+  if (m < 60) return m + " min";
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return r ? h + "h " + r + "m" : h + "h";
+}
+
+function minutesText(ms){
+  const m = Math.round(ms / 60000);
+  if (m < 1) return "<1 min";
+  if (m < 60) return m + " min";
+  return hoursText(ms);
+}
+
+function timeOf(iso){
+  const d = new Date(iso);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+function stampOf(iso){
+  if (!iso) return "—";
+  const d = new Date(iso);
+  return d.toLocaleString("en-GB", {
+    day:"numeric", month:"short", hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:false
+  });
+}
+
+function startOfDay(d){
+  const x = new Date(d || Date.now());
+  x.setHours(0, 0, 0, 0);
+  return x.getTime();
+}
+
+function albumById(id){ return ALBUMS.find(a => a.id === id); }
+
+function findTrack(tid){
+  for (const a of ALBUMS){
+    const t = a.tracks.find(x => x.id === tid);
+    if (t) return {album:a, track:t};
+  }
+  return null;
+}
+
+function albumOf(tr){ return tr ? ALBUMS.find(a => a.id === tr.albumId) : null; }
+
+function currentTrack(){
+  const a = albumOf(state.track);
+  if (!a) return null;
+  return a.tracks.find(t => t.id === state.track.trackId) || null;
+}
+
+function albumForRecord(r){
+  return ALBUMS.find(a => a.title === r.track.album) || null;
+}
+
+function trackForRecord(r){
+  const a = albumForRecord(r);
+  return a ? a.tracks.find(t => t.title === r.track.title) || null : null;
+}
+
+const B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+function ulid(){
+  let t = Date.now();
+  let s = "";
+  for (let i = 0; i < 10; i++){
+    s = B32[t % 32] + s;
+    t = Math.floor(t / 32);
+  }
+  for (let i = 0; i < 16; i++) s += B32[Math.floor(Math.random() * 32)];
+  return s;
+}
+
+const B62 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+function navidromeId(str){
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++){
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let x = h >>> 0;
+  let out = "";
+  for (let i = 0; i < 22; i++){
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    out += B62[x % 62];
+  }
+  return out;
+}
+
+function makeRecord(album, track, reasonStart, startMs, msPlayed){
+  return {
+    id: ulid(),
+    device: "pixel-8",
+    source: "player-android",
+    player: "Replay Player",
+    start: new Date(startMs).toISOString(),
+    end: null,
+    msPlayed: Math.round(msPlayed),
+    reasonStart: reasonStart,
+    reasonEnd: null,
+    seeks: 0,
+    offline: false,
+    shuffle: state.shuffle,
+    track: {
+      title: track.title,
+      artist: album.artist,
+      album: album.title,
+      durationMs: track.dur * 1000,
+      navidromeId: navidromeId(track.id)
+    }
+  };
+}
+
+/* ------------------------------------------------------------------ icons */
+
+const ICONS = {
+  home:'<path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z"/>',
+  library:'<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+  log:'<path d="M9 6h11M9 12h11M9 18h7"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
+  stats:'<path d="M5 20v-6M12 20V5M19 20v-9"/>',
+  settings:'<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
+  play:'<path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke-linejoin="round"/>',
+  pause:'<path d="M8 5v14M16 5v14"/>',
+  prev:'<path d="M18 5l-9 7 9 7zM6 5v14"/>',
+  next:'<path d="M6 5l9 7-9 7zM18 5v14"/>',
+  shuffle:'<path d="M4 7h3l10 10h3M17 4l3 3-3 3M4 17h3l10-10h3M17 14l3 3-3 3"/>',
+  repeat:'<path d="M17 4l3 3-3 3M20 7H8a4 4 0 0 0-4 4v1M7 20l-3-3 3-3M4 17h12a4 4 0 0 0 4-4v-1"/>',
+  down:'<path d="M6 9l6 6 6-6"/>',
+  left:'<path d="M15 5l-7 7 7 7"/>',
+  queue:'<path d="M4 7h12M4 12h12M4 17h8"/><path d="M17 14l4 3-4 3z"/>'
+};
+
+function icon(name, size){
+  const s = size || 24;
+  return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" ' +
+    'aria-hidden="true">' + (ICONS[name] || "") + '</svg>';
+}
+
+/* ---------------------------------------------------------------- covers */
+
+function coverHTML(album, cls){
+  return '<div class="cover ' + (cls || "") + '" data-m="' + album.motif + '" ' +
+    'style="--c1:' + album.c1 + ';--c2:' + album.c2 + '">' +
+    '<span class="cv-scrim"></span>' +
+    '<span class="cv-mark">' + esc(album.mark) + '</span>' +
+    '</div>';
+}
+
+/* ------------------------------------------------------------- tracking */
+
+function allRecords(){
+  return (state.openRecord ? [state.openRecord] : []).concat(state.records);
+}
+
+function closeOpen(reasonEnd){
+  if (!state.openRecord) return;
+  const r = state.openRecord;
+  r.end = new Date().toISOString();
+  r.reasonEnd = reasonEnd;
+  r.msPlayed = Math.min(Math.round(r.msPlayed), r.track.durationMs);
+  state.records.unshift(r);
+  state.openRecord = null;
+}
+
+function startTrack(albumId, trackId, reasonStart){
+  const album = albumById(albumId);
+  if (!album) return;
+  const idx = album.tracks.findIndex(t => t.id === trackId);
+  if (idx < 0) return;
+  closeOpen("fwdbtn");
+  state.track = {albumId: album.id, trackId: trackId};
+  state.queue = album.tracks.map(t => t.id);
+  state.index = idx;
+  state.position = 0;
+  state.openRecord = makeRecord(album, album.tracks[idx], reasonStart, Date.now(), 0);
+  state.playing = true;
+  render();
+}
+
+function startAt(index, reasonStart){
+  const album = albumOf(state.track);
+  if (!album) return;
+  const tid = state.queue[index];
+  const track = album.tracks.find(t => t.id === tid);
+  if (!track) return;
+  state.track = {albumId: album.id, trackId: tid};
+  state.index = index;
+  state.position = 0;
+  state.openRecord = makeRecord(album, track, reasonStart, Date.now(), 0);
+  state.playing = true;
+  render();
+}
+
+function randomOtherIndex(){
+  if (state.queue.length < 2) return state.index;
+  let i = state.index;
+  while (i === state.index) i = Math.floor(Math.random() * state.queue.length);
+  return i;
+}
+
+function goNext(){
+  if (!state.track) return;
+  closeOpen("fwdbtn");
+  let idx;
+  if (state.shuffle) idx = randomOtherIndex();
+  else {
+    idx = state.index + 1;
+    if (idx >= state.queue.length) idx = 0;
+  }
+  startAt(idx, "fwdbtn");
+}
+
+function goPrev(){
+  if (!state.track) return;
+  closeOpen("backbtn");
+  let idx = state.index - 1;
+  if (idx < 0) idx = state.queue.length - 1;
+  startAt(idx, "backbtn");
+}
+
+function togglePlay(){
+  if (!state.track) return;
+  const t = currentTrack();
+  if (!t) return;
+  if (state.playing){
+    state.playing = false;
+  } else {
+    if (state.position >= t.dur * 1000 - 250){
+      state.position = 0;
+      state.openRecord = makeRecord(albumOf(state.track), t, "clickrow", Date.now(), 0);
+    } else if (!state.openRecord){
+      state.openRecord = makeRecord(albumOf(state.track), t, "appload", Date.now() - state.position, state.position);
+    }
+    state.playing = true;
+  }
+  render();
+}
+
+function endTrack(){
+  const t = currentTrack();
+  if (!t) return;
+  closeOpen("trackdone");
+  let idx = null;
+  if (state.repeat === "one") idx = state.index;
+  else if (state.shuffle && state.queue.length > 1) idx = randomOtherIndex();
+  else if (state.index < state.queue.length - 1) idx = state.index + 1;
+  else if (state.repeat === "all") idx = 0;
+
+  if (idx === null){
+    state.playing = false;
+    state.position = t.dur * 1000;
+    render();
+    return;
+  }
+  startAt(idx, "trackdone");
+}
+
+/* -------------------------------------------------------------- seeding */
+
+function seedRecords(){
+  const now = Date.now();
+  const seeds = [
+    {ago:34,  t:"twt1", ms:204000, rs:"clickrow", re:"trackdone"},
+    {ago:62,  t:"gh1",  ms:9000,   rs:"clickrow", re:"fwdbtn"},
+    {ago:95,  t:"kf1",  ms:266000, rs:"trackdone", re:"trackdone"},
+    {ago:140, t:"ss1",  ms:76000,  rs:"clickrow", re:"pause-timeout"},
+    {ago:185, t:"nr1",  ms:16000,  rs:"fwdbtn", re:"fwdbtn", offline:true},
+    {ago:220, t:"twt2", ms:145000, rs:"remote", re:"trackdone", shuffle:true},
+    {ago:260, t:"low3", ms:5000,   rs:"backbtn", re:"backbtn"},
+    {ago:300, t:"ss3",  ms:273000, rs:"trackdone", re:"trackdone"},
+    {at:{days:1, hour:21, min:42}, t:"low2", ms:258000, rs:"clickrow", re:"trackdone"},
+    {at:{days:1, hour:20, min:18}, t:"gh2",  ms:12000,  rs:"fwdbtn", re:"fwdbtn"},
+    {at:{days:1, hour:19, min:5},  t:"kf4",  ms:140000, rs:"clickrow", re:"pause-timeout", offline:true},
+    {at:{days:1, hour:17, min:48}, t:"nr3",  ms:171000, rs:"remote", re:"trackdone", shuffle:true},
+    {at:{days:1, hour:16, min:32}, t:"ss4",  ms:4000,   rs:"fwdbtn", re:"fwdbtn"},
+    {at:{days:1, hour:15, min:10}, t:"twt3", ms:242000, rs:"trackdone", re:"trackdone"},
+    {at:{days:1, hour:13, min:55}, t:"kf3",  ms:20000,  rs:"backbtn", re:"backbtn"}
+  ];
+
+  const out = seeds.map(s => {
+    const found = findTrack(s.t);
+    let end;
+    if (s.at){
+      const d = new Date();
+      d.setDate(d.getDate() - s.at.days);
+      d.setHours(s.at.hour, s.at.min, 0, 0);
+      end = d.getTime();
+    } else {
+      end = now - s.ago * 60000;
+    }
+    const start = end - s.ms;
+    const r = makeRecord(found.album, found.track, s.rs, start, s.ms);
+    r.end = new Date(end).toISOString();
+    r.reasonEnd = s.re;
+    r.seeks = s.seeks || 0;
+    r.offline = !!s.offline;
+    r.shuffle = !!s.shuffle;
+    return r;
+  });
+
+  out.sort((a, b) => new Date(b.start) - new Date(a.start));
+  return out;
+}
+
+/* ------------------------------------------------------------ derivation */
+
+function stats(){
+  const all = allRecords();
+  const todayStart = startOfDay();
+  const weekStart = todayStart - 6 * 86400000;
+  let today = 0, week = 0, streams = 0, skips = 0;
+  const artists = new Map();
+  const songs = new Map();
+  const hours = Array(24).fill(0);
+
+  for (const r of all){
+    const t = new Date(r.start).getTime();
+    const ms = r.msPlayed;
+    if (t >= todayStart) today += ms;
+    if (t >= weekStart) week += ms;
+    if (ms >= 30000) streams++; else skips++;
+
+    artists.set(r.track.artist, (artists.get(r.track.artist) || 0) + ms);
+
+    const key = r.track.title + "|" + r.track.artist;
+    if (!songs.has(key)){
+      songs.set(key, {title:r.track.title, artist:r.track.artist, album:r.track.album, ms:0});
+    }
+    songs.get(key).ms += ms;
+
+    hours[new Date(r.start).getHours()] += ms;
+  }
+
+  return {
+    today, week, streams, skips, hours,
+    artists: [...artists].map(([name, ms]) => ({name, ms})).sort((a, b) => b.ms - a.ms),
+    songs: [...songs.values()].sort((a, b) => b.ms - a.ms)
+  };
+}
+
+function reasonPair(r){
+  const starts = {
+    trackdone:"Auto", fwdbtn:"Next", backbtn:"Back", clickrow:"Tapped",
+    appload:"App open", remote:"Remote", unknown:"Unknown"
+  };
+  const ends = {
+    trackdone:"Finished", fwdbtn:"Skipped", backbtn:"Back", endplay:"Stopped",
+    "pause-timeout":"Paused 30m+", appclose:"App closed", unknown:"Unknown"
+  };
+  return (starts[r.reasonStart] || "—") + " → " + (ends[r.reasonEnd] || "—");
+}
+
+function dayLabel(iso){
+  const d = new Date(iso);
+  const today = new Date();
+  const y = new Date();
+  y.setDate(y.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  return d.toLocaleDateString("en-GB", {weekday:"short", day:"numeric", month:"short"});
+}
+
+function observation(){
+  const s = stats();
+  const skips = allRecords().filter(r => r.msPlayed < 30000);
+  if (skips.length >= 3){
+    const byArtist = new Map();
+    for (const r of skips){
+      byArtist.set(r.track.artist, (byArtist.get(r.track.artist) || 0) + 1);
+    }
+    const worst = [...byArtist].sort((a, b) => b[1] - a[1])[0];
+    return worst[0] + " has been skipped " + worst[1] + " times. Nothing personal, probably.";
+  }
+  if (s.artists[0]){
+    return s.artists[0].name + " has taken " + hoursText(s.artists[0].ms) +
+      " of listening this week. A quiet devotion.";
+  }
+  return "Nothing measured yet. The library is waiting.";
+}
+
+/* ---------------------------------------------------------------- render */
+
+function screenKey(){
+  if (state.tab === "library"){
+    return "library:" + state.libView.type + ":" + (state.libView.id || "");
+  }
+  return state.tab;
+}
+
+function homeHTML(){
+  const s = stats();
+  const all = allRecords();
+  const todayStart = startOfDay();
+  const todayRecords = all.filter(r => new Date(r.start).getTime() >= todayStart);
+  const plays = todayRecords.length;
+  const skips = todayRecords.filter(r => r.msPlayed < 30000).length;
+  const streams = todayRecords.filter(r => r.msPlayed >= 30000).length;
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const summary = plays === 0
+    ? "Nothing played yet today."
+    : Math.round(s.today / 60000) + " min today · " + plays + " plays · " + skips + " skips";
+
+  const cont = state.records.find(r =>
+    r.msPlayed >= 30000 && r.msPlayed < r.track.durationMs - 5000
+  ) || state.records[0] || state.openRecord;
+  let contHTML = "";
+  if (cont){
+    const a = albumForRecord(cont);
+    const t = trackForRecord(cont);
+    if (a && t){
+      const unfinished = cont.msPlayed < cont.track.durationMs - 5000;
+      const left = Math.max(0, cont.track.durationMs - cont.msPlayed);
+      const sub = unfinished
+        ? esc(a.artist) + ' · ' + fmt(left) + ' left'
+        : esc(a.artist) + ' · ' + esc(a.title);
+      contHTML =
+        '<button class="continue" data-act="continue" data-album="' + a.id + '" data-track="' + t.id + '">' +
+          coverHTML(a, "sm") +
+          '<span class="cont-text">' +
+            '<span class="label">' + (unfinished ? "Continue" : "Play again") + '</span>' +
+            '<span class="cont-title">' + esc(t.title) + '</span>' +
+            '<span class="cont-sub">' + sub + '</span>' +
+          '</span>' +
+          '<span class="cont-play">' + icon("play", 20) + '</span>' +
+        '</button>';
+    }
+  }
+
+  const seen = new Set();
+  const recent = [];
+  for (const r of all){
+    if (!seen.has(r.track.album)){
+      seen.add(r.track.album);
+      const a = albumForRecord(r);
+      if (a) recent.push(a);
+    }
+    if (recent.length === 4) break;
+  }
+
+  const recentHTML = recent.length
+    ? '<div class="hrow">' + recent.map(a =>
+        '<button class="hitem" data-act="album" data-id="' + a.id + '">' +
+          coverHTML(a) +
+          '<span class="t">' + esc(a.title) + '</span>' +
+          '<span class="a">' + esc(a.artist) + '</span>' +
+        '</button>'
+      ).join("") + '</div>'
+    : '<div class="empty"><p>Nothing played yet. Start in the library.</p></div>';
+
+  return '' +
+    '<header class="head">' +
+      '<h1 class="page-title">' + greeting + '</h1>' +
+      '<p class="sub" id="home-sum">' + summary + '</p>' +
+    '</header>' +
+    contHTML +
+    '<div class="today-strip">' +
+      '<div class="tc"><span class="tc-num">' + Math.round(s.today / 60000) + '</span><span class="label">Minutes</span></div>' +
+      '<div class="tc"><span class="tc-num">' + streams + '</span><span class="label">Streams</span></div>' +
+      '<div class="tc"><span class="tc-num">' + skips + '</span><span class="label">Skips</span></div>' +
+    '</div>' +
+    '<section class="section">' +
+      '<div class="sec-head"><span class="label">Recently played</span>' +
+        '<button class="textbtn" data-act="tab" data-tab="library">See all</button></div>' +
+      recentHTML +
+    '</section>' +
+    '<section class="observation">' +
+      '<span class="label">Observation</span>' +
+      '<p>' + esc(observation()) + '</p>' +
+    '</section>';
+}
+
+function libraryHTML(){
+  const count = ALBUMS.reduce((n, a) => n + a.tracks.length, 0);
+  return '' +
+    '<header class="head">' +
+      '<h1 class="page-title">Library</h1>' +
+      '<p class="sub">' + ALBUMS.length + ' albums · ' + count + ' tracks</p>' +
+    '</header>' +
+    '<div class="album-grid">' + ALBUMS.map(a =>
+      '<button class="album-card" data-act="album" data-id="' + a.id + '">' +
+        coverHTML(a) +
+        '<span class="ac-title">' + esc(a.title) + '</span>' +
+        '<span class="ac-artist">' + esc(a.artist) + ' · ' + a.year + '</span>' +
+      '</button>'
+    ).join("") + '</div>';
+}
+
+function albumHTML(){
+  const a = albumById(state.libView.id);
+  if (!a) return libraryHTML();
+  const total = a.tracks.reduce((n, t) => n + t.dur, 0);
+  const rows = a.tracks.map((t, i) => {
+    const isCurrent = state.track && state.track.trackId === t.id;
+    const left = isCurrent
+      ? '<span class="eq ' + (state.playing ? "play" : "") + '"><i></i><i></i><i></i></span>'
+      : '<span class="tr-idx">' + String(i + 1).padStart(2, "0") + '</span>';
+    return '<button class="track-row" data-act="play-track" data-album="' + a.id + '" data-track="' + t.id + '">' +
+      left +
+      '<span class="tr-title">' + esc(t.title) + '</span>' +
+      '<span class="tr-dur">' + fmt(t.dur * 1000) + '</span>' +
+    '</button>';
+  }).join("");
+
+  return '' +
+    '<div class="navrow"><button class="backbtn" data-act="back">' + icon("left", 20) + '<span>Library</span></button></div>' +
+    '<div class="album-hero">' +
+      coverHTML(a, "xl") +
+      '<h1 class="page-title album-name">' + esc(a.title) + '</h1>' +
+      '<p class="sub">' + esc(a.artist) + ' · ' + a.year + ' · ' + a.tracks.length + ' tracks · ' + Math.round(total / 60) + ' min</p>' +
+      '<div class="hero-actions">' +
+        '<button class="pill" data-act="play-album" data-id="' + a.id + '">' + icon("play", 18) + 'Play</button>' +
+        '<button class="iconbtn" data-act="shuffle-album" data-id="' + a.id + '" aria-label="Shuffle album">' + icon("shuffle") + '</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="tracklist">' + rows + '</div>';
+}
+
+function nowCardHTML(){
+  const r = state.openRecord;
+  if (!r){
+    return '<div class="now-card empty-now">' +
+      '<div class="now-head"><span class="live paused"></span><span class="label now-label">Now</span></div>' +
+      '<p>Nothing playing. Press play in the mini player to open a record.</p>' +
+    '</div>';
+  }
+  const a = albumForRecord(r);
+  if (!a) return "";
+  const frac = Math.min(1, r.msPlayed / r.track.durationMs);
+  return '<div class="now-card">' +
+    '<div class="now-head">' +
+      '<span class="live ' + (state.playing ? "" : "paused") + '"></span>' +
+      '<span class="label now-label">Now</span>' +
+      '<span class="now-frac" id="log-now-frac">' + fmt(r.msPlayed) + ' / ' + fmt(r.track.durationMs) + '</span>' +
+    '</div>' +
+    '<div class="now-mid">' +
+      coverHTML(a, "xs") +
+      '<div class="now-text">' +
+        '<span class="now-title">' + esc(r.track.title) + '</span>' +
+        '<span class="now-artist">' + esc(r.track.artist) + ' · ' + esc(r.track.album) + '</span>' +
+      '</div>' +
+      '<button class="iconbtn" data-act="toggle" aria-label="' + (state.playing ? "Pause" : "Play") + '">' +
+        icon(state.playing ? "pause" : "play", 22) + '</button>' +
+    '</div>' +
+    '<div class="bar"><i id="log-now-bar" style="width:' + (frac * 100) + '%"></i></div>' +
+  '</div>';
+}
+
+function detailHTML(r){
+  const fields = [
+    ["Record ID", r.id, true],
+    ["Started", stampOf(r.start)],
+    ["Ended", stampOf(r.end)],
+    ["Played", r.msPlayed + " ms · " + fmt(r.msPlayed)],
+    ["Length", r.track.durationMs + " ms · " + fmt(r.track.durationMs)],
+    ["Start reason", r.reasonStart],
+    ["End reason", r.reasonEnd],
+    ["Seeks", r.seeks],
+    ["Offline", r.offline ? "Yes" : "No"],
+    ["Shuffle", r.shuffle ? "Yes" : "No"],
+    ["Source", r.source],
+    ["Device", r.device],
+    ["Player", r.player],
+    ["Title", r.track.title],
+    ["Artist", r.track.artist],
+    ["Album", r.track.album],
+    ["Navidrome ID", r.track.navidromeId, true]
+  ];
+  const dl = fields.map(f =>
+    '<div class="field"><dt>' + f[0] + '</dt><dd class="' + (f[2] ? "mono" : "") + '">' + esc(f[1]) + '</dd></div>'
+  ).join("");
+  return '<div class="detail">' +
+    '<dl class="fields">' + dl + '</dl>' +
+    '<pre class="json">' + esc(JSON.stringify(r, null, 2)) + '</pre>' +
+  '</div>';
+}
+
+function logHTML(){
+  const all = allRecords();
+  const streams = all.filter(r => r.msPlayed >= 30000).length;
+  const filtered = state.records.filter(r => {
+    if (state.filter === "streams") return r.msPlayed >= 30000;
+    if (state.filter === "skips") return r.msPlayed < 30000;
+    return true;
+  });
+
+  const groups = new Map();
+  for (const r of filtered){
+    const key = new Date(r.start).toDateString();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(r);
+  }
+  const keys = [...groups.keys()].sort((a, b) => new Date(b) - new Date(a));
+
+  const groupsHTML = keys.map(k => {
+    const rows = groups.get(k);
+    const total = rows.reduce((n, r) => n + r.msPlayed, 0);
+    const rowHTML = rows.map(r => {
+      const open = state.expanded.has(r.id);
+      const frac = Math.min(1, r.msPlayed / r.track.durationMs);
+      return '<div class="log-item">' +
+        '<button class="log-row" data-act="expand" data-id="' + r.id + '" aria-expanded="' + open + '">' +
+          '<span class="lr-time">' + timeOf(r.start) + '</span>' +
+          '<span class="lr-main">' +
+            '<span class="lr-title">' + esc(r.track.title) + '</span>' +
+            '<span class="lr-meta"><span>' + reasonPair(r) + ' · ' + esc(r.track.artist) + '</span>' +
+              '<span class="chev ' + (open ? "up" : "") + '"></span></span>' +
+          '</span>' +
+          '<span class="lr-right">' +
+            '<span class="lr-frac">' + fmt(r.msPlayed) + ' / ' + fmt(r.track.durationMs) + '</span>' +
+            '<span class="bar tiny"><i style="width:' + (frac * 100) + '%"></i></span>' +
+          '</span>' +
+        '</button>' +
+        (open ? detailHTML(r) : "") +
+      '</div>';
+    }).join("");
+
+    return '<section class="day">' +
+      '<div class="day-head"><span class="label">' + dayLabel(rows[0].start) + '</span>' +
+        '<span class="day-total">' + hoursText(total) + ' · ' + rows.length + ' plays</span></div>' +
+      rowHTML +
+    '</section>';
+  }).join("");
+
+  const emptyHTML = '<div class="empty"><span class="label">Nothing here</span>' +
+    '<p>No matching records yet. Play something and it will appear.</p></div>';
+
+  return '' +
+    '<header class="head">' +
+      '<h1 class="page-title">Log</h1>' +
+      '<p class="sub">' + all.length + ' records · ' + streams + ' streams</p>' +
+    '</header>' +
+    '<div class="chips">' +
+      ["all", "streams", "skips"].map(f =>
+        '<button class="chip ' + (state.filter === f ? "active" : "") + '" data-act="filter" data-filter="' + f + '" aria-pressed="' + (state.filter === f) + '">' + f + '</button>'
+      ).join("") +
+    '</div>' +
+    nowCardHTML() +
+    (groupsHTML || emptyHTML);
+}
+
+function statsHTML(){
+  const s = stats();
+  const all = allRecords();
+  if (all.length === 0){
+    return '<header class="head"><h1 class="page-title">Stats</h1>' +
+      '<p class="sub">Everything is measured from your log.</p></header>' +
+      '<div class="empty"><span class="label">No data</span><p>Play something and your listening will show up here.</p></div>';
+  }
+
+  const total = s.streams + s.skips;
+  const splitPct = total ? (s.streams / total) * 100 : 0;
+
+  const artistRows = s.artists.slice(0, 3).map((a, i) =>
+    '<div class="rank-row">' +
+      '<span class="rank-n">' + String(i + 1).padStart(2, "0") + '</span>' +
+      '<span class="rank-main"><span class="rank-title">' + esc(a.name) + '</span></span>' +
+      '<span class="rank-val">' + minutesText(a.ms) + '</span>' +
+    '</div>'
+  ).join("");
+
+  const songRows = s.songs.slice(0, 3).map((t, i) =>
+    '<div class="rank-row">' +
+      '<span class="rank-n">' + String(i + 1).padStart(2, "0") + '</span>' +
+      '<span class="rank-main"><span class="rank-title">' + esc(t.title) + '</span>' +
+        '<span class="rank-sub">' + esc(t.artist) + '</span></span>' +
+      '<span class="rank-val">' + minutesText(t.ms) + '</span>' +
+    '</div>'
+  ).join("");
+
+  const max = Math.max(...s.hours, 1);
+  const bars = s.hours.map((v, h) => {
+    const height = v ? Math.max(2, Math.round((v / max) * 96)) : 2;
+    return '<div class="cb ' + (v ? "on" : "") + '" style="height:' + height + 'px" ' +
+      'title="' + String(h).padStart(2, "0") + ':00 · ' + Math.round(v / 60000) + ' min"></div>';
+  }).join("");
+
+  return '' +
+    '<header class="head">' +
+      '<h1 class="page-title">Stats</h1>' +
+      '<p class="sub">From ' + all.length + ' records, including this session.</p>' +
+    '</header>' +
+    '<div class="stat-cards">' +
+      '<div class="stat-card"><span class="stat-num">' + Math.round(s.today / 60000) + '</span><span class="label">Minutes today</span></div>' +
+      '<div class="stat-card"><span class="stat-num">' + hoursText(s.week) + '</span><span class="label">This week</span></div>' +
+    '</div>' +
+    '<section class="section">' +
+      '<div class="sec-head"><span class="label">Streams vs skips</span>' +
+        '<span class="small muted tab">' + s.streams + ' / ' + s.skips + '</span></div>' +
+      '<div class="split"><i style="width:' + splitPct + '%"></i></div>' +
+      '<div class="split-legend">' +
+        '<span><i class="dot amber"></i>' + s.streams + ' streams</span>' +
+        '<span><i class="dot grey"></i>' + s.skips + ' skips</span>' +
+      '</div>' +
+    '</section>' +
+    '<section class="section">' +
+      '<div class="sec-head"><span class="label">Top artists</span></div>' +
+      '<div class="rank-list">' + artistRows + '</div>' +
+    '</section>' +
+    '<section class="section">' +
+      '<div class="sec-head"><span class="label">Top songs</span></div>' +
+      '<div class="rank-list">' + songRows + '</div>' +
+    '</section>' +
+    '<section class="section">' +
+      '<div class="sec-head"><span class="label">By hour</span><span class="small muted">Local time</span></div>' +
+      '<div class="chart">' + bars + '</div>' +
+      '<div class="axis"><span>00</span><span>06</span><span>12</span><span>18</span><span>23</span></div>' +
+    '</section>';
+}
+
+function settingsHTML(){
+  const rows = [
+    ["Device", "pixel-8"],
+    ["Sync", "Up to date"],
+    ["Downloads", "12 albums · 1.4 GB"],
+    ["Audio quality", "Original"],
+    ["Gapless", "On"],
+    ["Crossfade", "Off"]
+  ];
+  return '' +
+    '<header class="head">' +
+      '<h1 class="page-title">Settings</h1>' +
+      '<p class="sub">Replay Player 0.1</p>' +
+    '</header>' +
+    '<div class="set-group">' + rows.map(r =>
+      '<div class="set-row"><span>' + r[0] + '</span><span class="set-val">' + r[1] + '</span></div>'
+    ).join("") + '</div>' +
+    '<p class="set-note">Tracking runs offline. Records sync when the server is reachable.</p>';
+}
+
+/* --------------------------------------------------------- now + chrome */
+
+function waveHeights(trackId){
+  let h = 2166136261;
+  for (let i = 0; i < trackId.length; i++){
+    h ^= trackId.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let x = h >>> 0;
+  const rand = () => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    return x / 4294967296;
+  };
+  const out = [];
+  for (let i = 0; i < 56; i++){
+    const a = Math.abs(Math.sin(i * 0.19 + (h % 7)));
+    const b = Math.abs(Math.sin(i * 0.47 + (h % 13) * 0.7));
+    let v = 0.3 * a + 0.7 * b;
+    v = Math.pow(v, 1.35) * (0.55 + 0.45 * rand());
+    if (i % 9 === 3) v *= 0.35;
+    v = 0.1 + Math.min(0.9, v);
+    out.push(Math.round(5 + v * 43));
+  }
+  return out;
+}
+
+function peekNext(){
+  if (!state.queue.length) return null;
+  if (state.index < state.queue.length - 1){
+    const album = albumOf(state.track);
+    return album.tracks.find(t => t.id === state.queue[state.index + 1]) || null;
+  }
+  if (state.repeat === "all"){
+    const album = albumOf(state.track);
+    return album.tracks.find(t => t.id === state.queue[0]) || null;
+  }
+  return null;
+}
+
+function upNextLabel(){
+  if (state.repeat === "one") return "Repeats";
+  if (state.shuffle) return "Shuffle on";
+  const next = peekNext();
+  return next ? next.title : "End of album";
+}
+
+function nowHTML(){
+  const a = albumOf(state.track);
+  const t = currentTrack();
+  if (!a || !t) return "";
+  const bars = waveHeights(t.id).map(h => '<i class="b" style="height:' + h + 'px"></i>').join("");
+  return '' +
+    '<div class="np-top">' +
+      '<button class="iconbtn" data-act="close-now" aria-label="Close now playing">' + icon("down") + '</button>' +
+      '<span class="label">Now playing</span>' +
+      '<button class="iconbtn" data-act="to-album" aria-label="Open album">' + icon("queue") + '</button>' +
+    '</div>' +
+    '<div class="np-cover">' + coverHTML(a, "xl") + '</div>' +
+    '<div class="np-meta">' +
+      '<h1 class="np-title">' + esc(t.title) + '</h1>' +
+      '<div class="np-artist">' + esc(a.artist) + ' · ' + esc(a.title) + '</div>' +
+    '</div>' +
+    '<div class="np-seek">' +
+      '<div class="wave" id="wave" role="slider" tabindex="0" aria-label="Seek" ' +
+        'aria-valuemin="0" aria-valuemax="' + t.dur + '" aria-valuenow="' + Math.floor(state.position / 1000) + '" ' +
+        'aria-valuetext="' + fmt(state.position) + ' of ' + fmt(t.dur * 1000) + '">' + bars + '</div>' +
+      '<div class="np-times">' +
+        '<span id="np-elapsed">' + fmt(state.position) + '</span>' +
+        '<button class="speed ' + (state.speed === 4 ? "on" : "") + '" data-act="speed" aria-pressed="' + (state.speed === 4) + '" aria-label="Playback speed">4×</button>' +
+        '<span class="dur" id="np-dur">' + fmt(t.dur * 1000) + '</span>' +
+      '</div>' +
+    '</div>' +
+    '<div class="np-controls">' +
+      '<button class="iconbtn ' + (state.shuffle ? "on" : "") + '" data-act="shuffle" aria-label="Shuffle" aria-pressed="' + state.shuffle + '">' + icon("shuffle") + '</button>' +
+      '<button class="iconbtn" data-act="prev" aria-label="Previous track">' + icon("prev") + '</button>' +
+      '<button class="playbtn" data-act="toggle" aria-label="' + (state.playing ? "Pause" : "Play") + '">' + icon(state.playing ? "pause" : "play", 28) + '</button>' +
+      '<button class="iconbtn" data-act="next" aria-label="Next track">' + icon("next") + '</button>' +
+      '<button class="iconbtn ' + (state.repeat !== "off" ? "on" : "") + '" data-act="repeat" aria-label="Repeat ' + state.repeat + '">' +
+        icon("repeat") + (state.repeat === "one" ? '<span class="rep-one">1</span>' : "") + '</button>' +
+    '</div>' +
+    '<div class="np-next"><span class="label">Up next</span>' +
+      '<span class="np-next-t">' + esc(upNextLabel()) + '</span></div>';
+}
+
+function renderMini(){
+  const mini = $("mini");
+  const t = currentTrack();
+  if (!t){
+    mini.style.display = "none";
+    $("view").style.bottom = "64px";
+    return;
+  }
+  mini.style.display = "flex";
+  $("view").style.bottom = "124px";
+  const a = albumOf(state.track);
+  mini.innerHTML = '' +
+    '<button class="mini-main" data-act="open-now" aria-label="Open now playing">' +
+      coverHTML(a, "xs") +
+      '<span class="mini-text">' +
+        '<span class="mini-title">' + esc(t.title) + '</span>' +
+        '<span class="mini-artist">' + esc(a.artist) + '</span>' +
+      '</span>' +
+    '</button>' +
+    '<button class="mini-play" data-act="toggle" aria-label="' + (state.playing ? "Pause" : "Play") + '">' +
+      icon(state.playing ? "pause" : "play", 22) + '</button>' +
+    '<div class="mini-bar"><i id="mini-fill"></i></div>';
+}
+
+function renderTabs(){
+  const tabs = [
+    ["home", "Home", "home"],
+    ["library", "Library", "library"],
+    ["log", "Log", "log"],
+    ["stats", "Stats", "stats"],
+    ["settings", "Settings", "settings"]
+  ];
+  $("tabbar").innerHTML = tabs.map(t =>
+    '<button class="tabbtn ' + (state.tab === t[0] ? "active" : "") + '" data-act="tab" data-tab="' + t[0] + '"' +
+      (state.tab === t[0] ? ' aria-current="page"' : "") + '>' +
+      icon(t[2]) + '<span>' + t[1] + '</span>' +
+    '</button>'
+  ).join("");
+}
+
+function renderNow(){
+  const now = $("now");
+  const t = currentTrack();
+  $("now-inner").innerHTML = t ? nowHTML() : "";
+  now.classList.toggle("open", state.nowOpen);
+  now.setAttribute("aria-hidden", String(!state.nowOpen));
+  now.toggleAttribute("inert", !state.nowOpen);
+  $("view").toggleAttribute("inert", state.nowOpen);
+  $("mini").toggleAttribute("inert", state.nowOpen);
+  $("tabbar").toggleAttribute("inert", state.nowOpen);
+}
+
+function render(){
+  const view = $("view");
+  const prevScroll = view.scrollTop;
+  const key = screenKey();
+  const changed = key !== state.lastKey;
+  state.lastKey = key;
+
+  let body = "";
+  if (state.tab === "home") body = homeHTML();
+  else if (state.tab === "library") body = state.libView.type === "album" ? albumHTML() : libraryHTML();
+  else if (state.tab === "log") body = logHTML();
+  else if (state.tab === "stats") body = statsHTML();
+  else body = settingsHTML();
+
+  view.innerHTML = '<div class="screen' + (changed ? " enter" : "") + '">' + body + '</div>';
+  view.scrollTop = changed ? 0 : prevScroll;
+
+  renderMini();
+  renderTabs();
+  renderNow();
+  updateLive();
+}
+
+/* ------------------------------------------------------------- live loop */
+
+function updateLive(){
+  const t = currentTrack();
+  if (!t) return;
+  const dur = t.dur * 1000;
+  const frac = Math.min(1, state.position / dur);
+
+  const miniFill = $("mini-fill");
+  if (miniFill) miniFill.style.width = (frac * 100) + "%";
+
+  const elapsed = $("np-elapsed");
+  if (elapsed) elapsed.textContent = fmt(state.position);
+
+  const wave = $("wave");
+  if (wave){
+    wave.setAttribute("aria-valuenow", String(Math.floor(state.position / 1000)));
+    wave.setAttribute("aria-valuetext", fmt(state.position) + " of " + fmt(dur));
+    const bars = wave.children;
+    for (let i = 0; i < bars.length; i++){
+      const on = (i + 0.5) / bars.length <= frac;
+      bars[i].classList.toggle("on", on);
+    }
+  }
+
+  const logFrac = $("log-now-frac");
+  if (logFrac && state.openRecord){
+    const listened = Math.min(state.openRecord.msPlayed, dur);
+    logFrac.textContent = fmt(listened) + " / " + fmt(dur);
+  }
+  const logBar = $("log-now-bar");
+  if (logBar && state.openRecord){
+    logBar.style.width = (Math.min(1, state.openRecord.msPlayed / dur) * 100) + "%";
+  }
+}
+
+let lastTick = 0;
+function tick(){
+  const now = performance.now();
+  let dt = now - lastTick;
+  lastTick = now;
+  if (dt > 2000) dt = 2000;
+
+  if (state.playing && state.track){
+    const t = currentTrack();
+    if (t){
+      const dur = t.dur * 1000;
+      const add = dt * state.speed;
+      state.position = Math.min(dur, state.position + add);
+      if (state.openRecord) state.openRecord.msPlayed += add;
+      if (state.position >= dur){
+        endTrack();
+        return;
+      }
+    }
+  }
+  updateLive();
+}
+
+/* -------------------------------------------------------------- seeking */
+
+let dragWave = null;
+
+function seekFromEvent(wave, e, count){
+  const rect = wave.getBoundingClientRect();
+  const f = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width));
+  const t = currentTrack();
+  if (!t) return;
+  state.position = f * t.dur * 1000;
+  if (count && state.openRecord) state.openRecord.seeks++;
+  updateLive();
+}
+
+document.addEventListener("pointerdown", e => {
+  const wave = e.target.closest ? e.target.closest("#wave") : null;
+  if (!wave) return;
+  e.preventDefault();
+  dragWave = wave;
+  if (document.activeElement !== wave) wave.focus({preventScroll:true});
+  if (wave.setPointerCapture) wave.setPointerCapture(e.pointerId);
+  seekFromEvent(wave, e, true);
+});
+
+document.addEventListener("pointermove", e => {
+  if (!dragWave) return;
+  seekFromEvent(dragWave, e, false);
+});
+
+document.addEventListener("pointerup", () => { dragWave = null; });
+document.addEventListener("pointercancel", () => { dragWave = null; });
+
+document.addEventListener("keydown", e => {
+  if (e.target && e.target.id === "wave"){
+    const t = currentTrack();
+    if (!t) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight"){
+      e.preventDefault();
+      const delta = e.key === "ArrowLeft" ? -5000 : 5000;
+      state.position = Math.max(0, Math.min(t.dur * 1000 - 1000, state.position + delta));
+      if (state.openRecord) state.openRecord.seeks++;
+      updateLive();
+    }
+    if (e.key === "Home"){
+      e.preventDefault();
+      state.position = 0;
+      if (state.openRecord) state.openRecord.seeks++;
+      updateLive();
+    }
+    if (e.key === "End"){
+      e.preventDefault();
+      state.position = t.dur * 1000 - 1000;
+      if (state.openRecord) state.openRecord.seeks++;
+      updateLive();
+    }
+  }
+});
+
+/* --------------------------------------------------------------- actions */
+
+document.addEventListener("click", e => {
+  const el = e.target.closest ? e.target.closest("[data-act]") : null;
+  if (!el) return;
+  const act = el.dataset.act;
+
+  if (act === "tab"){
+    const tab = el.dataset.tab;
+    if (tab === state.tab && tab === "library" && state.libView.type === "grid") return;
+    state.tab = tab;
+    if (tab === "library") state.libView = {type:"grid", id:null};
+    state.nowOpen = false;
+    render();
+    return;
+  }
+
+  if (act === "album"){
+    state.tab = "library";
+    state.libView = {type:"album", id:el.dataset.id};
+    render();
+    return;
+  }
+
+  if (act === "back"){
+    state.libView = {type:"grid", id:null};
+    render();
+    return;
+  }
+
+  if (act === "play-track"){
+    startTrack(el.dataset.album, el.dataset.track, "clickrow");
+    return;
+  }
+
+  if (act === "play-album"){
+    const a = albumById(el.dataset.id);
+    if (a) startTrack(a.id, a.tracks[0].id, "clickrow");
+    return;
+  }
+
+  if (act === "shuffle-album"){
+    const a = albumById(el.dataset.id);
+    if (!a) return;
+    state.shuffle = true;
+    const t = a.tracks[Math.floor(Math.random() * a.tracks.length)];
+    startTrack(a.id, t.id, "clickrow");
+    return;
+  }
+
+  if (act === "continue"){
+    startTrack(el.dataset.album, el.dataset.track, "clickrow");
+    return;
+  }
+
+  if (act === "toggle"){ togglePlay(); return; }
+  if (act === "next"){ goNext(); return; }
+  if (act === "prev"){ goPrev(); return; }
+
+  if (act === "open-now"){
+    state.nowOpen = true;
+    renderNow();
+    updateLive();
+    if (e.detail === 0){
+      const close = document.querySelector(".np-top .iconbtn");
+      if (close) close.focus({preventScroll:true});
+    }
+    return;
+  }
+
+  if (act === "close-now"){
+    state.nowOpen = false;
+    renderNow();
+    if (e.detail === 0){
+      const mini = document.querySelector(".mini-main");
+      if (mini) mini.focus({preventScroll:true});
+    }
+    return;
+  }
+
+  if (act === "to-album"){
+    const a = albumOf(state.track);
+    if (!a) return;
+    state.nowOpen = false;
+    state.tab = "library";
+    state.libView = {type:"album", id:a.id};
+    render();
+    return;
+  }
+
+  if (act === "shuffle"){
+    state.shuffle = !state.shuffle;
+    render();
+    return;
+  }
+
+  if (act === "repeat"){
+    state.repeat = state.repeat === "off" ? "all" : state.repeat === "all" ? "one" : "off";
+    render();
+    return;
+  }
+
+  if (act === "speed"){
+    state.speed = state.speed === 1 ? 4 : 1;
+    render();
+    return;
+  }
+
+  if (act === "filter"){
+    state.filter = el.dataset.filter;
+    render();
+    return;
+  }
+
+  if (act === "expand"){
+    const id = el.dataset.id;
+    if (state.expanded.has(id)) state.expanded.delete(id);
+    else state.expanded.add(id);
+    render();
+    return;
+  }
+});
+
+/* ------------------------------------------------------------------ init */
+
+state.records = seedRecords();
+
+(function init(){
+  const now = new Date();
+  const sb = $("sb-time");
+  if (sb){
+    sb.textContent = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+  }
+
+  const album = ALBUMS[1];
+  const track = album.tracks[0];
+  state.track = {albumId: album.id, trackId: track.id};
+  state.queue = album.tracks.map(t => t.id);
+  state.index = 0;
+  state.position = 42000;
+  state.playing = true;
+  state.openRecord = makeRecord(album, track, "appload", Date.now() - 42000, 42000);
+
+  render();
+  lastTick = performance.now();
+  setInterval(tick, 250);
+})();
+</script>
+</body>
+</html>
