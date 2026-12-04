@@ -41,7 +41,27 @@
   ];
   const CHART_ROWS = 12;
 
-  let filter = $state<Filter>('all');
+  const FILTER_KEY = 'rp.activityFilter.v1';
+  // The log filter is remembered across restarts, like the Library sort.
+  let filter = $state<Filter>(loadFilter());
+
+  function loadFilter(): Filter {
+    try {
+      const saved = localStorage.getItem(FILTER_KEY);
+      return FILTERS.some((option) => option.value === saved) ? (saved as Filter) : 'all';
+    } catch {
+      return 'all';
+    }
+  }
+
+  function setFilter(value: Filter): void {
+    filter = value;
+    try {
+      localStorage.setItem(FILTER_KEY, value);
+    } catch {
+      // session only
+    }
+  }
   let expanded = $state<string | null>(null);
   let pendingScrobbles = $state(0);
   let exportText = $state('');
@@ -269,7 +289,7 @@
         class="chip"
         class:on={filter === option.value}
         aria-pressed={filter === option.value}
-        onclick={() => (filter = option.value)}
+        onclick={() => setFilter(option.value)}
       >
         {option.label}
       </button>

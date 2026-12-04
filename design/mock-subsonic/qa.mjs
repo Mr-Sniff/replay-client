@@ -419,39 +419,61 @@ try {
     assert(rows > 0, 'queue is empty');
   });
 
-  await check('queue move down and up', async () => {
-    const rows = page.locator('.q-row');
-    const total = await rows.count();
-    if (total < 2) return;
+  const upNext = () => page.locator('.q-row:not(.q-past):not(.q-current)');
+  const dragRow = async (row, rows) => {
+    const grip = row.locator('.q-grip');
+    const box = await grip.boundingBox();
+    const height = (await row.boundingBox()).height;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let d = 0; Math.abs(d) <= Math.abs(rows * height * 1.5); d += Math.sign(rows) * 8) {
+      await page.mouse.move(x, y + d);
+      await page.waitForTimeout(16);
+    }
+    await page.mouse.up();
+    await settle(700);
+  };
+
+  await check('queue shows history, current and up next', async () => {
+    assert((await page.locator('.q-row.q-current').count()) === 1, 'no single current row');
+    assert((await page.locator('.q-row.q-current .q-grip').count()) === 0, 'current row has a drag handle');
+    assert((await page.locator('button[aria-label="Move up"], button[aria-label="Move down"]').count()) === 0, 'arrow buttons still present');
+  });
+
+  await check('queue drag reorders down and back up', async () => {
+    const rows = upNext();
+    if ((await rows.count()) < 3) return;
     const before = await rows.nth(0).locator('.lname').textContent();
-    const down = rows.nth(0).locator('button[aria-label="Move down"]');
-    assert(!(await down.isDisabled()), 'first queue row cannot move down');
-    await down.click();
-    await settle(400);
-    const after = await page.locator('.q-row').nth(0).locator('.lname').textContent();
-    assert(before !== after, 'move down did not reorder the queue');
-    await page.locator('.q-row').nth(1).locator('button[aria-label="Move up"]').click();
-    await settle(400);
-    assert((await page.locator('.q-row').nth(0).locator('.lname').textContent()) === before, 'move up did not restore order');
+    await dragRow(rows.nth(0), 1);
+    const after = await upNext().nth(0).locator('.lname').textContent();
+    assert(before !== after, 'drag down did not reorder the queue');
+    assert((await upNext().nth(1).locator('.lname').textContent()) === before, 'dragged row is not one place lower');
+    await dragRow(upNext().nth(1), -1);
+    assert((await upNext().nth(0).locator('.lname').textContent()) === before, 'drag up did not restore order');
   });
 
   await check('queue remove a track', async () => {
-    const rows = page.locator('.q-row');
-    const before = await rows.count();
+    const before = await upNext().count();
     if (before > 1) {
-      await rows.nth(before - 1).locator('button[aria-label^="Remove"]').click();
+      await upNext().nth(before - 1).locator('button[aria-label^="Remove"]').click();
       await settle(600);
-      assert((await page.locator('.q-row').count()) === before - 1, 'remove did not shrink the queue');
+      assert((await upNext().count()) === before - 1, 'remove did not shrink the queue');
     }
   });
 
   await check('queue skipTo a later track', async () => {
-    const main = page.locator('.q-row .q-main').first();
+    const main = upNext().first().locator('.q-main');
     const label = await main.getAttribute('aria-label');
     await main.click();
     await settle(900);
     const title = await npTitle();
     assert(label && label.includes(title), `skipTo did not switch to "${label}" (now ${title})`);
+  });
+
+  await check('queue keeps earlier songs above the current one', async () => {
+    assert((await page.locator('.q-row.q-past').count()) > 0, 'no previously played rows after skipping ahead');
   });
 
   await check('queue row long press opens the song menu', async () => {

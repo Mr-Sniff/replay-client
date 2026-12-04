@@ -67,6 +67,17 @@ class PlaybackService : MediaSessionService() {
     private var lastError: String? = null
     private var lastTrack: TrackItem? = null
 
+    /* Saved-session restore: tracks are kept so configure() can refresh their URLs. */
+    private var sessionRestored = false
+    private var sessionTracks: List<TrackItem> = emptyList()
+    private var restoringSession = false
+    private var saveScheduled = false
+    private var saveTick = 0
+    private val saveRunnable = Runnable {
+        saveScheduled = false
+        saveSession()
+    }
+
     private val main = Handler(Looper.getMainLooper())
 
     /** Set while replace-the-queue commands are running, so their transitions are not tracked. */
@@ -130,6 +141,8 @@ class PlaybackService : MediaSessionService() {
 
         // Any record left open in a previous process is orphaned: close it at its checkpoint.
         db.closeOpenPlaysOnStartup()
+
+        restoreSession()
 
         NetworkMonitor.addListener(networkListener)
         ServiceHub.attach(this)
@@ -221,11 +234,17 @@ class PlaybackService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                val wasRestored = sessionRestored
+                sessionRestored = false
                 tracker.closeIfPauseExpired()
-                ensureRecord(remoteStart = true)
+                ensureRecord(
+                    remoteStart = true,
+                    startReason = if (wasRestored) ReasonStart.APPLOAD else null,
+                )
                 tracker.onPlayingStarted()
             } else {
                 tracker.onPlayingStopped()
+                saveSession()
             }
             if (levelsEnabled) {
                 if (isPlaying) {
@@ -277,6 +296,7 @@ class PlaybackService : MediaSessionService() {
             }
             if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex) return
             tracker.onSeek()
+            scheduleSessionSave()
             emitState()
         }
 
@@ -286,10 +306,12 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
+            scheduleSessionSave()
             emitState()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            scheduleSessionSave()
             emitQueue()
             emitState()
         }
@@ -311,6 +333,7 @@ class PlaybackService : MediaSessionService() {
 
     fun updateConfig(newConfig: PlayerConfig) {
         config = newConfig
+        refreshRestoredUrls()
         applyReplayGain(lastTrack ?: currentTrack())
         emitState()
     }
@@ -328,6 +351,8 @@ class PlaybackService : MediaSessionService() {
         ignoreNextSeek = true
         suppressAutoRecord = true
         lastError = null
+        sessionRestored = false
+        sessionTracks = emptyList()
         try {
             tracker.close(ReasonEnd.FWDBTN)
             if (items.isEmpty()) {
@@ -335,6 +360,7 @@ class PlaybackService : MediaSessionService() {
                 player.clearMediaItems()
                 lastTrack = null
                 lastMediaIndex = -1
+                PlaybackSessionStore.clear(this, sync = true)
             } else {
                 val mediaItems = items.map { buildMediaItem(it) }
                 val index = startIndex.coerceIn(0, mediaItems.lastIndex)
@@ -386,14 +412,23 @@ class PlaybackService : MediaSessionService() {
             player.seekTo(0, 0L)
         }
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
-        ensureRecord(remoteStart = false)
+        // A queue restored from the saved session has no play record yet: pressing play
+        // continues that session rather than starting a new one out of nowhere.
+        val startReason = if (sessionRestored && tracker.current == null) {
+            ReasonStart.APPLOAD
+        } else {
+            null
+        }
+        ensureRecord(remoteStart = false, startReason = startReason)
         player.playWhenReady = true
         lastError = null
+        scheduleSessionSave()
         emitState()
     }
 
     fun pause() {
         player.pause()
+        saveSession()
         emitState()
     }
 
@@ -511,6 +546,7 @@ class PlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     fun addNext(items: List<TrackItem>) {
         if (items.isEmpty()) return
+        sessionRestored = false
         val mediaItems = items.map { buildMediaItem(it) }
         val count = player.mediaItemCount
         val shuffled = player.shuffleModeEnabled
@@ -544,6 +580,7 @@ class PlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     fun addToQueue(items: List<TrackItem>) {
         if (items.isEmpty()) return
+        sessionRestored = false
         val count = player.mediaItemCount
         val shuffled = player.shuffleModeEnabled
         val oldOrder = playOrderIndices().toList()
@@ -566,6 +603,7 @@ class PlaybackService : MediaSessionService() {
     fun removeAt(index: Int) {
         val order = playOrderIndices()
         if (index !in order.indices) return
+        sessionRestored = false
         val mediaIndex = order[index]
         val wasCurrent = mediaIndex == player.currentMediaItemIndex
         if (wasCurrent) {
@@ -585,6 +623,7 @@ class PlaybackService : MediaSessionService() {
     fun move(from: Int, to: Int) {
         val order = playOrderIndices()
         if (from !in order.indices || to !in order.indices || from == to) return
+        sessionRestored = false
         if (player.shuffleModeEnabled) {
             // The UI moves rows in play order. Moving timeline items would leave the shuffle order
             // untouched, so rebuild the shuffle order exactly as the user sees it.
@@ -609,6 +648,10 @@ class PlaybackService : MediaSessionService() {
         pendingStartReason = null
         pendingEndReason = null
         suppressTransition = true
+        sessionRestored = false
+        sessionTracks = emptyList()
+        main.removeCallbacks(saveRunnable)
+        saveScheduled = false
         try {
             tracker.close(ReasonEnd.ENDPLAY)
             player.stop()
@@ -618,6 +661,7 @@ class PlaybackService : MediaSessionService() {
         } finally {
             suppressTransition = false
         }
+        PlaybackSessionStore.clear(this, sync = true)
         emitQueue()
         emitState()
     }
@@ -739,12 +783,173 @@ class PlaybackService : MediaSessionService() {
     /* Internals                                                              */
     /* --------------------------------------------------------------------- */
 
-    private fun ensureRecord(remoteStart: Boolean) {
+    /* --------------------------------------------------------------------- */
+    /* Session persistence                                                    */
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Rebuild the queue saved by a previous process. The player stays paused: Continue in the
+     * UI is what actually starts playback (and opens a play record with reasonStart=appload).
+     */
+    @OptIn(UnstableApi::class)
+    private fun restoreSession() {
+        val saved = PlaybackSessionStore.load(this) ?: return
+        if (saved.items.isEmpty()) {
+            PlaybackSessionStore.clear(this)
+            return
+        }
+        restoringSession = true
+        try {
+            val tracks = saved.items.map { refreshTrackUrls(it) }
+            val mediaItems = tracks.map { buildMediaItem(it) }
+            if (mediaItems.isEmpty()) return
+            val index = saved.index.coerceIn(0, mediaItems.lastIndex)
+            player.repeatMode = repeatMode(saved.repeat)
+            player.shuffleModeEnabled = saved.shuffle
+            player.setMediaItems(mediaItems, index, saved.positionMs.coerceAtLeast(0L))
+            if (saved.shuffle && mediaItems.size > 1) {
+                player.setShuffleOrder(
+                    androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(
+                        saved.order.toIntArray(),
+                        System.nanoTime()
+                    )
+                )
+            }
+            player.prepare()
+            lastTrack = tracks[index]
+            lastMediaIndex = index
+            applyReplayGain(tracks[index])
+            sessionTracks = tracks
+            sessionRestored = true
+            DiagLog.log(
+                "restored session items=${tracks.size} index=$index " +
+                    "positionMs=${saved.positionMs} shuffle=${saved.shuffle} repeat=${saved.repeat}"
+            )
+        } catch (e: Exception) {
+            DiagLog.log("restore session failed: ${e.message ?: "unknown"}")
+            PlaybackSessionStore.clear(this)
+        } finally {
+            restoringSession = false
+        }
+        emitQueue()
+        emitState()
+    }
+
+    private fun saveSession(sync: Boolean = false) {
+        if (!::player.isInitialized || restoringSession) return
+        main.removeCallbacks(saveRunnable)
+        saveScheduled = false
+
+        val count = player.mediaItemCount
+        if (count == 0) {
+            PlaybackSessionStore.clear(this, sync)
+            return
+        }
+        val tracks = ArrayList<TrackItem>(count)
+        for (i in 0 until count) {
+            val track = trackOf(player.getMediaItemAt(i))
+            if (track == null) {
+                // A missing payload would make the restored queue differ from the real one;
+                // don't persist a broken session.
+                PlaybackSessionStore.clear(this, sync)
+                return
+            }
+            tracks.add(track)
+        }
+        val session = PlaybackSession(
+            items = tracks,
+            order = playOrderIndices().toList(),
+            index = player.currentMediaItemIndex.coerceIn(0, tracks.lastIndex),
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            shuffle = player.shuffleModeEnabled,
+            repeat = repeatName(player.repeatMode),
+        )
+        PlaybackSessionStore.save(this, session, sync)
+    }
+
+    private fun scheduleSessionSave() {
+        if (saveScheduled || restoringSession) return
+        saveScheduled = true
+        main.postDelayed(saveRunnable, 500L)
+    }
+
+    /**
+     * The service can be created before configure() reaches it. ConfigStore already has the
+     * previous credentials, and this makes a later configure() fix stream/cover URLs of the
+     * restored queue without touching the user's position or playing state.
+     */
+    @OptIn(UnstableApi::class)
+    private fun refreshRestoredUrls() {
+        if (!sessionRestored || sessionTracks.isEmpty()) return
+        if (player.isPlaying) return
+        if (player.mediaItemCount != sessionTracks.size) return
+        val refreshed = sessionTracks.map { refreshTrackUrls(it) }
+        if (refreshed == sessionTracks) return
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition.coerceAtLeast(0L)
+        for (i in refreshed.indices) {
+            player.replaceMediaItem(i, buildMediaItem(refreshed[i]))
+        }
+        if (index in refreshed.indices) player.seekTo(index, position)
+        sessionTracks = refreshed
+        lastTrack = refreshed.getOrNull(index)
+        applyReplayGain(lastTrack)
+        DiagLog.log("refreshed restored session urls items=${refreshed.size}")
+    }
+
+    /** Saved track JSON carries the URLs from queue time; rebind them to the current config. */
+    private fun refreshTrackUrls(track: TrackItem): TrackItem {
+        if (config.server.isBlank() || config.user.isBlank() || config.token.isBlank()) return track
+        return track.copy(
+            streamUrl = refreshUrl(track.streamUrl),
+            coverUrl = track.coverUrl?.let { refreshUrl(it) },
+            downloadUrl = track.downloadUrl?.let { refreshUrl(it) },
+        )
+    }
+
+    private fun refreshUrl(url: String): String {
+        if (url.isBlank()) return url
+        val uri = Uri.parse(url)
+        val scheme = uri.scheme ?: return url
+        if (scheme != "http" && scheme != "https") return url
+        return try {
+            val server = Uri.parse(config.server)
+            val builder = Uri.Builder()
+                .scheme(server.scheme ?: scheme)
+                .encodedAuthority(server.encodedAuthority)
+                .encodedPath(uri.encodedPath ?: "")
+            val authKeys = setOf("u", "t", "s", "v", "c", "f")
+            for (name in uri.queryParameterNames) {
+                if (name in authKeys) continue
+                uri.getQueryParameters(name).forEach { value ->
+                    builder.appendQueryParameter(name, value)
+                }
+            }
+            builder.appendQueryParameter("u", config.user)
+            builder.appendQueryParameter("t", config.token)
+            builder.appendQueryParameter("s", config.salt)
+            builder.appendQueryParameter("v", "1.16.1")
+            builder.appendQueryParameter("c", config.client)
+            builder.appendQueryParameter("f", "json")
+            builder.build().toString()
+        } catch (_: Exception) {
+            url
+        }
+    }
+
+    private fun repeatMode(mode: String): Int = when (mode.lowercase()) {
+        "one" -> Player.REPEAT_MODE_ONE
+        "all" -> Player.REPEAT_MODE_ALL
+        else -> Player.REPEAT_MODE_OFF
+    }
+
+    private fun ensureRecord(remoteStart: Boolean, startReason: ReasonStart? = null) {
         if (suppressAutoRecord) return
         if (tracker.current != null) return
         val item = player.currentMediaItem ?: return
         val track = trackOf(item) ?: return
-        val reason = tracker.resumeReason
+        val reason = startReason
+            ?: tracker.resumeReason
             ?: if (remoteStart) ReasonStart.REMOTE else ReasonStart.UNKNOWN
         tracker.start(
             track = track,
@@ -898,6 +1103,7 @@ class PlaybackService : MediaSessionService() {
     private fun emitQueue() {
         if (!::player.isInitialized) return
         EventBus.emitQueue(queueJson())
+        scheduleSessionSave()
     }
 
     private fun positionMs(): Long =
@@ -1006,7 +1212,14 @@ class PlaybackService : MediaSessionService() {
             try {
                 if (player.isPlaying) ensureRecord(remoteStart = false)
                 tracker.tick()
-                if (player.isPlaying) emitState()
+                if (player.isPlaying) {
+                    emitState()
+                    saveTick++
+                    if (saveTick >= 10) {
+                        saveTick = 0
+                        saveSession()
+                    }
+                }
             } catch (_: Throwable) {
                 // Never let the ticker die.
             }
@@ -1035,13 +1248,17 @@ class PlaybackService : MediaSessionService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Swiping the app away while music plays keeps playing (and tracking). If nothing is
         // playing, Media3 stops the service and onDestroy closes the open play with appclose.
+        // Save here too: the process may go away without a guaranteed onDestroy.
+        runCatching { saveSession(sync = true) }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        runCatching { saveSession(sync = true) }
         main.removeCallbacks(ticker)
         main.removeCallbacks(retryTicker)
         main.removeCallbacks(levelsTicker)
+        main.removeCallbacks(saveRunnable)
         levelsEnabled = false
         levelsPolling = false
         levelTap.setEnabled(false)

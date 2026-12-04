@@ -47,6 +47,39 @@
   let lastScrolled = -1;
   let dragMoved = false;
 
+  type QueueItem = QueueState['items'][number];
+  type QueueKind = 'past' | 'current' | 'next';
+  interface QueueRow {
+    key: string;
+    item: QueueItem;
+    index: number;
+    kind: QueueKind;
+    label?: string;
+    note?: string;
+  }
+  interface QueueDrag {
+    pointerId: number;
+    from: number;
+    to: number;
+    minTo: number;
+    maxTo: number;
+    rows: HTMLElement[];
+    centers: number[];
+    startY: number;
+    startCenter: number;
+    rowHeight: number;
+    startScroll: number;
+    lastY: number;
+    autoDir: number;
+    raf: number;
+    handle: HTMLElement;
+  }
+
+  /** Queued reorder shown until the native queue event confirms it. */
+  let optimisticQueue = $state<QueueState | null>(null);
+  let movePending = $state(false);
+  let queueDrag: QueueDrag | null = null;
+
   type ArtDir = 'next' | 'previous' | 'other';
   interface ArtLayer {
     key: string;
@@ -114,11 +147,28 @@
     return albumPlays.reduce((max, play) => (play.start > max ? play.start : max), albumPlays[0].start);
   });
 
-  const upNext = $derived.by(() => {
-    const queue = player.queue;
-    return queue.items
-      .map((item, index) => ({ item, index }))
-      .filter((row) => row.index > queue.index);
+  const queueView = $derived(optimisticQueue ?? player.queue);
+  const queueIndex = $derived(player.queue.index);
+  const hasNext = $derived(queueView.index < queueView.items.length - 1);
+  const queueRows = $derived.by((): QueueRow[] => {
+    const queue = queueView;
+    const rows: QueueRow[] = [];
+    const pastCount = queue.index > 0 ? queue.index : 0;
+    const nextCount = queue.items.length - Math.max(0, queue.index + 1);
+    queue.items.forEach((item, index) => {
+      const kind: QueueKind = index < queue.index ? 'past' : index === queue.index ? 'current' : 'next';
+      const row: QueueRow = { key: `${item.id}:${index}`, item, index, kind };
+      if (kind === 'past' && index === 0) {
+        row.label = 'Previously played';
+        row.note = `${pastCount} ${pastCount === 1 ? 'track' : 'tracks'}`;
+      }
+      if (kind === 'next' && index === queue.index + 1) {
+        row.label = 'Up next';
+        row.note = `${nextCount} ${nextCount === 1 ? 'track' : 'tracks'}`;
+      }
+      rows.push(row);
+    });
+    return rows;
   });
 
   onMount(() => {
@@ -161,6 +211,7 @@
       heroWantsLevels = false;
       if (artCleanup) clearTimeout(artCleanup);
       if (metaCleanup) clearTimeout(metaCleanup);
+      gripCleanup();
     };
   });
 
@@ -259,6 +310,23 @@
       if (!el) return;
       const top = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2;
       box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    });
+  });
+
+  // A fresh native queue confirms (or replaces) the optimistic reorder.
+  $effect(() => {
+    void player.queue;
+    if (!untrack(() => movePending)) return;
+    movePending = false;
+    optimisticQueue = null;
+  });
+
+  // The current row opens at the top of the queue list; history stays one scroll away.
+  $effect(() => {
+    const index = queueIndex;
+    if (!sheetOpen || tab !== 'queue' || index < 0) return;
+    void tick().then(() => {
+      if (sheetOpen && tab === 'queue') scrollQueueToCurrent();
     });
   });
 
@@ -463,6 +531,193 @@
     if (next === 'lyrics') lastScrolled = -1;
   }
 
+  function scrollQueueToCurrent(): void {
+    const box = npBody;
+    if (!box) return;
+    const row = box.querySelector<HTMLElement>('[data-queue-current]');
+    if (!row) return;
+    const boxRect = box.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    box.scrollTop = Math.max(0, box.scrollTop + (rowRect.top - boxRect.top));
+  }
+
+  function gripDown(event: PointerEvent): void {
+    const box = npBody;
+    const handle = event.currentTarget as HTMLElement | null;
+    const queue = queueView;
+    if (!box || !handle || queueDrag || event.button !== 0 || !event.isPrimary) return;
+    const row = handle.closest<HTMLElement>('.q-row');
+    if (!row) return;
+    const rows = Array.from(box.querySelectorAll<HTMLElement>('.q-row'));
+    const from = rows.indexOf(row);
+    if (from < 0 || from === queue.index) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const rect = row.getBoundingClientRect();
+    const centers = rows.map((el) => {
+      const elRect = el.getBoundingClientRect();
+      return elRect.top + elRect.height / 2;
+    });
+    queueDrag = {
+      pointerId: event.pointerId,
+      from,
+      to: from,
+      // History and up-next keep their own order; the current song is the boundary.
+      minTo: from > queue.index ? queue.index + 1 : 0,
+      maxTo: from < queue.index ? queue.index - 1 : rows.length - 1,
+      rows,
+      centers,
+      startY: event.clientY,
+      startCenter: rect.top + rect.height / 2,
+      rowHeight: rect.height,
+      startScroll: box.scrollTop,
+      lastY: event.clientY,
+      autoDir: 0,
+      raf: 0,
+      handle,
+    };
+
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best effort.
+    }
+    row.classList.add('q-dragging');
+    row.style.transition = 'none';
+    box.classList.add('q-reordering');
+    try {
+      navigator.vibrate?.(10);
+    } catch {
+      // vibration is best effort
+    }
+    gripLayout();
+    document.addEventListener('pointermove', gripMove);
+    document.addEventListener('pointerup', gripUp);
+    document.addEventListener('pointercancel', gripCancel);
+  }
+
+  function gripMove(event: PointerEvent): void {
+    const drag = queueDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    drag.lastY = event.clientY;
+    gripAutoScroll(event.clientY);
+    gripLayout();
+  }
+
+  function gripLayout(): void {
+    const drag = queueDrag;
+    const box = npBody;
+    if (!drag || !box) return;
+    const scrollDelta = box.scrollTop - drag.startScroll;
+    const offset = drag.lastY - drag.startY + scrollDelta;
+    const center = drag.startCenter + offset;
+    let to = drag.from;
+    if (offset > 0) {
+      for (let i = drag.from + 1; i < drag.rows.length; i += 1) {
+        if (center > drag.centers[i]) to = i;
+      }
+    } else if (offset < 0) {
+      for (let i = drag.from - 1; i >= 0; i -= 1) {
+        if (center < drag.centers[i]) to = i;
+      }
+    }
+    to = Math.max(drag.minTo, Math.min(drag.maxTo, to));
+    drag.to = to;
+    drag.rows.forEach((el, i) => {
+      if (i === drag.from) {
+        el.style.transform = `translateY(${offset}px) scale(1.02)`;
+        return;
+      }
+      let shift = 0;
+      if (drag.from < to && i > drag.from && i <= to) shift = -drag.rowHeight;
+      else if (drag.from > to && i < drag.from && i >= to) shift = drag.rowHeight;
+      el.style.transform = shift ? `translateY(${shift}px)` : '';
+    });
+  }
+
+  function gripAutoScroll(clientY: number): void {
+    const drag = queueDrag;
+    const box = npBody;
+    if (!drag || !box) return;
+    const rect = box.getBoundingClientRect();
+    const dir = clientY < rect.top + 48 ? -1 : clientY > rect.bottom - 48 ? 1 : 0;
+    drag.autoDir = dir;
+    if (!dir) {
+      if (drag.raf) cancelAnimationFrame(drag.raf);
+      drag.raf = 0;
+      return;
+    }
+    if (!drag.raf) drag.raf = requestAnimationFrame(gripAutoScrollStep);
+  }
+
+  function gripAutoScrollStep(): void {
+    const drag = queueDrag;
+    const box = npBody;
+    if (!drag || !box) return;
+    drag.raf = 0;
+    if (!drag.autoDir) return;
+    const before = box.scrollTop;
+    box.scrollTop = before + drag.autoDir * 10;
+    if (box.scrollTop === before) return;
+    gripLayout();
+    drag.raf = requestAnimationFrame(gripAutoScrollStep);
+  }
+
+  function gripUp(event: PointerEvent): void {
+    const drag = queueDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const from = drag.from;
+    const to = drag.to;
+    gripCleanup();
+    if (from === to) return;
+
+    const view = queueView;
+    const items = view.items.slice();
+    const [moved] = items.splice(from, 1);
+    if (!moved) return;
+    items.splice(to, 0, moved);
+    // Show the drop immediately; the queue event from native replaces this order.
+    optimisticQueue = { items, index: view.index };
+    movePending = true;
+    void act(async () => {
+      try {
+        await ReplayPlayer.move({ from, to });
+      } catch (err) {
+        movePending = false;
+        optimisticQueue = null;
+        throw err;
+      }
+    });
+  }
+
+  function gripCancel(event: PointerEvent): void {
+    const drag = queueDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    gripCleanup();
+  }
+
+  function gripCleanup(): void {
+    const drag = queueDrag;
+    if (!drag) return;
+    if (drag.raf) cancelAnimationFrame(drag.raf);
+    document.removeEventListener('pointermove', gripMove);
+    document.removeEventListener('pointerup', gripUp);
+    document.removeEventListener('pointercancel', gripCancel);
+    try {
+      drag.handle.releasePointerCapture(drag.pointerId);
+    } catch {
+      // Already released.
+    }
+    drag.rows.forEach((el) => {
+      el.style.transform = '';
+      el.style.transition = '';
+      el.classList.remove('q-dragging');
+    });
+    npBody?.classList.remove('q-reordering');
+    queueDrag = null;
+  }
+
   async function act(action: () => Promise<void>): Promise<void> {
     try {
       await action();
@@ -624,16 +879,23 @@
                   The record closes to <code>fwdbtn</code>, <code>backbtn</code> or <code>trackdone</code>.
                 </p>
               {:else if tab === 'queue'}
-                {#if upNext.length}
-                  <div class="chart-head">
-                    <span class="h2">Up next</span>
-                    <span class="chart-note">{upNext.length} {upNext.length === 1 ? 'track' : 'tracks'}</span>
-                  </div>
-                  {#each upNext as row (row.item.id + ':' + row.index)}
-                    <div class="q-row">
+                {#if queueRows.length}
+                  {#each queueRows as row (row.key)}
+                    {#if row.label}
+                      <div class="chart-head q-section">
+                        <span class="h2">{row.label}</span>
+                        <span class="chart-note">{row.note}</span>
+                      </div>
+                    {/if}
+                    <div
+                      class="q-row"
+                      class:q-past={row.kind === 'past'}
+                      class:q-current={row.kind === 'current'}
+                      data-queue-current={row.kind === 'current' ? '' : undefined}
+                    >
                       <button
                         class="q-main"
-                        aria-label={`Play ${row.item.title} next`}
+                        aria-label={`Play ${row.item.title}`}
                         use:longpress={{ onLongPress: () => songMenu.open(songFromTrack(row.item)) }}
                         onclick={() => act(() => player.skipTo(row.index))}
                       >
@@ -641,22 +903,32 @@
                         <span class="lmain">
                           <span class="lname">{row.item.title}</span>
                           <span class="lsub">{row.item.artist}</span>
+                          {#if row.kind === 'current'}<span class="q-now">Now playing</span>{/if}
                         </span>
                         <span class="lval">{clock(row.item.durationMs)}</span>
                       </button>
-                      <div class="q-tools">
-                        <button aria-label="Move up" disabled={row.index <= player.queue.index + 1} onclick={() => act(() => ReplayPlayer.move({ from: row.index, to: row.index - 1 }))}>
-                          <Icon name="arrowUp" size={15} />
-                        </button>
-                        <button aria-label="Move down" disabled={row.index >= player.queue.items.length - 1} onclick={() => act(() => ReplayPlayer.move({ from: row.index, to: row.index + 1 }))}>
-                          <Icon name="arrowDown" size={15} />
-                        </button>
-                        <button aria-label={`Remove ${row.item.title} from the queue`} onclick={() => act(() => ReplayPlayer.removeAt({ index: row.index }))}>
-                          <Icon name="x" size={16} />
-                        </button>
-                      </div>
+                      {#if row.kind !== 'current'}
+                        <div class="q-tools">
+                          <button aria-label={`Remove ${row.item.title} from the queue`} onclick={() => act(() => ReplayPlayer.removeAt({ index: row.index }))}>
+                            <Icon name="x" size={16} />
+                          </button>
+                          <button
+                            class="q-grip"
+                            aria-label={`Reorder ${row.item.title}`}
+                            onpointerdown={gripDown}
+                          >
+                            <Icon name="grip" size={18} />
+                          </button>
+                        </div>
+                      {/if}
                     </div>
                   {/each}
+                  {#if !hasNext}
+                    <div class="sheet-empty">
+                      <Icon name="log" size={24} />
+                      <p>Nothing left in the queue. Next will wrap to the top.</p>
+                    </div>
+                  {/if}
                 {:else}
                   <div class="sheet-empty">
                     <Icon name="log" size={24} />

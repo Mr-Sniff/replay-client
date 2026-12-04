@@ -306,7 +306,7 @@
   }
 
   function pickSort(key: SortKey): void {
-    libraryData.sort = { ...libraryData.sort, [segment]: key };
+    libraryData.setSort(segment, key);
     sortOpen = false;
   }
 

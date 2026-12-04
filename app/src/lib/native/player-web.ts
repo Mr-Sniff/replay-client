@@ -26,8 +26,18 @@ import type {
 } from './player';
 
 const STORE_KEY = 'rp.web.plays.v1';
+const SESSION_KEY = 'rp.web.session.v1';
 const MAX_STORED = 5000;
 const ULID_CHARS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+interface StoredSession {
+  items: TrackItem[];
+  baseItems: TrackItem[];
+  index: number;
+  positionMs: number;
+  shuffle: boolean;
+  repeat: RepeatMode;
+}
 
 function ulid(): string {
   let time = Date.now();
@@ -76,6 +86,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private pausedAt = 0;
   private pauseTimer: ReturnType<typeof setTimeout> | null = null;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
+  private sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveTick = 0;
   private downloadSettings: DownloadSettings = { wifiOnly: true, limitBytes: 0 };
 
   /* Visualizer: an AnalyserNode on the <audio> element when possible, a gentle synthetic signal
@@ -96,11 +108,13 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     super();
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', () => {
+        this.saveSession();
         if (this.currentPlay) this.closePlay('appclose');
       });
       window.addEventListener('online', () => this.emitNetwork());
       window.addEventListener('offline', () => this.emitNetwork());
       this.tickTimer = setInterval(() => this.tick(), 1000);
+      this.restoreSession();
     }
   }
 
@@ -124,6 +138,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         this.state.playing = false;
         this.pausedAt = Date.now();
         this.schedulePauseTimeout();
+        this.saveSession();
         this.emitSilentLevels();
         this.emitState();
       });
@@ -326,7 +341,14 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.notifyListeners('play', { ...this.currentPlay });
     }
     this.state.positionMs = Math.round((audio.currentTime || 0) * 1000);
-    if (this.currentPlay && this.state.playing) this.emitState();
+    if (this.currentPlay && this.state.playing) {
+      this.emitState();
+      this.saveTick += 1;
+      if (this.saveTick >= 10) {
+        this.saveTick = 0;
+        this.saveSession();
+      }
+    }
   }
 
   private onEnded(): void {
@@ -379,6 +401,70 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     } catch {
       // best effort
     }
+  }
+
+  /* ---------- session (resume after a reload) ---------- */
+
+  private restoreSession(): void {
+    try {
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as StoredSession;
+      if (!Array.isArray(saved.items) || saved.items.length === 0) return;
+      this.queue = saved.items;
+      this.baseQueue = Array.isArray(saved.baseItems) && saved.baseItems.length
+        ? saved.baseItems
+        : [...saved.items];
+      this.shuffleOn = Boolean(saved.shuffle);
+      this.repeat = saved.repeat === 'all' || saved.repeat === 'one' ? saved.repeat : 'off';
+      this.index = Math.max(0, Math.min(this.queue.length - 1, Number(saved.index) || 0));
+      const item = this.queue[this.index];
+      const positionMs = Math.max(0, Number(saved.positionMs) || 0);
+      this.state = {
+        ...this.state,
+        playing: false,
+        buffering: false,
+        index: this.index,
+        current: item ?? null,
+        positionMs,
+        durationMs: item?.durationMs ?? 0,
+        shuffle: this.shuffleOn,
+        repeat: this.repeat,
+        error: undefined,
+      };
+    } catch {
+      // best effort
+    }
+  }
+
+  private saveSession(): void {
+    try {
+      if (!this.queue.length) {
+        localStorage.removeItem(SESSION_KEY);
+        return;
+      }
+      const session: StoredSession = {
+        items: this.queue,
+        baseItems: this.baseQueue,
+        index: this.index,
+        positionMs: this.audio
+          ? Math.round((this.audio.currentTime || 0) * 1000)
+          : this.state.positionMs,
+        shuffle: this.shuffleOn,
+        repeat: this.repeat,
+      };
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    } catch {
+      // best effort
+    }
+  }
+
+  private scheduleSessionSave(): void {
+    if (this.sessionSaveTimer) return;
+    this.sessionSaveTimer = setTimeout(() => {
+      this.sessionSaveTimer = null;
+      this.saveSession();
+    }, 500);
   }
 
   private newPlay(reason: ReasonStart, item: TrackItem): PlayEvent {
@@ -548,6 +634,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   private emitQueue(): void {
     this.notifyListeners('queue', { items: [...this.queue], index: this.index });
+    this.scheduleSessionSave();
   }
 
   private emitNetwork(): void {
@@ -606,7 +693,9 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       return;
     }
     if (!this.audio || !this.state.current) {
-      if (this.queue.length) this.startTrack(Math.max(0, this.index), 'appload');
+      if (this.queue.length) {
+        this.startTrack(Math.max(0, this.index), 'appload', this.state.positionMs || 0);
+      }
       return;
     }
     if (!this.currentPlay) {
@@ -627,6 +716,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async pause(): Promise<void> {
     this.audio?.pause();
     this.state.playing = false;
+    this.saveSession();
     this.emitState();
   }
 
@@ -665,6 +755,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.lastMediaTime = seconds;
     this.state.positionMs = opts.positionMs;
     this.currentPlay.seeks += 1;
+    this.scheduleSessionSave();
     this.emitState();
   }
 
@@ -763,6 +854,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async setRepeat(opts: { mode: RepeatMode }): Promise<void> {
     this.repeat = opts.mode;
     this.state.repeat = opts.mode;
+    this.scheduleSessionSave();
     this.emitState();
   }
 
