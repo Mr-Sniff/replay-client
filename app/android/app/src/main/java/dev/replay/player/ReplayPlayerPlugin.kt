@@ -57,6 +57,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun onPlay(json: JSONObject) = send("play", json)
     override fun onDownloads(json: JSONObject) = send("downloads", json)
     override fun onNetwork(json: JSONObject) = send("network", json)
+    override fun onLevels(json: JSONObject) = send("levels", json)
 
     private fun send(eventName: String, json: JSONObject) {
         runCatching {
@@ -439,6 +440,19 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
             } catch (e: Exception) {
                 call.reject(e.message ?: "Could not load image")
             }
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Visualizer                                                             */
+    /* --------------------------------------------------------------------- */
+
+    @PluginMethod
+    fun setVisualizer(call: PluginCall) {
+        val enabled = call.getBoolean("enabled") ?: false
+        onService(call) { service ->
+            service.setVisualizer(enabled)
+            call.resolve()
         }
     }
 

@@ -34,6 +34,15 @@ class PlaybackService : MediaSessionService() {
         @Volatile
         var instance: PlaybackService? = null
             private set
+
+        /** 'levels' is polled at ~30 Hz while an audio-reactive screen is open. */
+        private const val LEVELS_INTERVAL_MS = 33L
+
+        /**
+         * When the tap starts mid-stream the frames it sees now will reach the speaker a sink
+         * buffer later; this delay lines the first emitted frame up with what is heard.
+         */
+        private const val LEVELS_START_LATENCY_MS = 200L
     }
 
     private lateinit var player: ExoPlayer
@@ -41,6 +50,17 @@ class PlaybackService : MediaSessionService() {
     private lateinit var db: Db
     private lateinit var tracker: PlayTracker
     private lateinit var scrobbler: Scrobbler
+
+    /* Audio-reactive levels: the tee lives in the audio sink, the ring hands frames to the UI. */
+    private val levelRing = LevelRing()
+    private val levelTap = LevelTap(levelRing)
+    private val levelsScratch = LevelFrame()
+    private var levelsEnabled = false
+    private var levelsPolling = false
+    private var levelsEpoch = -1
+    private var levelsBaseFrames = 0L
+    private var levelsBasePositionMs = 0L
+    private var levelsLastStamp = Long.MIN_VALUE
 
     @Volatile
     private var config = PlayerConfig()
@@ -71,7 +91,7 @@ class PlaybackService : MediaSessionService() {
         config = ConfigStore.loadConfig(this)
         Downloads.get(this).init()
 
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this, LevelsRenderersFactory(this, levelTap))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -203,6 +223,15 @@ class PlaybackService : MediaSessionService() {
             } else {
                 tracker.onPlayingStopped()
             }
+            if (levelsEnabled) {
+                if (isPlaying) {
+                    // Pause does not move the media clock or the frame stamps, so the existing
+                    // mapping is still valid; just resume picking frames.
+                    startLevelsPolling()
+                } else {
+                    stopLevelsPolling(emitZero = true)
+                }
+            }
             emitState()
         }
 
@@ -223,6 +252,11 @@ class PlaybackService : MediaSessionService() {
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            // A seek or auto transition moves the media clock: re-anchor the level timestamps so
+            // the ring does not keep matching frames from the old position.
+            if (levelsEnabled) {
+                rebaseLevels(extraDelayMs = LEVELS_START_LATENCY_MS)
+            }
             if (reason != Player.DISCONTINUITY_REASON_SEEK) return
             if (ignoreNextSeek) {
                 ignoreNextSeek = false
@@ -476,6 +510,31 @@ class PlaybackService : MediaSessionService() {
         emitState()
     }
 
+    /**
+     * Turns the PCM tap on/off. Analysis is skipped entirely while off, and no 'levels' events are
+     * sent. Switching on while playing starts a fresh epoch and waits out the sink buffer so the
+     * visuals line up with the speaker.
+     */
+    fun setVisualizer(enabled: Boolean) {
+        if (levelsEnabled == enabled) return
+        levelsEnabled = enabled
+        levelTap.setEnabled(enabled)
+        if (enabled) {
+            levelsEpoch = levelRing.epoch
+            levelsBaseFrames = 0L
+            levelsBasePositionMs = positionMs() +
+                if (player.isPlaying) LEVELS_START_LATENCY_MS else 0L
+            levelsLastStamp = Long.MIN_VALUE
+            if (player.isPlaying) {
+                startLevelsPolling()
+            } else {
+                emitZeroLevels()
+            }
+        } else {
+            stopLevelsPolling(emitZero = levelsPolling)
+        }
+    }
+
     /* --------------------------------------------------------------------- */
     /* Reads used by the plugin                                               */
     /* --------------------------------------------------------------------- */
@@ -689,6 +748,103 @@ class PlaybackService : MediaSessionService() {
         EventBus.emitQueue(queueJson())
     }
 
+    private fun positionMs(): Long =
+        if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L
+
+    /* --------------------------------------------------------------------- */
+    /* Audio levels                                                           */
+    /* --------------------------------------------------------------------- */
+
+    private fun rebaseLevels(extraDelayMs: Long) {
+        levelsEpoch = levelRing.epoch
+        levelsBaseFrames = levelTap.framesSinceFlush
+        levelsBasePositionMs = positionMs() + extraDelayMs
+        levelsLastStamp = Long.MIN_VALUE
+    }
+
+    private fun startLevelsPolling() {
+        levelsPolling = true
+        main.removeCallbacks(levelsTicker)
+        main.post(levelsTicker)
+    }
+
+    private fun stopLevelsPolling(emitZero: Boolean) {
+        levelsPolling = false
+        main.removeCallbacks(levelsTicker)
+        if (emitZero) emitZeroLevels()
+    }
+
+    /**
+     * Picks the analysed frame whose input-frame stamp corresponds to the position currently being
+     * heard. Frames are produced ahead of the speaker, so matching instead of "take the newest"
+     * keeps the visuals in time. Frames the tap has not reached yet simply wait for the next tick.
+     */
+    private fun emitLevelsFrame() {
+        val sampleRate = levelTap.sampleRate
+        if (sampleRate <= 0) return
+        val position = positionMs()
+        val epoch = levelRing.epoch
+        if (epoch != levelsEpoch) {
+            // The sink was flushed/seeked: frame zero belongs to the new stream position.
+            levelsEpoch = epoch
+            levelsBaseFrames = 0L
+            levelsBasePositionMs = position
+            levelsLastStamp = Long.MIN_VALUE
+        }
+        val frames = levelTap.framesSinceFlush
+        if (levelsBaseFrames > frames) levelsBaseFrames = frames
+        val target = levelsBaseFrames +
+            (position - levelsBasePositionMs) * sampleRate / 1000L
+        if (target < 0L) return
+        if (!levelRing.read(target, levelsScratch)) return
+        if (levelsScratch.stampFrames == levelsLastStamp) return
+        levelsLastStamp = levelsScratch.stampFrames
+        EventBus.emitLevels(levelsJson(levelsScratch))
+    }
+
+    private fun emitZeroLevels() {
+        EventBus.emitLevels(JSONObject().apply {
+            put("rms", 0f)
+            put("peak", 0f)
+            put("bands", JSONArray().apply { repeat(LevelAnalyzer.BAND_COUNT) { put(0f) } })
+            put("beat", false)
+        })
+    }
+
+    private fun levelsJson(frame: LevelFrame): JSONObject {
+        val bands = JSONArray()
+        for (band in frame.bands) bands.put(round3(band))
+        return JSONObject().apply {
+            put("rms", round3(frame.rms))
+            put("peak", round3(frame.peak))
+            put("bands", bands)
+            put("beat", frame.beat)
+        }
+    }
+
+    private fun round3(value: Float): Float =
+        Math.round(value.coerceIn(0f, 1f) * 1000f) / 1000f
+
+    /* --------------------------------------------------------------------- */
+    /* Levels ticker                                                          */
+    /* --------------------------------------------------------------------- */
+
+    private val levelsTicker = object : Runnable {
+        override fun run() {
+            if (!levelsEnabled || !levelsPolling) return
+            if (!player.isPlaying) {
+                stopLevelsPolling(emitZero = true)
+                return
+            }
+            try {
+                emitLevelsFrame()
+            } catch (_: Throwable) {
+                // Never let the levels ticker die.
+            }
+            main.postDelayed(this, LEVELS_INTERVAL_MS)
+        }
+    }
+
     /* --------------------------------------------------------------------- */
     /* Tickers                                                                */
     /* --------------------------------------------------------------------- */
@@ -733,6 +889,10 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         main.removeCallbacks(ticker)
         main.removeCallbacks(retryTicker)
+        main.removeCallbacks(levelsTicker)
+        levelsEnabled = false
+        levelsPolling = false
+        levelTap.setEnabled(false)
         if (::tracker.isInitialized) tracker.close(ReasonEnd.APPCLOSE)
         NetworkMonitor.removeListener(networkListener)
         if (::session.isInitialized) session.release()

@@ -9,6 +9,7 @@
 import { WebPlugin } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
 import type {
+  AudioLevels,
   DownloadSettings,
   DownloadedTrack,
   NetworkState,
@@ -76,6 +77,20 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private downloadSettings: DownloadSettings = { wifiOnly: true, limitBytes: 0 };
 
+  /* Visualizer: an AnalyserNode on the <audio> element when possible, a gentle synthetic signal
+     otherwise, so `npm run dev` shows the audio-reactive dots without a native bridge. */
+  private visualizer = false;
+  private levelsTimer: ReturnType<typeof setInterval> | null = null;
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private analyserTried = false;
+  private timeData: Uint8Array<ArrayBuffer> | null = null;
+  private freqData: Uint8Array<ArrayBuffer> | null = null;
+  private silentEmitted = false;
+  private lastBeatAt = 0;
+  private synthPhase = 0;
+  private lastSynthAt = 0;
+
   constructor() {
     super();
     if (typeof window !== 'undefined') {
@@ -100,6 +115,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         this.pausedAt = 0;
         this.clearPauseTimer();
         this.scrobbled = this.currentPlay?.localScrobbled ?? false;
+        this.ensureAnalyser();
         this.emitState();
       });
       audio.addEventListener('pause', () => {
@@ -107,6 +123,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         this.state.playing = false;
         this.pausedAt = Date.now();
         this.schedulePauseTimeout();
+        this.emitSilentLevels();
         this.emitState();
       });
       audio.addEventListener('waiting', () => {
@@ -130,6 +147,155 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.audio = audio;
     }
     return this.audio;
+  }
+
+  private ensureAnalyser(): void {
+    if (this.analyser || this.analyserTried || !this.audio) return;
+    this.analyserTried = true;
+    const sourceUrl = this.audio.src;
+    if (!sourceUrl) return;
+    void this.setupAnalyser(sourceUrl);
+  }
+
+  private async setupAnalyser(sourceUrl: string): Promise<void> {
+    // Probe CORS first: routing cross-origin media through Web Audio without CORS headers would
+    // silence playback. When the probe fails we keep the synthetic fallback instead.
+    try {
+      const probe = await fetch(sourceUrl, { headers: { Range: 'bytes=0-1' } });
+      if (!probe.ok) return;
+      try {
+        await probe.body?.cancel();
+      } catch {
+        // ignore
+      }
+    } catch {
+      return;
+    }
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor || !this.audio) return;
+    const ctx = new Ctor();
+    try {
+      if (ctx.state === 'suspended') await ctx.resume();
+    } catch {
+      // ignore
+    }
+    if (ctx.state !== 'running') {
+      // Created outside a user gesture: routing the <audio> through a suspended graph would mute
+      // it, so keep the synthetic signal and let a later play gesture try again.
+      void ctx.close().catch(() => undefined);
+      this.analyserTried = false;
+      return;
+    }
+    try {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.72;
+      const source = ctx.createMediaElementSource(this.audio);
+      source.connect(analyser);
+      analyser.connect(ctx.destination);
+      this.audioCtx = ctx;
+      this.analyser = analyser;
+      this.timeData = new Uint8Array(analyser.fftSize);
+      this.freqData = new Uint8Array(analyser.frequencyBinCount);
+    } catch {
+      // Some browsers refuse a media source; the synthetic fallback keeps the dots moving.
+      this.analyser = null;
+      void ctx.close().catch(() => undefined);
+    }
+  }
+
+  private emitSilentLevels(): void {
+    if (!this.visualizer || this.silentEmitted) return;
+    this.silentEmitted = true;
+    this.notifyListeners('levels', {
+      rms: 0,
+      peak: 0,
+      bands: [0, 0, 0, 0, 0, 0, 0, 0],
+      beat: false,
+    });
+  }
+
+  private emitLevels(): void {
+    if (!this.visualizer) return;
+    if (!this.state.playing) {
+      this.emitSilentLevels();
+      return;
+    }
+    this.silentEmitted = false;
+
+    const analyser = this.analyser;
+    const timeData = this.timeData;
+    const freqData = this.freqData;
+    if (analyser && timeData && freqData && this.audioCtx?.state === 'running') {
+      analyser.getByteTimeDomainData(timeData);
+      let sum = 0;
+      let peak = 0;
+      for (let i = 0; i < timeData.length; i++) {
+        const v = (timeData[i] - 128) / 128;
+        sum += v * v;
+        const abs = Math.abs(v);
+        if (abs > peak) peak = abs;
+      }
+      const rms = Math.min(1, Math.sqrt(sum / timeData.length) * 2.4);
+      analyser.getByteFrequencyData(freqData);
+      const nyquist = this.audioCtx.sampleRate / 2;
+      const binHz = nyquist / freqData.length;
+      const bands: number[] = [];
+      const edges = [40, 100, 220, 500, 1000, 2200, 4800, 9000, 14000];
+      for (let b = 0; b < 8; b++) {
+        const lo = Math.max(0, Math.floor(edges[b] / binHz));
+        const hi = Math.min(freqData.length - 1, Math.ceil(edges[b + 1] / binHz));
+        let total = 0;
+        let count = 0;
+        for (let i = lo; i <= hi; i++) {
+          total += freqData[i];
+          count++;
+        }
+        bands.push(Math.min(1, (count ? total / count : 0) / 190));
+      }
+      const bass = (bands[0] + bands[1]) / 2;
+      const now = performance.now();
+      const beat = bass > 0.48 && now - this.lastBeatAt > 240;
+      if (beat) this.lastBeatAt = now;
+      this.notifyListeners('levels', { rms, peak, bands, beat });
+      return;
+    }
+
+    // Synthetic fallback: a slow pulse with a little movement in every band.
+    const now = performance.now();
+    const dt = this.lastSynthAt ? Math.min(0.1, (now - this.lastSynthAt) / 1000) : 1 / 30;
+    this.lastSynthAt = now;
+    this.synthPhase += dt;
+    const t = this.synthPhase;
+    const rms = Math.min(1, 0.22 + 0.12 * Math.sin(t * 1.9) + 0.07 * Math.sin(t * 4.7 + 1.2));
+    const bands = Array.from({ length: 8 }, (_, i) => {
+      const base = 0.16 + 0.1 * Math.sin(t * (0.7 + i * 0.11) + i * 0.9);
+      const pulse = Math.max(0, Math.sin(t * 1.05 + i * 0.35)) ** 6 * (0.32 - i * 0.025);
+      return Math.max(0, Math.min(1, base + pulse));
+    });
+    const beat = Math.sin(t * 1.05) > 0.996 && now - this.lastBeatAt > 500;
+    if (beat) this.lastBeatAt = now;
+    this.notifyListeners('levels', { rms, peak: Math.min(1, rms * 1.35), bands, beat });
+  }
+
+  private emitLevelsFrame = (): void => {
+    this.emitLevels();
+  };
+
+  private startLevels(): void {
+    if (this.levelsTimer) return;
+    this.emitLevels();
+    this.levelsTimer = setInterval(this.emitLevelsFrame, 33);
+  }
+
+  private stopLevels(): void {
+    if (this.levelsTimer) {
+      clearInterval(this.levelsTimer);
+      this.levelsTimer = null;
+    }
+    if (this.visualizer) this.emitSilentLevels();
   }
 
   private onTimeUpdate(): void {
@@ -680,6 +846,21 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     return { colors: [] };
   }
 
+  async setVisualizer(opts: { enabled: boolean }): Promise<void> {
+    this.visualizer = opts.enabled;
+    if (opts.enabled) {
+      this.ensureAnalyser();
+      if (this.audioCtx?.state === 'suspended') void this.audioCtx.resume().catch(() => undefined);
+      this.startLevels();
+    } else {
+      this.stopLevels();
+    }
+  }
+
+  async addListener(
+    event: 'levels',
+    fn: (levels: AudioLevels) => void,
+  ): Promise<PluginListenerHandle>;
   async addListener(
     event: 'state',
     fn: (s: PlayerState) => void,

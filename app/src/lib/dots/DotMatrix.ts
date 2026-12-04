@@ -1,0 +1,401 @@
+/**
+ * The halftone dot matrix behind Home's hero and the Now-playing screen.
+ *
+ * One canvas → one rAF loop. Dots sit on a 45° grid, take the colour of the cover pixel beneath
+ * them, and size themselves from that pixel's brightness. While music plays the audio levels fold
+ * into the picture: the overall radius breathes with RMS, the eight bands drive an outward
+ * travelling wave (lows near the cover centre, highs at the edges) and a beat sends a soft ring
+ * across the field. Everything is lerped, so it never snaps.
+ */
+
+import { fallbackPalette, type Palette } from '../color';
+import { loadCover } from '../images';
+
+export interface DotMatrixOptions {
+  canvas: HTMLCanvasElement;
+  /** Distance between dots in CSS pixels. */
+  spacing?: number;
+  /** Called when the canvas enters or leaves the viewport. */
+  onVisibility?: (visible: boolean) => void;
+}
+
+interface Dot {
+  x: number;
+  y: number;
+  r: number;
+  ph: number;
+  dist: number;
+  band: number;
+}
+
+interface Group {
+  css: string;
+  dots: Dot[];
+}
+
+interface Tone {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+const ZERO_BANDS = [0, 0, 0, 0, 0, 0, 0, 0];
+const TAU = Math.PI * 2;
+
+function clamp(v: number, a: number, b: number): number {
+  return Math.max(a, Math.min(b, v));
+}
+
+function makeFallback(seed: string): HTMLCanvasElement {
+  const pal: Palette = fallbackPalette(seed || 'replay');
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext('2d');
+  if (!g) return c;
+  const bg = g.createLinearGradient(0, 0, 64, 64);
+  bg.addColorStop(0, pal.dark);
+  bg.addColorStop(0.55, pal.second);
+  bg.addColorStop(1, pal.vivid);
+  g.fillStyle = bg;
+  g.fillRect(0, 0, 64, 64);
+  const glow = g.createRadialGradient(44, 22, 2, 44, 22, 42);
+  glow.addColorStop(0, pal.vivid);
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = glow;
+  g.fillRect(0, 0, 64, 64);
+  return c;
+}
+
+function isCanvasSource(source: CanvasImageSource): source is HTMLCanvasElement {
+  return typeof HTMLCanvasElement !== 'undefined' && source instanceof HTMLCanvasElement;
+}
+
+export class DotMatrix {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D | null;
+  private spacing: number;
+  private onVisibility?: (visible: boolean) => void;
+
+  private groups: Group[] = [];
+  private W = 0;
+  private H = 0;
+  private dpr = 1;
+  private coverKey = '';
+  private coverUrl = '';
+  private buildToken = 0;
+
+  private raf = 0;
+  private lastFrame = 0;
+  private drawn = false;
+  private visible = typeof IntersectionObserver === 'undefined';
+  private suspended = false;
+  private docVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+  private destroyed = false;
+  private reduced = false;
+
+  private playing = false;
+  private amp = 0;
+  private rms = 0;
+  private bands = [...ZERO_BANDS];
+  private beatPulse = 1;
+  private pulseActive = false;
+
+  private observer: IntersectionObserver | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private onDocVisibility = (): void => {
+    this.docVisible = document.visibilityState !== 'hidden';
+    this.syncLoop();
+  };
+  private onResize = (): void => {
+    if (this.resizeTimer) clearTimeout(this.resizeTimer);
+    this.resizeTimer = setTimeout(() => {
+      if (this.coverUrl) void this.rebuild();
+    }, 160);
+  };
+
+  constructor(opts: DotMatrixOptions) {
+    this.canvas = opts.canvas;
+    this.ctx = this.canvas.getContext('2d');
+    this.spacing = opts.spacing ?? 10;
+    this.onVisibility = opts.onVisibility;
+    this.dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    try {
+      this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      this.reduced = false;
+    }
+
+    if (typeof IntersectionObserver !== 'undefined') {
+      this.observer = new IntersectionObserver(
+        (entries) => {
+          const next = entries.some((entry) => entry.isIntersecting);
+          if (next === this.visible) return;
+          this.visible = next;
+          this.onVisibility?.(next);
+          this.syncLoop();
+        },
+        { threshold: 0.01 },
+      );
+      this.observer.observe(this.canvas);
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.onResize());
+      this.resizeObserver.observe(this.canvas);
+    } else {
+      window.addEventListener('resize', this.onResize);
+    }
+    document.addEventListener('visibilitychange', this.onDocVisibility);
+  }
+
+  /** Load a cover and rebuild the dot field. Passing the same key again is a no-op. */
+  async setCover(url: string, key = url): Promise<void> {
+    const nextKey = `${key}|${this.spacing}`;
+    if (nextKey === this.coverKey && this.groups.length) return;
+    const token = ++this.buildToken;
+    this.coverKey = nextKey;
+    this.coverUrl = url;
+    const cover = url ? await loadCover(url) : null;
+    if (token !== this.buildToken) return;
+    this.build(cover ? cover.img : null, key);
+  }
+
+  private async rebuild(): Promise<void> {
+    const token = ++this.buildToken;
+    const cover = this.coverUrl ? await loadCover(this.coverUrl) : null;
+    if (token !== this.buildToken) return;
+    this.build(cover ? cover.img : null, this.coverKey);
+  }
+
+  setPlaying(playing: boolean): void {
+    this.playing = playing;
+    this.syncLoop();
+  }
+
+  /** Stop the loop while another full-screen layer covers this canvas. */
+  setSuspended(suspended: boolean): void {
+    if (this.suspended === suspended) return;
+    this.suspended = suspended;
+    this.syncLoop();
+  }
+
+  setLevels(levels: { rms: number; bands: number[]; beat: boolean }): void {
+    this.rms = clamp(levels.rms, 0, 1);
+    for (let i = 0; i < 8; i++) this.bands[i] = clamp(levels.bands[i] ?? 0, 0, 1);
+    if (levels.beat && !this.pulseActive) {
+      this.pulseActive = true;
+      this.beatPulse = 0;
+    }
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+    this.buildToken++;
+    cancelAnimationFrame(this.raf);
+    this.raf = 0;
+    this.observer?.disconnect();
+    this.resizeObserver?.disconnect();
+    window.removeEventListener('resize', this.onResize);
+    document.removeEventListener('visibilitychange', this.onDocVisibility);
+    if (this.resizeTimer) clearTimeout(this.resizeTimer);
+  }
+
+  private build(source: CanvasImageSource | null, seed: string): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const W = Math.max(1, Math.round(rect.width || this.canvas.clientWidth || 360));
+    const H = Math.max(1, Math.round(rect.height || this.canvas.clientHeight || 360));
+    this.W = W;
+    this.H = H;
+    this.canvas.width = Math.round(W * this.dpr);
+    this.canvas.height = Math.round(H * this.dpr);
+
+    const tone = this.sampleTone(source ?? makeFallback(seed), W, H);
+    this.groups = this.makeDots(tone, W, H);
+    this.drawn = false;
+    this.amp = this.playing && !this.reduced ? 1 : 0;
+    this.syncLoop();
+    if (this.reduced) this.draw(0, 16);
+  }
+
+  private sampleTone(source: CanvasImageSource, W: number, H: number): Tone {
+    const tw = 120;
+    const th = Math.max(1, Math.round((tw * H) / W));
+    const c = document.createElement('canvas');
+    c.width = tw;
+    c.height = th;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    if (!g) {
+      return { width: 1, height: 1, data: new Uint8ClampedArray([0, 0, 0, 255]) };
+    }
+    const iw =
+      (source as HTMLImageElement).naturalWidth ||
+      (source as HTMLCanvasElement).width ||
+      1;
+    const ih =
+      (source as HTMLImageElement).naturalHeight ||
+      (source as HTMLCanvasElement).height ||
+      1;
+    const scale = Math.max(tw / iw, th / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    g.imageSmoothingQuality = 'high';
+    try {
+      g.drawImage(source, (tw - dw) / 2, (th - dh) / 2, dw, dh);
+    } catch {
+      const fallback = makeFallback(this.coverUrl || 'replay');
+      g.drawImage(fallback, 0, 0, tw, th);
+    }
+    try {
+      return { width: tw, height: th, data: g.getImageData(0, 0, tw, th).data };
+    } catch {
+      const fallback = makeFallback(this.coverUrl || 'replay');
+      g.drawImage(fallback, 0, 0, tw, th);
+      try {
+        return { width: tw, height: th, data: g.getImageData(0, 0, tw, th).data };
+      } catch {
+        return { width: 1, height: 1, data: new Uint8ClampedArray([0, 0, 0, 255]) };
+      }
+    }
+  }
+
+  private makeDots(tone: Tone, W: number, H: number): Group[] {
+    const spacing = this.spacing;
+    const cos = Math.cos(Math.PI / 4);
+    const sin = Math.sin(Math.PI / 4);
+    const n = Math.ceil(Math.hypot(W, H) / spacing) + 2;
+    const maxDist = Math.hypot(W / 2, H / 2) || 1;
+    const groups = new Map<number, Group>();
+
+    const sample = (x: number, y: number, channel: number): number => {
+      const sx = clamp(Math.round((x / W) * tone.width), 1, tone.width - 2);
+      const sy = clamp(Math.round((y / H) * tone.height), 1, tone.height - 2);
+      let sum = 0;
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let ox = -1; ox <= 1; ox++) {
+          sum += tone.data[((sy + oy) * tone.width + (sx + ox)) * 4 + channel];
+        }
+      }
+      return sum / 9;
+    };
+
+    for (let v = -n; v <= n; v++) {
+      for (let u = -n; u <= n; u++) {
+        const x = W / 2 + (u * cos - v * sin) * spacing;
+        const y = H / 2 + (u * sin + v * cos) * spacing;
+        if (x < 2 || x > W - 2 || y < 2 || y > H - 2) continue;
+        const r = sample(x, y, 0);
+        const g = sample(x, y, 1);
+        const b = sample(x, y, 2);
+        const lum = (r * 0.2126 + g * 0.7152 + b * 0.0722) / 255;
+        if (lum < 0.035) continue;
+        const dist = Math.hypot(x - W / 2, y - H / 2) / maxDist;
+        const base = clamp(spacing * 0.5 * Math.sqrt(lum), 0.4, spacing * 0.52);
+        const gx = Math.round(r) >> 5;
+        const gy = Math.round(g) >> 5;
+        const gz = Math.round(b) >> 5;
+        const gkey = (gx << 10) | (gy << 5) | gz;
+        let group = groups.get(gkey);
+        if (!group) {
+          group = { css: '', dots: [] };
+          groups.set(gkey, group);
+        }
+        group.css = `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+        group.dots.push({
+          x,
+          y,
+          r: base,
+          ph: x * 0.018 + y * 0.028,
+          dist,
+          band: Math.min(7, Math.floor(dist * 8)),
+        });
+      }
+    }
+
+    const out: Group[] = [];
+    groups.forEach((group) => {
+      if (group.dots.length) out.push(group);
+    });
+    return out;
+  }
+
+  private syncLoop(): void {
+    if (this.destroyed) return;
+    const shouldRun = this.visible && this.docVisible && !this.suspended && this.groups.length > 0;
+    if (!shouldRun || this.reduced) {
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+      if (shouldRun && this.reduced && !this.drawn) this.draw(0, 16);
+      return;
+    }
+    if (!this.raf) {
+      this.raf = requestAnimationFrame(this.frame);
+    }
+  }
+
+  private frame = (ts: number): void => {
+    this.raf = 0;
+    if (this.destroyed || !this.visible || !this.docVisible || this.reduced || this.suspended) return;
+    if (ts - this.lastFrame >= 33) {
+      const delta = this.lastFrame ? ts - this.lastFrame : 16;
+      this.lastFrame = ts;
+      this.draw(ts, delta);
+    }
+    this.raf = requestAnimationFrame(this.frame);
+  };
+
+  private draw(ts: number, delta: number): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.groups.length) return;
+    const W = this.W;
+    const H = this.H;
+
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.fillStyle = '#0b0b0e';
+    ctx.fillRect(0, 0, W, H);
+
+    const dt = clamp(delta, 0, 100);
+    const target = this.playing && !this.reduced ? 1 : 0;
+    this.amp += (target - this.amp) * 0.055;
+    if (Math.abs(target - this.amp) < 0.002) this.amp = target;
+
+    if (this.pulseActive) {
+      this.beatPulse += dt / 760;
+      if (this.beatPulse >= 1) {
+        this.beatPulse = 1;
+        this.pulseActive = false;
+      }
+    }
+
+    const idle = 1 - this.amp;
+    const t = this.reduced ? 0 : ts / 1000;
+    const breath = Math.sin((t * TAU) / 1.8);
+    const rms = this.amp * this.rms;
+    const ringDist = this.beatPulse;
+    const ringStrength = this.pulseActive ? (1 - this.beatPulse) * 0.9 : 0;
+
+    for (const group of this.groups) {
+      ctx.fillStyle = group.css;
+      for (const dot of group.dots) {
+        const band = this.bands[dot.band];
+        const wave =
+          Math.sin(dot.ph * 0.62 - t * (0.78 + dot.band * 0.13) + dot.dist * 4.1) *
+          (0.09 + 0.3 * band);
+        let scale =
+          1 +
+          this.amp * (0.2 * rms + wave + 0.028 * breath) +
+          idle * 0.02 * Math.sin(dot.ph * 0.7 + t * 0.22);
+        if (ringStrength > 0.001) {
+          const d = dot.dist - ringDist;
+          scale += ringStrength * 0.55 * Math.exp(-(d * d) / 0.006);
+        }
+        const r = dot.r * scale;
+        if (r < 0.28) continue;
+        ctx.beginPath();
+        ctx.arc(dot.x, dot.y, r, 0, TAU);
+        ctx.fill();
+      }
+    }
+    this.drawn = true;
+  }
+}

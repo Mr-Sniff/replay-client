@@ -8,14 +8,7 @@
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
   import { friendlyError } from '../api/subsonic';
-  import {
-    addToQueue,
-    downloadTrack,
-    playNext,
-    rateSong,
-    setSongStar,
-    tracksOf,
-  } from '../play';
+  import { addToQueue, downloadTrack, playNext, rateSong, setSongStar, tracksOf } from '../play';
   import { ReplayPlayer } from '../native/player';
 
   let showPlaylists = $state(false);
@@ -39,13 +32,9 @@
       close();
     }
   }
-
-  function playlistMode(): void {
-    showPlaylists = true;
-  }
 </script>
 
-<Sheet open={Boolean(song)} title={song?.title ?? ''} onclose={close}>
+<Sheet open={Boolean(song) && !showPlaylists} title={song?.title ?? ''} onclose={close}>
   {#if song}
     <p class="menu-sub">{song.artist ?? ''}{song.album ? ` · ${song.album}` : ''}</p>
 
@@ -56,15 +45,12 @@
       <button onclick={() => run(() => addToQueue([song]), 'Added to queue')}>
         <Icon name="queue" /> Add to queue
       </button>
-      <button onclick={playlistMode}>
+      <button onclick={() => (showPlaylists = true)}>
         <Icon name="plus" /> Add to playlist
       </button>
       <button
         onclick={() =>
-          run(
-            () => setSongStar(song, !starred),
-            starred ? 'Removed from starred' : 'Starred',
-          )}
+          run(() => setSongStar(song, !starred), starred ? 'Removed from starred' : 'Starred')}
       >
         <Icon name={starred ? 'heartFilled' : 'heart'} /> {starred ? 'Unstar' : 'Star'}
       </button>
@@ -74,13 +60,16 @@
             const queue = await ReplayPlayer.getQueue();
             const at = queue.items.findIndex((t) => t.id === song.id);
             if (at >= 0) await ReplayPlayer.skipTo({ index: at });
-            else await ReplayPlayer.setQueue({ items: tracksOf([song]), startIndex: 0, reason: 'clickrow' });
-          })
-        }
+            else
+              await ReplayPlayer.setQueue({ items: tracksOf([song]), startIndex: 0, reason: 'clickrow' });
+          })}
       >
         <Icon name="play" /> Play now
       </button>
-      <button onclick={() => run(() => downloadTrack(song), downloaded ? 'Already downloaded' : 'Downloading song')}>
+      <button
+        onclick={() =>
+          run(() => downloadTrack(song), downloaded ? 'Already downloaded' : 'Downloading song')}
+      >
         <Icon name="download" /> {downloaded ? 'Downloaded' : 'Download'}
       </button>
     </div>
@@ -112,7 +101,7 @@
             ui.openAlbum(albumId ?? '');
           }}
         >
-          Go to album <Icon name="chevronRight" size={13} />
+          Go to album <Icon name="chevronRight" size={14} />
         </button>
       {/if}
       {#if song.artistId}
@@ -123,15 +112,17 @@
             ui.openArtist(artistId ?? '');
           }}
         >
-          Go to artist <Icon name="chevronRight" size={13} />
+          Go to artist <Icon name="chevronRight" size={14} />
         </button>
       {/if}
     </div>
-
-    <AddToPlaylistSheet
-      open={showPlaylists}
-      songId={song.id}
-      onclose={() => (showPlaylists = false)}
-    />
   {/if}
 </Sheet>
+
+{#if showPlaylists && song}
+  <AddToPlaylistSheet
+    open={showPlaylists}
+    songId={song.id}
+    onclose={() => (showPlaylists = false)}
+  />
+{/if}

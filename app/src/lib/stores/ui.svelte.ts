@@ -1,19 +1,21 @@
 /**
- * Tiny hash router with a real back stack.
+ * Hash router + shell state.
  *
- * Every navigation is a history.pushState(), so the Android back gesture / hardware back works
- * through the WebView's own history. popstate restores the route object from history.state.
+ * Tabs (Home, Search, Library, Activity) are routes. Album / artist / playlist pages sit on top of
+ * the tab the user came from. Now playing is an overlay: it pushes its own history entry, so the
+ * Android back gesture closes it and the screen underneath stays alive (no reload, no lost scroll).
  */
 
-export type Tab = 'home' | 'library' | 'search' | 'replay' | 'settings';
+export type Tab = 'home' | 'search' | 'library' | 'activity';
 
 export type Route =
   | { kind: 'tab'; tab: Tab }
   | { kind: 'artist'; id: string }
   | { kind: 'album'; id: string }
   | { kind: 'playlist'; id: string }
-  | { kind: 'nowplaying' }
-  | { kind: 'log' };
+  | { kind: 'settings' };
+
+export type LibrarySegment = 'playlists' | 'albums' | 'artists' | 'tracks';
 
 export function hrefFor(route: Route): string {
   switch (route.kind) {
@@ -25,10 +27,8 @@ export function hrefFor(route: Route): string {
       return `#/album/${encodeURIComponent(route.id)}`;
     case 'playlist':
       return `#/playlist/${encodeURIComponent(route.id)}`;
-    case 'nowplaying':
-      return '#/now';
-    case 'log':
-      return '#/log';
+    case 'settings':
+      return '#/settings';
   }
 }
 
@@ -38,10 +38,9 @@ function parseHash(hash: string): Route {
   const id = rawId ? decodeURIComponent(rawId) : '';
   switch (head) {
     case 'home':
-    case 'library':
     case 'search':
-    case 'replay':
-    case 'settings':
+    case 'library':
+    case 'activity':
       return { kind: 'tab', tab: head };
     case 'artist':
       if (id) return { kind: 'artist', id };
@@ -52,10 +51,8 @@ function parseHash(hash: string): Route {
     case 'playlist':
       if (id) return { kind: 'playlist', id };
       break;
-    case 'now':
-      return { kind: 'nowplaying' };
-    case 'log':
-      return { kind: 'log' };
+    case 'settings':
+      return { kind: 'settings' };
     default:
       break;
   }
@@ -69,13 +66,33 @@ function sameRoute(a: Route, b: Route): boolean {
   return true;
 }
 
+/** History entries must be structured-cloneable; Svelte $state objects are proxies. */
+function plainRoute(route: Route): Route {
+  const plain: Route =
+    route.kind === 'tab'
+      ? { kind: 'tab', tab: route.tab }
+      : route.kind === 'settings'
+        ? { kind: 'settings' }
+        : { kind: route.kind, id: route.id };
+  // A second pass removes any proxy wrapper the compiler may have left around nested values.
+  return JSON.parse(JSON.stringify(plain)) as Route;
+}
+
+interface HistoryState {
+  rp?: Route;
+  now?: boolean;
+}
+
 class UiStore {
   route = $state<Route>({ kind: 'tab', tab: 'home' });
-  /** The tab the user came from; detail pages keep it highlighted. */
+  /** The last tab the user was on; detail pages keep it highlighted in the dock. */
   tab = $state<Tab>('home');
-  librarySegment = $state<'artists' | 'albums' | 'playlists' | 'starred' | 'downloads'>(
-    'artists',
-  );
+  nowOpen = $state(false);
+  /** Bumped when the active tab is tapped again (screens scroll to top). */
+  tabClickRev = $state(0);
+  librarySegment = $state<LibrarySegment>('playlists');
+  /** Restored after returning from an album/artist/playlist page. */
+  libraryScroll = 0;
 
   private started = false;
   private depth = 0;
@@ -85,50 +102,73 @@ class UiStore {
   }
 
   get isDetail(): boolean {
-    return this.route.kind !== 'tab';
+    return this.route.kind === 'album' || this.route.kind === 'artist' || this.route.kind === 'playlist';
+  }
+
+  get showDock(): boolean {
+    return this.route.kind !== 'settings';
   }
 
   init(): void {
     if (this.started) return;
     this.started = true;
-    const initial = parseHash(window.location.hash);
-    this.route = initial;
-    if (initial.kind === 'tab') this.tab = initial.tab;
-    if (!window.location.hash) {
-      window.history.replaceState({ rp: initial }, '', hrefFor(initial));
+    const hash = window.location.hash;
+    if (/^#\/now\/?$/.test(hash)) {
+      this.nowOpen = true;
+      this.route = { kind: 'tab', tab: 'home' };
+      this.tab = 'home';
+      window.history.replaceState({ rp: plainRoute(this.route), now: true }, '', '#/home');
+    } else {
+      const initial = parseHash(hash);
+      this.route = initial;
+      if (initial.kind === 'tab') this.tab = initial.tab;
+      if (!hash)
+        window.history.replaceState({ rp: plainRoute(initial), now: false }, '', hrefFor(initial));
     }
     window.addEventListener('popstate', (event) => {
-      const state = event.state as { rp?: Route } | null;
+      const state = event.state as HistoryState | null;
       const next = state?.rp ?? parseHash(window.location.hash);
       this.route = next;
+      this.nowOpen = Boolean(state?.now);
       if (next.kind === 'tab') this.tab = next.tab;
       this.depth = Math.max(0, this.depth - 1);
-      window.scrollTo(0, 0);
     });
   }
 
   navigate(route: Route, replace = false): void {
-    if (sameRoute(this.route, route)) return;
+    if (sameRoute(this.route, route) && !this.nowOpen) return;
+    const plain = plainRoute(route);
     if (replace) {
-      window.history.replaceState({ rp: route }, '', hrefFor(route));
+      window.history.replaceState({ rp: plain, now: false }, '', hrefFor(plain));
     } else {
-      window.history.pushState({ rp: route }, '', hrefFor(route));
+      window.history.pushState({ rp: plain, now: false }, '', hrefFor(plain));
       this.depth += 1;
     }
-    this.route = route;
-    if (route.kind === 'tab') this.tab = route.tab;
-    window.scrollTo(0, 0);
+    this.route = plain;
+    this.nowOpen = false;
+    if (plain.kind === 'tab') this.tab = plain.tab;
   }
 
   setTab(tab: Tab): void {
+    if (this.nowOpen) {
+      this.closeNow();
+      return;
+    }
+    if (this.route.kind === 'tab' && this.route.tab === tab) {
+      this.tabClickRev += 1;
+      return;
+    }
     this.navigate({ kind: 'tab', tab });
   }
 
   back(): void {
-    if (this.depth > 0 && window.history.state && window.history.state.rp) {
+    if (this.nowOpen) {
+      this.closeNow();
+      return;
+    }
+    if (this.depth > 0 && window.history.state && (window.history.state as HistoryState).rp) {
       window.history.back();
     } else {
-      // first entry (e.g. a deep link): fall back to the last tab instead of doing nothing
       this.navigate({ kind: 'tab', tab: this.tab }, true);
     }
   }
@@ -145,12 +185,21 @@ class UiStore {
     if (id) this.navigate({ kind: 'playlist', id });
   }
 
-  openNowPlaying(): void {
-    this.navigate({ kind: 'nowplaying' });
+  openSettings(): void {
+    this.navigate({ kind: 'settings' });
   }
 
-  openLog(): void {
-    this.navigate({ kind: 'log' });
+  openNowPlaying(): void {
+    if (this.nowOpen) return;
+    this.nowOpen = true;
+    window.history.pushState({ rp: plainRoute(this.route), now: true }, '', '#/now');
+  }
+
+  closeNow(): void {
+    if (!this.nowOpen) return;
+    const state = window.history.state as HistoryState | null;
+    if (state?.now) window.history.back();
+    else this.nowOpen = false;
   }
 }
 

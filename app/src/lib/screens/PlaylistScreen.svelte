@@ -1,13 +1,13 @@
 <script lang="ts">
-  import type { Playlist } from '../api/subsonic';
+  import type { Playlist, Song } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
-  import type { Song } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
-  import { applyCoverUrl } from '../fluid';
+  import { applyTintFromCover } from '../images';
+  import { playlistCoverUrls } from '../api/art';
   import { humanDuration, plural } from '../format';
-  import { downloadPlaylist, playSongs, shuffleSongs } from '../play';
+  import { addToQueue, downloadPlaylist, playSongs, shuffleSongs } from '../play';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
   import TrackRow from '../components/TrackRow.svelte';
@@ -22,14 +22,16 @@
   let busy = $state(false);
 
   const songs = $derived<Song[]>(playlist?.entry ?? []);
-  const coverUrl = $derived(
-    playlist?.coverArt && auth.client
-      ? auth.client.getCoverArt(playlist.coverArt, 600)
-      : playlist && auth.client
-        ? auth.client.getCoverArt(playlist.id, 600)
-        : '',
-  );
+  const coverUrls = $derived(playlistCoverUrls(playlist, songs, 600));
   const totalMs = $derived(songs.reduce((sum, song) => sum + (song.duration ?? 0) * 1000, 0));
+  const updated = $derived(
+    playlist?.changed || playlist?.created
+      ? new Date(playlist.changed ?? playlist.created ?? '').toLocaleDateString('en-GB', {
+          day: 'numeric',
+          month: 'short',
+        })
+      : '',
+  );
 
   $effect(() => {
     const playlistId = id;
@@ -38,7 +40,7 @@
   });
 
   $effect(() => {
-    if (playlist) applyCoverUrl(coverUrl || undefined, 'tracks');
+    if (playlist) applyTintFromCover(coverUrls[0], playlist.id);
   });
 
   async function load(playlistId: string): Promise<void> {
@@ -105,15 +107,72 @@
       busy = false;
     }
   }
+
+  async function queueAll(): Promise<void> {
+    if (songs.length) await addToQueue(songs);
+  }
 </script>
 
-<main class="screen">
-  <div class="detail-nav">
-    <button class="icon-btn small" aria-label="Back" onclick={() => ui.back()}>
-      <Icon name="chevronLeft" size={17} />
+<main class="screen active">
+  <div class="album-head pl-head">
+    {#if coverUrls[0]}
+      <img class="pl-bg" src={coverUrls[0]} alt="" />
+    {/if}
+    <div class="album-scrim"></div>
+    <button class="iconbtn album-back" aria-label="Back" onclick={() => ui.back()}>
+      <Icon name="chevronLeft" size={24} />
     </button>
-    <span>Playlist</span>
+    {#if playlist}
+      <span class="pl-crisp"><Cover urls={coverUrls} alt="" eager /></span>
+      <div class="album-head-info">
+        <span class="eyebrow">Playlist · {songs.length} {plural(songs.length, 'track')}</span>
+        {#if renaming}
+          <div class="inline-form rename-row">
+            <input
+              class="input"
+              bind:value={nameDraft}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') void saveName();
+                if (e.key === 'Escape') renaming = false;
+              }}
+            />
+            <button class="btn small" onclick={saveName} disabled={busy}>Save</button>
+          </div>
+        {:else}
+          <h1 class="album-title">{playlist.name}</h1>
+        {/if}
+        {#if playlist.comment}
+          <p class="pl-desc">{playlist.comment}</p>
+        {/if}
+        <p class="album-meta">
+          {humanDuration(totalMs)}{updated ? ` · updated ${updated}` : ''}
+        </p>
+        <div class="album-actions">
+          <button class="pill" onclick={() => playSongs(songs, 0)} disabled={!songs.length}>
+            <Icon name="play" size={16} /> Play
+          </button>
+          <button class="iconbtn soft" aria-label="Shuffle playlist" onclick={() => shuffleSongs(songs)} disabled={!songs.length}>
+            <Icon name="shuffle" size={20} />
+          </button>
+          <button class="iconbtn soft" aria-label="Add playlist to queue" onclick={queueAll} disabled={!songs.length}>
+            <Icon name="queue" size={20} />
+          </button>
+          <button class="iconbtn soft" aria-label="Download playlist" onclick={download} disabled={busy || !songs.length}>
+            <Icon name="download" size={20} />
+          </button>
+        </div>
+      </div>
+    {/if}
   </div>
+
+  {#if playlist}
+    <div class="detail-tools">
+      <button class="text-btn" onclick={() => (renaming = !renaming)}>
+        {renaming ? 'Cancel rename' : 'Rename'}
+      </button>
+      <button class="text-btn danger" onclick={removePlaylist}>Delete playlist</button>
+    </div>
+  {/if}
 
   {#if loading}
     <div class="loading-row"><span class="spinner"></span> Opening the playlist…</div>
@@ -123,63 +182,23 @@
       <button class="text-btn accent" onclick={() => load(id)}>Try again</button>
     </div>
   {:else if playlist}
-    <header class="detail-hero">
-      <Cover url={coverUrl} alt="" className="detail-cover" eager />
-      <p class="kicker">
-        Playlist · {songs.length} {plural(songs.length, 'song')} · {humanDuration(totalMs)}
-      </p>
-      {#if renaming}
-        <div class="inline-form rename-row">
-          <input
-            class="input"
-            bind:value={nameDraft}
-            onkeydown={(e) => {
-              if (e.key === 'Enter') void saveName();
-              if (e.key === 'Escape') renaming = false;
-            }}
-          />
-          <button class="btn small" onclick={saveName} disabled={busy}>Save</button>
-        </div>
-      {:else}
-        <h1 class="detail-title glow">{playlist.name}</h1>
-      {/if}
-
-      <div class="hero-actions">
-        <button class="btn" onclick={() => playSongs(songs, 0)}>
-          <Icon name="play" size={14} /> Play
-        </button>
-        <button class="btn ghost" onclick={() => shuffleSongs(songs)}>
-          <Icon name="shuffle" size={14} /> Shuffle
-        </button>
-        <button class="btn ghost" onclick={download} disabled={busy || !songs.length}>
-          <Icon name="download" size={14} /> Download
-        </button>
-      </div>
-
-      <div class="text-actions">
-        <button class="text-btn" onclick={() => (renaming = !renaming)}>
-          {renaming ? 'Cancel rename' : 'Rename'}
-        </button>
-        <button class="text-btn danger" onclick={removePlaylist}>Delete playlist</button>
-      </div>
-    </header>
-
-    <div class="page-body">
-      <div class="track-list">
-        {#each songs as song, i (song.id + ':' + i)}
-          <TrackRow
-            {song}
-            index={i}
-            onplay={() => playSongs(songs, i)}
-            onremove={() => removeSong(i)}
-          />
-        {/each}
-      </div>
-      {#if songs.length === 0}
-        <p class="muted-line">
-          This playlist is empty. Add songs with the … menu on any track.
-        </p>
-      {/if}
+    <div class="sec-head"><h2 class="h2">Tracks</h2><span class="mini-note">{humanDuration(totalMs)}</span></div>
+    <div class="list">
+      {#each songs as song, i (song.id + ':' + i)}
+        <TrackRow
+          {song}
+          index={i}
+          showArtist
+          onplay={() => playSongs(songs, i)}
+          onremove={() => removeSong(i)}
+        />
+      {/each}
     </div>
+    {#if songs.length === 0}
+      <div class="empty">
+        <Icon name="queue" size={24} />
+        <p>This playlist is empty. Add songs with the … menu on any track.</p>
+      </div>
+    {/if}
   {/if}
 </main>

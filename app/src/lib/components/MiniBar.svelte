@@ -1,45 +1,42 @@
 <script lang="ts">
+  import { ReplayPlayer } from '../native/player';
   import { player } from '../stores/player.svelte';
   import { ui } from '../stores/ui.svelte';
   import Cover from './Cover.svelte';
   import Icon from './Icon.svelte';
 
   const current = $derived(player.state.current);
+  const pct = $derived(player.progress * 100);
+
+  async function toggle(): Promise<void> {
+    try {
+      await ReplayPlayer.toggle();
+    } catch {
+      // the player reports its own error state
+    }
+  }
 </script>
 
 {#if current}
-  <div class="minibar">
-    <div class="mini-progress" aria-hidden="true">
-      <div style={`width:${(player.progress * 100).toFixed(2)}%`}></div>
-    </div>
-    <div
-      class="mini-main"
-      role="button"
-      tabindex="0"
+  <div class="mini">
+    <button
+      class="mini-open"
+      aria-label={`Open now playing: ${current.title} by ${current.artist}`}
       onclick={() => ui.openNowPlaying()}
-      onkeydown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          ui.openNowPlaying();
-        }
-      }}
-      aria-label="Open now playing"
     >
-      <Cover url={current.coverUrl} alt="" className="mini-cover" />
+      <Cover url={current.coverUrl ?? ''} alt="" />
       <span class="mini-text">
         <span class="mini-title">{current.title}</span>
-        <span class="mini-artist">
-          {current.artist}
-          {#if player.state.fromDownload}<span class="mini-offline"><Icon name="download" size={11} /></span>{/if}
-        </span>
+        <span class="mini-artist">{current.artist}</span>
       </span>
-    </div>
-    <button
-      class="mini-btn"
-      aria-label={player.state.playing ? 'Pause' : 'Play'}
-      onclick={() => void player.toggle()}
-    >
-      <Icon name={player.state.playing ? 'pause' : 'play'} size={19} />
     </button>
+    <button
+      class="mini-play"
+      aria-label={player.state.playing ? `Pause ${current.title}` : `Play ${current.title}`}
+      onclick={toggle}
+    >
+      <Icon name={player.state.playing ? 'pause' : 'play'} size={18} />
+    </button>
+    <div class="mini-progress" aria-hidden="true"><i style={`width:${pct.toFixed(2)}%`}></i></div>
   </div>
 {/if}

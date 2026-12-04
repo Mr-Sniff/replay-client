@@ -10,30 +10,25 @@
     open: boolean;
     title?: string;
     onclose: () => void;
-    children?: Snippet;
+    children: Snippet;
   } = $props();
+
+  function key(event: KeyboardEvent): void {
+    if (open && event.key === 'Escape') onclose();
+  }
 </script>
 
-<svelte:window
-  onkeydown={(e) => {
-    if (open && e.key === 'Escape') onclose();
-  }}
-/>
+<svelte:window onkeydown={key} />
 
 {#if open}
-  <div class="scrim" role="presentation" onclick={onclose}></div>
-  <div class="sheet" role="dialog" aria-modal="true" aria-label={title}>
-    <div class="sheet-grip" aria-hidden="true"></div>
-    {#if title}
-      <div class="sheet-head">
-        <h2>{title}</h2>
-        <button class="icon-btn small" aria-label="Close" onclick={onclose}>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
-        </button>
+  <div class="sheet-wrap open" role="presentation">
+    <button class="sheet-scrim" aria-label="Close" onclick={onclose}></button>
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-label={title}>
+      <div class="np-handle" aria-hidden="true"><span></span></div>
+      {#if title}<h2 class="sort-title">{title}</h2>{/if}
+      <div class="sheet-body">
+        {@render children()}
       </div>
-    {/if}
-    <div class="sheet-body">
-      {@render children?.()}
     </div>
   </div>
 {/if}

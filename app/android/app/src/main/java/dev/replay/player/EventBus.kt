@@ -18,6 +18,7 @@ object EventBus {
         fun onPlay(json: JSONObject) {}
         fun onDownloads(json: JSONObject) {}
         fun onNetwork(json: JSONObject) {}
+        fun onLevels(json: JSONObject) {}
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -36,6 +37,7 @@ object EventBus {
     fun emitPlay(json: JSONObject) = dispatch { it.onPlay(json) }
     fun emitDownloads(json: JSONObject) = dispatch { it.onDownloads(json) }
     fun emitNetwork(json: JSONObject) = dispatch { it.onNetwork(json) }
+    fun emitLevels(json: JSONObject) = dispatch { it.onLevels(json) }
 
     private fun dispatch(block: (Listener) -> Unit) {
         if (listeners.isEmpty()) return

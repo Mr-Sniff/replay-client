@@ -83,7 +83,7 @@
         </button>
       {/each}
       {#if playlists.length === 0}
-        <p class="muted-line">No playlists yet.</p>
+        <p class="muted-line">No playlists yet. Name one below.</p>
       {/if}
     </div>
     <div class="inline-form">
@@ -95,9 +95,7 @@
           if (e.key === 'Enter') void createWith();
         }}
       />
-      <button class="btn small" disabled={!newName.trim() || busy} onclick={createWith}>
-        Create
-      </button>
+      <button class="btn small" disabled={!newName.trim() || busy} onclick={createWith}>Create</button>
     </div>
   {/if}
 </Sheet>

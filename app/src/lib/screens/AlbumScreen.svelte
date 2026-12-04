@@ -5,10 +5,11 @@
   import { ui } from '../stores/ui.svelte';
   import { library } from '../stores/library.svelte';
   import { toast } from '../stores/toast.svelte';
-  import { applyCoverUrl } from '../fluid';
-  import { clock, humanDuration, plural } from '../format';
-  import { downloadAlbum, playSongs, setAlbumStar, shuffleSongs } from '../play';
-  import Cover from '../components/Cover.svelte';
+  import { applyTintFromCover } from '../images';
+  import { albumArt } from '../api/art';
+  import { humanDuration, plural } from '../format';
+  import { addToQueue, downloadAlbum, playSongs, setAlbumStar, shuffleSongs } from '../play';
+  import HalftoneHeader from '../components/HalftoneHeader.svelte';
   import Icon from '../components/Icon.svelte';
   import TrackRow from '../components/TrackRow.svelte';
 
@@ -20,13 +21,9 @@
   let starting = $state(false);
 
   const songs = $derived(album?.song ?? []);
-  const coverUrl = $derived(
-    album?.coverArt && auth.client ? auth.client.getCoverArt(album.coverArt, 800) : '',
-  );
+  const coverUrl = $derived(albumArt(album, 800));
   const starred = $derived(album ? library.isStarred(album.id, Boolean(album.starred)) : false);
-  const totalMs = $derived(
-    songs.reduce((sum, song) => sum + (song.duration ?? 0) * 1000, 0),
-  );
+  const totalMs = $derived(songs.reduce((sum, song) => sum + (song.duration ?? 0) * 1000, 0));
 
   $effect(() => {
     const albumId = id;
@@ -35,7 +32,7 @@
   });
 
   $effect(() => {
-    if (album) applyCoverUrl(coverUrl || undefined, 'albums');
+    if (album) applyTintFromCover(coverUrl, album.id);
   });
 
   async function load(albumId: string): Promise<void> {
@@ -60,6 +57,11 @@
     await shuffleSongs(songs);
   }
 
+  async function queueAll(): Promise<void> {
+    if (!songs.length) return;
+    await addToQueue(songs);
+  }
+
   async function download(): Promise<void> {
     if (!album) return;
     starting = true;
@@ -81,20 +83,48 @@
   }
 </script>
 
-<main class="screen">
-  <div class="detail-nav">
-    <button class="icon-btn small" aria-label="Back" onclick={() => ui.back()}>
-      <Icon name="chevronLeft" size={17} />
+<main class="screen active">
+  <div class="album-head">
+    <HalftoneHeader url={coverUrl} seed={album?.id ?? id} spacing={7} />
+    <div class="album-scrim"></div>
+    <button class="iconbtn album-back" aria-label="Back" onclick={() => ui.back()}>
+      <Icon name="chevronLeft" size={24} />
     </button>
-    <span>Album</span>
-    <button
-      class="icon-btn small end"
-      aria-label={starred ? 'Unstar album' : 'Star album'}
-      class:on={starred}
-      onclick={toggleStar}
-    >
-      <Icon name={starred ? 'heartFilled' : 'heart'} size={16} />
-    </button>
+    {#if album}
+      <div class="album-head-info">
+        <span class="eyebrow">Album{ album.year ? ` · ${album.year}` : '' }</span>
+        <h1 class="album-title">{album.name}</h1>
+        {#if album.artist}
+          <button
+            class="album-artist as-button"
+            onclick={() => album?.artistId && ui.openArtist(album.artistId)}
+          >
+            {album.artist}
+          </button>
+        {/if}
+        <p class="album-meta">
+          {songs.length} {plural(songs.length, 'track')} · {humanDuration(totalMs)}
+          {#if album.genre} · {album.genre}{/if}
+        </p>
+        <div class="album-actions">
+          <button class="pill" onclick={playAll} aria-label={`Play ${album.name}`}>
+            <Icon name="play" size={16} /> Play
+          </button>
+          <button class="iconbtn soft" aria-label="Shuffle album" onclick={shufflePlay}>
+            <Icon name="shuffle" size={20} />
+          </button>
+          <button class="iconbtn soft" aria-label="Add album to queue" onclick={queueAll}>
+            <Icon name="queue" size={20} />
+          </button>
+          <button class="iconbtn soft" aria-label={starred ? 'Unstar album' : 'Star album'} class:on={starred} onclick={toggleStar}>
+            <Icon name={starred ? 'heartFilled' : 'heart'} size={20} />
+          </button>
+          <button class="iconbtn soft" aria-label="Download album" onclick={download} disabled={starting}>
+            <Icon name="download" size={20} />
+          </button>
+        </div>
+      </div>
+    {/if}
   </div>
 
   {#if loading}
@@ -105,41 +135,14 @@
       <button class="text-btn accent" onclick={() => load(id)}>Try again</button>
     </div>
   {:else if album}
-    <header class="detail-hero">
-      <Cover url={coverUrl} alt="" className="detail-cover" eager />
-      <p class="kicker">
-        {album.year ? `${album.year} · ` : ''}{songs.length} {plural(songs.length, 'song')} ·{' '}
-        {humanDuration(totalMs)}
-      </p>
-      <h1 class="detail-title glow">{album.name}</h1>
-      {#if album.artist}
-        <button class="detail-sub" onclick={() => ui.openArtist(album?.artistId ?? '')}>
-          {album.artist}
-          {#if album.artistId}<Icon name="chevronRight" size={12} />{/if}
-        </button>
-      {/if}
-
-      <div class="hero-actions">
-        <button class="btn" onclick={playAll}><Icon name="play" size={14} /> Play</button>
-        <button class="btn ghost" onclick={shufflePlay}>
-          <Icon name="shuffle" size={14} /> Shuffle
-        </button>
-        <button class="btn ghost" onclick={download} disabled={starting}>
-          <Icon name="download" size={14} /> {starting ? 'Starting…' : 'Download'}
-        </button>
-      </div>
-    </header>
-
-    <div class="page-body">
-      <div class="track-list">
-        {#each songs as song, i (song.id)}
-          <TrackRow {song} index={i} onplay={() => playSongs(songs, i)} />
-        {/each}
-      </div>
-      {#if songs.length === 0}
-        <p class="muted-line">This album has no tracks the server can see.</p>
-      {/if}
-      <p class="muted-line end-note">Total length {clock(totalMs)}.</p>
+    <div class="sec-head"><h2 class="h2">Tracks</h2><span class="mini-note">{humanDuration(totalMs)}</span></div>
+    <div class="list">
+      {#each songs as song, i (song.id)}
+        <TrackRow {song} index={i} onplay={() => playSongs(songs, i)} />
+      {/each}
     </div>
+    {#if songs.length === 0}
+      <div class="empty"><Icon name="disc" size={24} /><p>This album has no tracks the server can see.</p></div>
+    {/if}
   {/if}
 </main>

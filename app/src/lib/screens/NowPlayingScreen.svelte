@@ -1,41 +1,59 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
   import { ReplayPlayer } from '../native/player';
-  import type { StructuredLyrics } from '../api/subsonic';
+  import type { PlayEvent, QueueState } from '../native/player';
+  import type { Album, StructuredLyrics } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { player } from '../stores/player.svelte';
   import { auth } from '../stores/auth.svelte';
   import { library } from '../stores/library.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
-  import { applyCoverUrl } from '../fluid';
-  import { clock } from '../format';
+  import { coverArt } from '../api/art';
+  import { applyTintFromCover } from '../images';
+  import { clock, dateTimeLabel, START_WORDS } from '../format';
+  import { DotMatrix } from '../dots/DotMatrix';
+  import { levels } from '../dots/levels.svelte';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
-  import QueueSheet from '../components/QueueSheet.svelte';
 
-  let showLyrics = $state(false);
-  let showQueue = $state(false);
+  type NowTab = 'info' | 'queue' | 'lyrics';
+
+  const TABS: { id: NowTab; label: string }[] = [
+    { id: 'info', label: 'Info' },
+    { id: 'queue', label: 'Queue' },
+    { id: 'lyrics', label: 'Lyrics' },
+  ];
+
+  let canvas = $state<HTMLCanvasElement | null>(null);
+  let matrix: DotMatrix | null = null;
+  let panel = $state<HTMLDivElement | null>(null);
+  let npBody = $state<HTMLDivElement | null>(null);
+  let sheetOpen = $state(false);
+  let tab = $state<NowTab>('info');
+  let heroWantsLevels = false;
+
+  let infoPlays = $state<PlayEvent[]>([]);
+  let album = $state<Album | null>(null);
   let lyrics = $state<StructuredLyrics[]>([]);
   let lyricsLoading = $state(false);
-  let dragging = $state(false);
-  let dragMs = $state(0);
+  let loadedInfoFor = '';
   let loadedLyricsFor = '';
-  let lastCoverUrl = '';
-  let lyricsToken = 0;
-  let lyricsBox: HTMLDivElement | null = $state(null);
   let lastScrolled = -1;
+  let dragMoved = false;
 
   const current = $derived(player.state.current);
+  const openPlay = $derived(player.currentPlay && player.currentPlay.end === null ? player.currentPlay : null);
   const duration = $derived(player.state.durationMs || current?.durationMs || 0);
-  const shownMs = $derived(dragging ? dragMs : player.state.positionMs);
-  const starred = $derived(
-    current ? library.isStarred(current.id, Boolean(current.starred)) : false,
+  const position = $derived(player.state.positionMs);
+  const coverUrl = $derived(
+    current?.coverUrl || coverArt(current?.albumId ?? current?.id, 800),
   );
+  const starred = $derived(current ? library.isStarred(current.id, Boolean(current.starred)) : false);
+  const dotCount = 32;
+  const litDots = $derived(duration ? Math.round((position / duration) * dotCount) : 0);
 
-  const activeLyrics = $derived(
-    lyrics.find((entry) => entry.synced) ?? lyrics[0] ?? null,
-  );
-
+  const activeLyrics = $derived(lyrics.find((entry) => entry.synced) ?? lyrics[0] ?? null);
   const activeLine = $derived.by(() => {
     const entry = activeLyrics;
     if (!entry || !entry.synced) return -1;
@@ -48,65 +66,231 @@
     return found;
   });
 
+  const albumPlays = $derived.by(() => {
+    const c = current;
+    if (!c) return [] as PlayEvent[];
+    return infoPlays.filter(
+      (play) => play.track.album === c.album && play.track.artist === c.artist,
+    );
+  });
+  const trackPlays = $derived.by(() => {
+    const c = current;
+    if (!c) return [] as PlayEvent[];
+    return albumPlays.filter((play) => play.track.navidromeId === c.id);
+  });
+  const firstPlayed = $derived.by(() => {
+    if (!albumPlays.length) return null;
+    return albumPlays.reduce((min, play) => (play.start < min ? play.start : min), albumPlays[0].start);
+  });
+  const lastPlayed = $derived.by(() => {
+    if (!albumPlays.length) return null;
+    return albumPlays.reduce((max, play) => (play.start > max ? play.start : max), albumPlays[0].start);
+  });
+
+  const upNext = $derived.by(() => {
+    const queue = player.queue;
+    return queue.items
+      .map((item, index) => ({ item, index }))
+      .filter((row) => row.index > queue.index);
+  });
+
+  onMount(() => {
+    levels.init();
+    if (canvas) {
+      matrix = new DotMatrix({
+        canvas,
+        spacing: 10,
+        onVisibility: (visible) => {
+          heroWantsLevels = visible;
+          if (visible) levels.request();
+          else levels.release();
+        },
+      });
+      matrix.setPlaying(player.state.playing);
+    }
+    void loadInfo();
+    void ReplayPlayer.getQueue()
+      .then((queue: QueueState) => {
+        player.queue = queue;
+      })
+      .catch(() => undefined);
+    return () => {
+      matrix?.destroy();
+      matrix = null;
+      if (heroWantsLevels) levels.release();
+      heroWantsLevels = false;
+    };
+  });
+
+  $effect(() => {
+    if (!matrix) return;
+    if (coverUrl) void matrix.setCover(coverUrl, current?.albumId ?? current?.id ?? 'now');
+    applyTintFromCover(coverUrl, current?.albumId ?? current?.id ?? 'now');
+  });
+
+  $effect(() => {
+    matrix?.setPlaying(player.state.playing);
+  });
+
+  $effect(() => {
+    const frame = levels.levels;
+    matrix?.setLevels(frame);
+  });
+
   $effect(() => {
     const track = current;
     if (!track) return;
-    if (track.id === loadedLyricsFor) return;
-    loadedLyricsFor = track.id;
-    void loadLyrics(track.id);
-  });
-
-  $effect(() => {
-    const url = current?.coverUrl ?? '';
-    if (url && url !== lastCoverUrl) {
-      lastCoverUrl = url;
-      applyCoverUrl(url, 'albums');
+    if (track.id !== loadedInfoFor) {
+      loadedInfoFor = track.id;
+      void loadInfo();
+    }
+    if (track.id !== loadedLyricsFor) {
+      loadedLyricsFor = track.id;
+      void loadLyrics(track.id);
     }
   });
 
   $effect(() => {
-    const index = activeLine;
-    if (!showLyrics || index < 0 || index === lastScrolled) return;
-    lastScrolled = index;
-    const box = lyricsBox;
-    if (!box) return;
-    const line = box.querySelector<HTMLElement>(`[data-line="${index}"]`);
-    if (!line) return;
-    const top = line.offsetTop - box.clientHeight / 2 + line.clientHeight / 2;
-    box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    const line = activeLine;
+    if (!sheetOpen || tab !== 'lyrics' || line < 0 || line === lastScrolled) return;
+    lastScrolled = line;
+    void tick().then(() => {
+      const box = npBody;
+      if (!box) return;
+      const el = box.querySelector<HTMLElement>(`[data-line="${line}"]`);
+      if (!el) return;
+      const top = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2;
+      box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    });
   });
+
+  async function loadInfo(): Promise<void> {
+    const track = current;
+    if (!track) return;
+    album = null;
+    try {
+      const res = await ReplayPlayer.getPlays({ limit: 500 });
+      infoPlays = res.plays ?? [];
+    } catch {
+      infoPlays = [];
+    }
+    if (track.albumId) {
+      try {
+        album = await auth.require().getAlbum(track.albumId);
+      } catch {
+        album = null;
+      }
+    }
+  }
 
   async function loadLyrics(trackId: string): Promise<void> {
-    const token = ++lyricsToken;
-    lastScrolled = -1;
     lyricsLoading = true;
     lyrics = [];
+    lastScrolled = -1;
     try {
       const client = auth.client;
-      const found = client ? await client.getLyricsBySongId(trackId) : [];
-      if (token === lyricsToken) lyrics = found;
+      lyrics = client ? await client.getLyricsBySongId(trackId) : [];
     } catch {
-      if (token === lyricsToken) lyrics = [];
+      lyrics = [];
     } finally {
-      if (token === lyricsToken) lyricsLoading = false;
+      lyricsLoading = false;
     }
   }
 
-  function toggleLyrics(): void {
-    showLyrics = !showLyrics;
-    lastScrolled = -1;
+  function setSheet(open: boolean): void {
+    sheetOpen = open;
+    const el = panel;
+    if (!el) return;
+    el.style.transition = '';
+    el.style.transform = '';
+    el.style.clipPath = '';
+    el.classList.toggle('sheet-open', open);
+    if (!open) {
+      if (document.activeElement && el.contains(document.activeElement)) {
+        el.querySelector<HTMLElement>('.np-handle')?.focus({ preventScroll: true });
+      }
+    }
   }
 
-  function onSeekInput(event: Event): void {
-    const value = Number((event.currentTarget as HTMLInputElement).value);
-    dragging = true;
-    dragMs = value;
+  function handlePointerDown(event: PointerEvent): void {
+    const el = panel;
+    if (!el || !event.currentTarget) return;
+    event.preventDefault();
+    const maxOffset = Math.max(0, el.offsetHeight - 300);
+    const startOffset = sheetOpen ? 0 : maxOffset;
+    const startY = event.clientY;
+    const startX = event.clientX;
+    const startT = performance.now();
+    let dy = 0;
+    dragMoved = false;
+    el.classList.add('dragging');
+    el.style.transition = 'none';
+
+    const move = (ev: PointerEvent): void => {
+      dy = ev.clientY - startY;
+      const dx = ev.clientX - startX;
+      if (Math.hypot(dx, dy) > 4) dragMoved = true;
+      if (!sheetOpen) el.classList.toggle('preview-sheet', dy < -12);
+      const offset = Math.max(0, Math.min(maxOffset, startOffset + dy));
+      el.style.transform = `translateY(${offset}px)`;
+      el.style.clipPath = `inset(0 0 ${offset}px 0 round 24px)`;
+    };
+    const up = (): void => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      el.classList.remove('dragging');
+      el.classList.remove('preview-sheet');
+      el.style.transition = '';
+      el.style.transform = '';
+      el.style.clipPath = '';
+      if (!dragMoved) {
+        setSheet(!sheetOpen);
+        return;
+      }
+      const dt = Math.max(1, performance.now() - startT);
+      const vy = dy / dt;
+      const offset = Math.max(0, Math.min(maxOffset, startOffset + dy));
+      let open: boolean;
+      if (sheetOpen) open = !(dy > 90 || vy > 0.45);
+      else open = offset < maxOffset * 0.65 || vy < -0.45;
+      setSheet(open);
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
   }
 
-  function onSeekCommit(event: Event): void {
-    const value = Number((event.currentTarget as HTMLInputElement).value);
-    dragging = false;
-    void ReplayPlayer.seekTo({ positionMs: value });
+  function seekPointerDown(event: PointerEvent): void {
+    const el = event.currentTarget as HTMLElement;
+    event.preventDefault();
+    const rect = el.getBoundingClientRect();
+    const target = (clientX: number): number => {
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      return ratio * duration;
+    };
+    const move = (ev: PointerEvent): void => {
+      void ReplayPlayer.seekTo({ positionMs: target(ev.clientX) }).catch(() => undefined);
+    };
+    const up = (): void => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+    };
+    void ReplayPlayer.seekTo({ positionMs: target(event.clientX) }).catch(() => undefined);
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  }
+
+  function seekKey(event: KeyboardEvent): void {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    let next = position;
+    if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = duration;
+    else next = position + (event.key === 'ArrowRight' ? 5000 : -5000);
+    void ReplayPlayer.seekTo({ positionMs: Math.max(0, Math.min(duration, next)) }).catch(() => undefined);
   }
 
   async function toggleStar(): Promise<void> {
@@ -131,155 +315,231 @@
     }
   }
 
-  async function toggleShuffle(): Promise<void> {
+  function close(): void {
+    ui.closeNow();
+  }
+
+  function escape(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return;
+    if (sheetOpen) setSheet(false);
+    else ui.closeNow();
+  }
+
+  function queueRefresh(): void {
+    void ReplayPlayer.getQueue()
+      .then((queue) => {
+        player.queue = queue;
+      })
+      .catch(() => undefined);
+  }
+
+  function setNowTab(next: NowTab): void {
+    tab = next;
+    if (next === 'queue') queueRefresh();
+    if (next === 'lyrics') lastScrolled = -1;
+  }
+
+  async function act(action: () => Promise<void>): Promise<void> {
     try {
-      await ReplayPlayer.setShuffle({ enabled: !player.state.shuffle });
+      await action();
     } catch (err) {
       toast.error(friendlyError(err));
     }
   }
-
-  function seekTo(line: { start?: number }): void {
-    if (line.start === undefined) return;
-    void ReplayPlayer.seekTo({ positionMs: Math.max(0, line.start) });
-  }
 </script>
 
-<main class="now-screen">
-  <div class="now-top">
-    <button class="icon-btn" aria-label="Close now playing" onclick={() => ui.back()}>
-      <Icon name="chevronDown" size={20} />
-    </button>
-    <div class="now-context">
-      <span class="kicker">Now playing</span>
-      <span class="now-source">
-        {player.state.fromDownload ? 'From download' : 'Streaming'}
-        {#if player.state.shuffle} · shuffled{/if}
-      </span>
-    </div>
-    <button class="icon-btn" aria-label="Queue" onclick={() => (showQueue = true)}>
-      <Icon name="queue" size={19} />
-    </button>
-  </div>
+<svelte:window onkeydown={escape} />
 
-  {#if !current}
-    <div class="now-empty">
-      <p class="kicker">Nothing playing</p>
-      <h1 class="detail-title">Silence.</h1>
-      <p class="hero-line">Pick an album and this screen fills itself.</p>
-      <button class="btn" onclick={() => ui.back()}>Go back</button>
-    </div>
-  {:else}
-    <div class="now-body">
-      {#if showLyrics}
-        <div class="lyrics-panel">
-          <div class="lyrics-head">
-            <span class="kicker">{activeLyrics?.displayTitle ?? current.title}</span>
-            <button class="text-btn" onclick={toggleLyrics}>Cover</button>
+<div class="now-wrap open">
+  <div class="now" role="dialog" aria-modal="true" aria-label="Now playing">
+    <canvas class="now-dots" bind:this={canvas} aria-hidden="true"></canvas>
+    <div class="now-content">
+      <div class="now-head">
+        <button class="iconbtn soft" aria-label="Close now playing" onclick={close}>
+          <Icon name="chevronDown" size={22} />
+        </button>
+        <span class="now-eyebrow">Now playing</span>
+        {#if current}
+          <button class="iconbtn soft" aria-label={starred ? 'Unstar track' : 'Star track'} class:on={starred} onclick={toggleStar}>
+            <Icon name={starred ? 'heartFilled' : 'heart'} size={20} />
+          </button>
+        {:else}
+          <span class="now-spacer"></span>
+        {/if}
+      </div>
+
+      {#if !current}
+        <div class="now-empty">
+          <p class="eyebrow">Nothing playing</p>
+          <h1 class="np-title">Silence.</h1>
+          <p class="np-artist">Pick an album and this screen fills itself.</p>
+          <button class="pill" onclick={close}>Go back</button>
+        </div>
+      {:else}
+        <Cover url={coverUrl} alt="" className="now-art" eager />
+        <div class="now-panel" class:sheet-open={sheetOpen} bind:this={panel}>
+          <button
+            class="np-handle"
+            aria-controls="np-sheet"
+            aria-expanded={sheetOpen}
+            aria-label={sheetOpen ? 'Collapse now playing details' : 'Expand now playing details'}
+            onpointerdown={handlePointerDown}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                setSheet(!sheetOpen);
+              }
+            }}
+          >
+            <span></span>
+          </button>
+          <div class="np-headline">
+            <span class="eyebrow">Track {Math.max(1, player.state.index + 1)} of {player.queue.items.length || 1}</span>
+            <span class="eyebrow">{album?.year ?? new Date().getFullYear()}</span>
           </div>
-          {#if lyricsLoading}
-            <div class="loading-row"><span class="spinner"></span> Looking for lyrics…</div>
-          {:else if activeLyrics}
-            <div class="lyrics-scroll" bind:this={lyricsBox}>
-              {#each activeLyrics.line as line, i (i)}
+          <h2 class="np-title">{current.title}</h2>
+          <p class="np-artist">{current.artist} · {current.album}</p>
+
+          <div class="np-progress">
+            <div
+              class="seek"
+              role="slider"
+              tabindex="0"
+              aria-label="Seek"
+              aria-valuemin="0"
+              aria-valuemax={duration}
+              aria-valuenow={Math.round(position)}
+              aria-valuetext={`${clock(position)} of ${clock(duration)}`}
+              onpointerdown={seekPointerDown}
+              onkeydown={seekKey}
+            >
+              <span class="pdotbar" aria-hidden="true">
+                {#each Array(dotCount) as _, i (i)}
+                  <span class="pdot" class:on={i < litDots}></span>
+                {/each}
+              </span>
+            </div>
+            <div class="seek-times"><span>{clock(position)}</span><span>{clock(duration)}</span></div>
+          </div>
+
+          <div class="now-controls">
+            <button class="iconbtn ctrl" class:on={player.state.shuffle} aria-pressed={player.state.shuffle} aria-label="Shuffle" onclick={() => act(() => ReplayPlayer.setShuffle({ enabled: !player.state.shuffle }))}>
+              <Icon name="shuffle" size={22} />
+            </button>
+            <button class="iconbtn ctrl" aria-label="Previous track" onclick={() => act(() => ReplayPlayer.previous())}>
+              <Icon name="prev" size={24} />
+            </button>
+            <button class="playbtn" aria-label={player.state.playing ? 'Pause' : 'Play'} onclick={() => act(() => ReplayPlayer.toggle())}>
+              <Icon name={player.state.playing ? 'pause' : 'play'} size={26} />
+            </button>
+            <button class="iconbtn ctrl" aria-label="Next track" onclick={() => act(() => ReplayPlayer.next())}>
+              <Icon name="next" size={24} />
+            </button>
+            <button class="iconbtn ctrl" class:on={player.state.repeat !== 'off'} aria-pressed={player.state.repeat !== 'off'} aria-label={`Repeat: ${player.state.repeat}`} onclick={cycleRepeat}>
+              <Icon name="repeat" size={22} />
+              {#if player.state.repeat === 'one'}<span class="repeat-one">1</span>{/if}
+            </button>
+          </div>
+
+          <div class="np-sheet" id="np-sheet" aria-hidden={!sheetOpen}>
+            <div class="np-tabs" role="tablist" aria-label="Now playing details">
+              {#each TABS as entry (entry.id)}
                 <button
-                  class="lyric-line"
-                  class:active={i === activeLine}
-                  class:synced={activeLyrics.synced}
-                  data-line={i}
-                  onclick={() => seekTo(line)}
+                  class="np-tab"
+                  class:on={tab === entry.id}
+                  role="tab"
+                  aria-selected={tab === entry.id}
+                  onclick={() => setNowTab(entry.id)}
                 >
-                  {line.value || '·'}
+                  {entry.label}
                 </button>
               {/each}
             </div>
-          {:else}
-            <p class="muted-line">No lyrics for this song on the server.</p>
-          {/if}
+            <div class="np-body" bind:this={npBody} role="tabpanel">
+              {#if tab === 'info'}
+                <dl class="fields">
+                  <div><dt>Album</dt><dd>{current.album || '—'}</dd></div>
+                  <div><dt>Year</dt><dd>{album?.year ?? '—'}</dd></div>
+                  <div><dt>Format</dt><dd>{current.suffix ? current.suffix.toUpperCase() : '—'} · {clock(duration)}</dd></div>
+                  <div>
+                    <dt>Your plays</dt>
+                    <dd>{albumPlays.length} album {albumPlays.length === 1 ? 'play' : 'plays'} · {trackPlays.length} on this track</dd>
+                  </div>
+                  <div><dt>First played</dt><dd>{firstPlayed ? dateTimeLabel(firstPlayed) : '—'}</dd></div>
+                  <div><dt>Last played</dt><dd>{lastPlayed ? dateTimeLabel(lastPlayed) : '—'}</dd></div>
+                  <div><dt>This play started</dt><dd>{openPlay ? dateTimeLabel(openPlay.start) : '—'}</dd></div>
+                  <div><dt>Listened</dt><dd>{openPlay ? `${clock(openPlay.msPlayed)} / ${clock(openPlay.track.durationMs)}` : '—'}</dd></div>
+                  <div><dt>Start reason</dt><dd><code>{openPlay?.reasonStart ?? '—'}</code></dd></div>
+                  <div><dt>Seeks</dt><dd>{openPlay?.seeks ?? 0}</dd></div>
+                  <div><dt>Type</dt><dd>{openPlay ? (openPlay.msPlayed >= 30000 ? 'stream' : 'short') : '—'}</dd></div>
+                  <div><dt>Record</dt><dd><code>{openPlay?.id ?? '—'}</code></dd></div>
+                </dl>
+                <p class="info-foot">
+                  {openPlay ? `${START_WORDS[openPlay.reasonStart] ?? 'opened'} → ${player.state.playing ? 'playing' : 'paused'}` : 'No play record open'}.
+                  The record closes to <code>fwdbtn</code>, <code>backbtn</code> or <code>trackdone</code>.
+                </p>
+              {:else if tab === 'queue'}
+                {#if upNext.length}
+                  <div class="chart-head">
+                    <span class="h2">Up next</span>
+                    <span class="chart-note">{upNext.length} {upNext.length === 1 ? 'track' : 'tracks'}</span>
+                  </div>
+                  {#each upNext as row (row.item.id + ':' + row.index)}
+                    <div class="q-row">
+                      <button class="q-main" aria-label={`Play ${row.item.title} next`} onclick={() => act(() => ReplayPlayer.skipTo({ index: row.index }))}>
+                        <Cover url={row.item.coverUrl ?? coverArt(row.item.albumId ?? row.item.id, 120)} alt="" className="s40" />
+                        <span class="lmain">
+                          <span class="lname">{row.item.title}</span>
+                          <span class="lsub">{row.item.artist}</span>
+                        </span>
+                        <span class="lval">{clock(row.item.durationMs)}</span>
+                      </button>
+                      <div class="q-tools">
+                        <button aria-label="Move up" disabled={row.index <= player.queue.index + 1} onclick={() => act(() => ReplayPlayer.move({ from: row.index, to: row.index - 1 }))}>
+                          <Icon name="arrowUp" size={15} />
+                        </button>
+                        <button aria-label="Move down" disabled={row.index >= player.queue.items.length - 1} onclick={() => act(() => ReplayPlayer.move({ from: row.index, to: row.index + 1 }))}>
+                          <Icon name="arrowDown" size={15} />
+                        </button>
+                        <button aria-label={`Remove ${row.item.title} from the queue`} onclick={() => act(() => ReplayPlayer.removeAt({ index: row.index }))}>
+                          <Icon name="x" size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  {/each}
+                {:else}
+                  <div class="sheet-empty">
+                    <Icon name="log" size={24} />
+                    <p>Nothing left in the queue. Next will wrap to the top.</p>
+                  </div>
+                {/if}
+              {:else if lyricsLoading}
+                <div class="loading-row"><span class="spinner"></span> Looking for lyrics…</div>
+              {:else if activeLyrics}
+                <div class="lyrics">
+                  {#each activeLyrics.line as line, i (i)}
+                    <button
+                      class="lyr"
+                      class:on={i === activeLine}
+                      data-line={i}
+                      onclick={() => {
+                        if (line.start !== undefined) void act(() => ReplayPlayer.seekTo({ positionMs: Math.max(0, line.start ?? 0) }));
+                      }}
+                    >
+                      {line.value || '·'}
+                    </button>
+                  {/each}
+                </div>
+              {:else}
+                <div class="sheet-empty">
+                  <Icon name="lyrics" size={24} />
+                  <p>No lyrics for this song on the server.</p>
+                </div>
+              {/if}
+            </div>
+          </div>
         </div>
-      {:else}
-        <Cover url={current.coverUrl} alt="" className="now-cover" eager />
-        <div class="now-titles">
-          <h1 class="now-title glow">{current.title}</h1>
-          <button class="now-artist" onclick={() => current.artistId && ui.openArtist(current.artistId)}>
-            {current.artist}
-          </button>
-          {#if current.album}
-            <button class="now-album" onclick={() => current.albumId && ui.openAlbum(current.albumId)}>
-              {current.album}
-            </button>
-          {/if}
-        </div>
-      {/if}
-
-      <div class="now-seek">
-        <input
-          class="range"
-          type="range"
-          min="0"
-          max={Math.max(1, duration)}
-          step="1000"
-          value={Math.min(shownMs, Math.max(1, duration))}
-          oninput={onSeekInput}
-          onchange={onSeekCommit}
-          aria-label="Seek"
-        />
-        <div class="seek-times">
-          <span>{clock(shownMs)}</span>
-          <span>{clock(duration)}</span>
-        </div>
-      </div>
-
-      <div class="now-controls">
-        <button
-          class="ctrl"
-          class:on={player.state.shuffle}
-          aria-label="Shuffle"
-          onclick={toggleShuffle}
-        >
-          <Icon name="shuffle" size={20} />
-        </button>
-        <button class="ctrl" aria-label="Previous" onclick={() => void ReplayPlayer.previous()}>
-          <Icon name="prev" size={24} />
-        </button>
-        <button
-          class="ctrl-main"
-          aria-label={player.state.playing ? 'Pause' : 'Play'}
-          onclick={() => void ReplayPlayer.toggle()}
-        >
-          <Icon name={player.state.playing ? 'pause' : 'play'} size={28} />
-        </button>
-        <button class="ctrl" aria-label="Next" onclick={() => void ReplayPlayer.next()}>
-          <Icon name="next" size={24} />
-        </button>
-        <button
-          class="ctrl"
-          class:on={player.state.repeat !== 'off'}
-          aria-label={`Repeat: ${player.state.repeat}`}
-          onclick={cycleRepeat}
-        >
-          <Icon name="repeat" size={20} />
-          {#if player.state.repeat === 'one'}<span class="repeat-one">1</span>{/if}
-        </button>
-      </div>
-
-      <div class="now-extras">
-        <button class="ctrl small" class:on={starred} aria-label="Star" onclick={toggleStar}>
-          <Icon name={starred ? 'heartFilled' : 'heart'} size={19} />
-        </button>
-        <button class="text-btn" onclick={toggleLyrics}>
-          <Icon name="lyrics" size={16} /> {showLyrics ? 'Cover' : 'Lyrics'}
-        </button>
-        <button class="text-btn" onclick={() => (showQueue = true)}>
-          <Icon name="queue" size={16} /> Queue
-        </button>
-      </div>
-
-      {#if player.state.error}
-        <p class="now-error">{player.state.error}</p>
       {/if}
     </div>
-  {/if}
-</main>
-
-<QueueSheet open={showQueue} onclose={() => (showQueue = false)} />
+  </div>
+</div>

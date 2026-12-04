@@ -404,13 +404,23 @@ export class Subsonic {
 
   async search3(
     query: string,
-    opts: { artistCount?: number; albumCount?: number; songCount?: number } = {},
+    opts: {
+      artistCount?: number;
+      albumCount?: number;
+      songCount?: number;
+      artistOffset?: number;
+      albumOffset?: number;
+      songOffset?: number;
+    } = {},
   ): Promise<SearchResult> {
     const res = await this.call<{ searchResult3?: SearchResult }>('search3', {
       query,
       artistCount: opts.artistCount ?? 20,
       albumCount: opts.albumCount ?? 30,
       songCount: opts.songCount ?? 40,
+      artistOffset: opts.artistOffset,
+      albumOffset: opts.albumOffset,
+      songOffset: opts.songOffset,
     });
     return res.searchResult3 ?? {};
   }

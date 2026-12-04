@@ -5,6 +5,8 @@
   import { library } from '../stores/library.svelte';
   import { downloads } from '../stores/downloads.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
+  import { songArt } from '../api/art';
+  import Cover from './Cover.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -12,15 +14,20 @@
     index = 0,
     onplay,
     onremove,
+    art = false,
+    showArtist = false,
+    number = true,
   }: {
     song: Song;
     index?: number;
     onplay: () => void;
     onremove?: () => void;
+    art?: boolean;
+    showArtist?: boolean;
+    number?: boolean;
   } = $props();
 
   const isCurrent = $derived(player.isCurrent(song.id));
-  const isPlaying = $derived(player.isPlayingId(song.id));
   const starred = $derived(library.isStarred(song.id, Boolean(song.starred)));
   const downloaded = $derived(Boolean(downloads.byId(song.id)));
 
@@ -34,56 +41,44 @@
   }
 </script>
 
-<div
-  class="track-row"
-  class:current={isCurrent}
-  role="button"
-  tabindex="0"
-  aria-label={`Play ${song.title}`}
-  onclick={activate}
-  onkeydown={(e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      activate();
-    }
-  }}
->
-  <span class="tr-num" aria-hidden="true">
-    {#if isCurrent && isPlaying}
-      <Icon name="pause" size={14} />
-    {:else if isCurrent}
-      <Icon name="play" size={13} />
-    {:else}
-      {index + 1}
+<div class="track" class:is-current={isCurrent}>
+  <button class="track-hit" aria-label={`Play ${song.title} by ${song.artist ?? ''}`} onclick={activate}>
+    {#if art}
+      <Cover url={songArt(song, 80)} alt="" className="s40" />
+    {:else if number}
+      <span class="track-no">
+        {#if isCurrent}
+          <Icon name="activity" size={14} />
+        {:else}
+          {String(index + 1).padStart(2, '0')}
+        {/if}
+      </span>
     {/if}
-  </span>
-  <span class="tr-main">
-    <span class="tr-title">
-      {song.title}
-      {#if starred}<span class="tr-star" aria-label="Starred">★</span>{/if}
-      {#if downloaded}<span class="tr-dl" title="Downloaded"><Icon name="download" size={12} /></span>{/if}
+    <span class="track-main">
+      <span class="track-title">
+        {song.title}
+        {#if starred}<span class="tr-star" aria-label="Starred">★</span>{/if}
+        {#if downloaded}<span class="tr-dl" title="Downloaded"><Icon name="download" size={12} /></span>{/if}
+      </span>
+      {#if showArtist && song.artist}
+        <span class="track-artist">{song.artist}{song.album ? ` · ${song.album}` : ''}</span>
+      {/if}
     </span>
-    <span class="tr-sub">{song.artist ?? ''}{song.album ? ` · ${song.album}` : ''}</span>
-  </span>
-  <span class="tr-time">{song.duration ? clock(song.duration * 1000) : ''}</span>
+    <span class="track-dur">{song.duration ? clock(song.duration * 1000) : ''}</span>
+  </button>
   {#if onremove}
-    <button
-      class="tr-more"
-      aria-label={`Remove ${song.title}`}
-      title="Remove from playlist"
-      onclick={remove}
-    >
-      <Icon name="close" size={15} />
+    <button class="track-more" aria-label={`Remove ${song.title}`} title="Remove" onclick={remove}>
+      <Icon name="x" size={16} />
     </button>
   {/if}
   <button
-    class="tr-more"
+    class="track-more"
     aria-label={`More options for ${song.title}`}
-    onclick={(e) => {
-      e.stopPropagation();
+    onclick={(event) => {
+      event.stopPropagation();
       songMenu.open(song);
     }}
   >
-    <Icon name="more" size={17} />
+    <Icon name="more" size={18} />
   </button>
 </div>

@@ -1,17 +1,23 @@
 <script lang="ts">
-  import type { SearchResult } from '../api/subsonic';
+  import { onMount, tick } from 'svelte';
+  import { Preferences } from '@capacitor/preferences';
+  import type { Playlist, SearchResult } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
   import { playSongs } from '../play';
   import { plural } from '../format';
+  import { albumArt, artistArt, playlistArt, songArt } from '../api/art';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
-  import TrackRow from '../components/TrackRow.svelte';
-  import AlbumCard from '../components/AlbumCard.svelte';
+
+  const RECENT_KEY = 'rp.recentSearches.v1';
 
   let query = $state('');
+  let input = $state<HTMLInputElement | null>(null);
   let result = $state<SearchResult>({});
+  let playlists = $state<Playlist[]>([]);
+  let recent = $state<string[]>([]);
   let searching = $state(false);
   let searched = $state(false);
   let error = $state('');
@@ -20,7 +26,31 @@
   const artists = $derived(result.artist ?? []);
   const albums = $derived(result.album ?? []);
   const songs = $derived(result.song ?? []);
-  const empty = $derived(searched && !searching && !error && !artists.length && !albums.length && !songs.length);
+  const matchedPlaylists = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    return playlists.filter((p) => p.name.toLowerCase().includes(q)).slice(0, 6);
+  });
+  const activeQuery = $derived(query.trim());
+  const empty = $derived(
+    searched && !searching && !error && !artists.length && !albums.length && !songs.length && !matchedPlaylists.length,
+  );
+  const top = $derived.by(() => {
+    if (albums.length) return { type: 'album' as const, album: albums[0] };
+    if (artists.length) return { type: 'artist' as const, artist: artists[0] };
+    if (matchedPlaylists.length) return { type: 'playlist' as const, playlist: matchedPlaylists[0] };
+    if (songs.length) return { type: 'song' as const, song: songs[0], index: 0 };
+    return null;
+  });
+
+  onMount(() => {
+    void loadRecent();
+    void loadPlaylists();
+    void tick().then(() => input?.focus({ preventScroll: true }));
+    return () => {
+      sequence += 1;
+    };
+  });
 
   $effect(() => {
     const q = query.trim();
@@ -33,15 +63,37 @@
       return;
     }
     searching = true;
-    const timer = setTimeout(() => {
-      void run(q, mine);
-    }, 350);
+    const timer = setTimeout(() => void run(q, mine), 250);
     return () => clearTimeout(timer);
   });
 
+  async function loadRecent(): Promise<void> {
+    try {
+      const { value } = await Preferences.get({ key: RECENT_KEY });
+      if (value) {
+        const parsed = JSON.parse(value) as unknown;
+        if (Array.isArray(parsed)) recent = parsed.filter((x): x is string => typeof x === 'string');
+      }
+    } catch {
+      // start empty
+    }
+  }
+
+  async function loadPlaylists(): Promise<void> {
+    try {
+      playlists = await auth.require().getPlaylists();
+    } catch {
+      playlists = [];
+    }
+  }
+
   async function run(q: string, mine: number): Promise<void> {
     try {
-      const found = await auth.require().search3(q, { artistCount: 12, albumCount: 24, songCount: 40 });
+      const found = await auth.require().search3(q, {
+        artistCount: 8,
+        albumCount: 12,
+        songCount: 30,
+      });
       if (mine !== sequence) return;
       result = found;
       searched = true;
@@ -54,103 +106,211 @@
     }
   }
 
-  function coverOf(id: string | undefined): string {
-    return id && auth.client ? auth.client.getCoverArt(id, 200) : '';
+  async function remember(raw: string): Promise<void> {
+    const q = raw.trim();
+    if (!q) return;
+    const lower = q.toLowerCase();
+    recent = [q, ...recent.filter((x) => x.toLowerCase() !== lower)].slice(0, 6);
+    try {
+      await Preferences.set({ key: RECENT_KEY, value: JSON.stringify(recent) });
+    } catch {
+      // best effort
+    }
+  }
+
+  function useRecent(q: string): void {
+    query = q;
+    void remember(q);
+    void tick().then(() => input?.focus({ preventScroll: true }));
+  }
+
+  function clear(): void {
+    query = '';
+    result = {};
+    searched = false;
+    void tick().then(() => input?.focus({ preventScroll: true }));
+  }
+
+  function key(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void remember(query);
+    }
+  }
+
+  function openAlbum(id: string): void {
+    void remember(query);
+    ui.openAlbum(id);
+  }
+
+  function openArtist(id: string): void {
+    void remember(query);
+    ui.openArtist(id);
+  }
+
+  function openPlaylist(id: string): void {
+    void remember(query);
+    ui.openPlaylist(id);
+  }
+
+  function play(index: number): void {
+    void remember(query);
+    void playSongs(songs, index);
   }
 </script>
 
-<main class="screen">
-  <header class="hero compact search-hero">
-    <p class="kicker">Search</p>
-    <h1 class="hero-title">Find it.</h1>
-    <label class="search-box">
-      <Icon name="search" size={18} />
-      <input
-        type="search"
-        placeholder="Artists, albums, songs"
-        autocomplete="off"
-        autocapitalize="none"
-        bind:value={query}
-        aria-label="Search your library"
-      />
-      {#if query}
-        <button
-          class="search-clear"
-          aria-label="Clear search"
-          onclick={() => (query = '')}
-        >
-          <Icon name="close" size={15} />
-        </button>
-      {/if}
-    </label>
+<main class="screen active">
+  <header class="shead search-head">
+    <span class="eyebrow">Your music</span>
+    <h1 class="h1">Search</h1>
   </header>
 
-  <div class="page-body">
-    {#if searching}
-      <div class="loading-row"><span class="spinner"></span> Searching…</div>
+  <div class="search-bar">
+    <Icon name="search" size={22} />
+    <input
+      bind:this={input}
+      class="search-input"
+      type="search"
+      autocomplete="off"
+      spellcheck="false"
+      autocapitalize="none"
+      placeholder="Songs, albums, artists, playlists"
+      bind:value={query}
+      aria-label="Search your music"
+      onkeydown={key}
+    />
+    {#if query}
+      <button class="search-clear" aria-label="Clear search" onclick={clear}>
+        <Icon name="x" size={20} />
+      </button>
     {/if}
+  </div>
 
-    {#if error}
-      <div class="error-box">{error}</div>
+  {#if searching}
+    <div class="loading-row"><span class="spinner"></span> Searching…</div>
+  {/if}
+  {#if error}
+    <div class="error-box">{error}</div>
+  {/if}
+
+  {#if !activeQuery}
+    <p class="search-hint">Recent searches</p>
+    {#if recent.length}
+      <div class="chips wrap">
+        {#each recent as q (q)}
+          <button class="chip" onclick={() => useRecent(q)}>{q}</button>
+        {/each}
+      </div>
+    {:else}
+      <p class="search-hint">Nothing here yet. Search an artist, an album, or a playlist name.</p>
     {/if}
-
-    {#if !query.trim()}
-      <p class="muted-line">
-        Type a name. Results appear as you pause — artists, albums and individual songs.
-      </p>
-    {:else if empty}
-      <p class="muted-line">Nothing matches “{query.trim()}”.</p>
-    {/if}
-
-    {#if artists.length}
-      <section class="section">
-        <div class="sec-head">
-          <h2>Artists</h2>
-          <span class="sec-meta">{artists.length}</span>
-        </div>
-        <div class="list">
-          {#each artists as artist (artist.id)}
-            <button class="list-row" onclick={() => ui.openArtist(artist.id)}>
-              <Cover url={coverOf(artist.coverArt ?? artist.id)} alt="" className="row-cover round" />
-              <span class="row-main">
-                <span class="row-title">{artist.name}</span>
-                <span class="row-sub">
-                  {artist.albumCount ?? 0} {plural(artist.albumCount ?? 0, 'album')}
-                </span>
-              </span>
-              <Icon name="chevronRight" size={15} />
-            </button>
-          {/each}
-        </div>
-      </section>
-    {/if}
-
-    {#if albums.length}
-      <section class="section">
-        <div class="sec-head">
-          <h2>Albums</h2>
-          <span class="sec-meta">{albums.length}</span>
-        </div>
-        <div class="album-grid">
-          {#each albums as album (album.id)}
-            <AlbumCard {album} />
-          {/each}
-        </div>
-      </section>
+    <p class="search-hint">Search albums, artists, playlists and every track in your library.</p>
+  {:else if empty}
+    <div class="search-empty">
+      <Icon name="search" size={24} />
+      <p>No matches for “{activeQuery}”. Try an artist, an album, or a playlist name.</p>
+    </div>
+  {:else}
+    {#if top?.type === 'album'}
+      <button class="topcard" aria-label={`Top result: ${top.album.name}`} onclick={() => openAlbum(top.album.id)}>
+        <Cover url={albumArt(top.album, 240)} alt="" />
+        <span class="topcard-info">
+          <span class="eyebrow">Top result · Album</span>
+          <span class="top-name">{top.album.name}</span>
+          <span class="top-sub">{top.album.artist ?? 'Unknown artist'} · {top.album.year ?? ''} · {top.album.songCount ?? 0} tracks</span>
+        </span>
+      </button>
+    {:else if top?.type === 'artist'}
+      <button class="topcard" aria-label={`Top result: ${top.artist.name}`} onclick={() => openArtist(top.artist.id)}>
+        <Cover url={artistArt(top.artist, 240)} alt="" className="node-cover" />
+        <span class="topcard-info">
+          <span class="eyebrow">Top result · Artist</span>
+          <span class="top-name">{top.artist.name}</span>
+          <span class="top-sub">{top.artist.albumCount ?? 0} {plural(top.artist.albumCount ?? 0, 'album')}</span>
+        </span>
+      </button>
+    {:else if top?.type === 'playlist'}
+      <button class="topcard" aria-label={`Top result: playlist ${top.playlist.name}`} onclick={() => openPlaylist(top.playlist.id)}>
+        <Cover url={playlistArt(top.playlist, 240)} alt="" />
+        <span class="topcard-info">
+          <span class="eyebrow">Top result · Playlist</span>
+          <span class="top-name">{top.playlist.name}</span>
+          <span class="top-sub">{top.playlist.songCount ?? 0} tracks</span>
+        </span>
+      </button>
+    {:else if top?.type === 'song'}
+      <button class="topcard" aria-label={`Top result: play ${top.song.title}`} onclick={() => play(top.index)}>
+        <Cover url={songArt(top.song, 240)} alt="" />
+        <span class="topcard-info">
+          <span class="eyebrow">Top result · Song</span>
+          <span class="top-name">{top.song.title}</span>
+          <span class="top-sub">{top.song.artist ?? ''} · {top.song.album ?? ''}</span>
+        </span>
+      </button>
     {/if}
 
     {#if songs.length}
-      <section class="section">
-        <div class="sec-head">
-          <h2>Songs</h2>
-          <button class="text-btn accent" onclick={() => playSongs(songs, 0)}>Play all</button>
-        </div>
-        <div class="track-list">
-          {#each songs as song, i (song.id)}
-            <TrackRow {song} index={i} onplay={() => playSongs(songs, i)} />
-          {/each}
-        </div>
-      </section>
+      <div class="sec-head"><h2 class="h2">Songs</h2><span class="mini-note">{songs.length}</span></div>
+      <div class="list">
+        {#each songs as song, i (song.id)}
+          <button class="sres" aria-label={`Play ${song.title}`} onclick={() => play(i)}>
+            <Cover url={songArt(song, 120)} alt="" />
+            <span class="sres-main">
+              <span class="lname">{song.title}</span>
+              <span class="lsub">{song.artist ?? ''} · {song.album ?? ''}</span>
+            </span>
+            <span class="sres-go">{song.duration ? `${Math.floor(song.duration / 60)}:${String(song.duration % 60).padStart(2, '0')}` : ''}</span>
+          </button>
+        {/each}
+      </div>
     {/if}
-  </div>
+
+    {#if albums.length}
+      <div class="sec-head"><h2 class="h2">Albums</h2><span class="mini-note">{albums.length}</span></div>
+      <div class="list">
+        {#each albums as album (album.id)}
+          <button class="sres" aria-label={`Open ${album.name}`} onclick={() => openAlbum(album.id)}>
+            <Cover url={albumArt(album, 120)} alt="" />
+            <span class="sres-main">
+              <span class="lname">{album.name}</span>
+              <span class="lsub">{album.artist ?? 'Unknown artist'} · {album.year ?? ''}</span>
+            </span>
+            <span class="sres-go"><Icon name="chevronRight" size={20} /></span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if artists.length}
+      <div class="sec-head"><h2 class="h2">Artists</h2><span class="mini-note">{artists.length}</span></div>
+      <div class="list">
+        {#each artists as artist (artist.id)}
+          <button class="sres" aria-label={`Open ${artist.name}`} onclick={() => openArtist(artist.id)}>
+            <Cover url={artistArt(artist, 120)} alt="" className="node-cover" />
+            <span class="sres-main">
+              <span class="lname">{artist.name}</span>
+              <span class="lsub">Artist · {artist.albumCount ?? 0} {plural(artist.albumCount ?? 0, 'album')}</span>
+            </span>
+            <span class="badge">Artist</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+
+    {#if matchedPlaylists.length}
+      <div class="sec-head"><h2 class="h2">Playlists</h2><span class="mini-note">{matchedPlaylists.length}</span></div>
+      <div class="list">
+        {#each matchedPlaylists as playlist (playlist.id)}
+          <button class="sres" aria-label={`Open playlist ${playlist.name}`} onclick={() => openPlaylist(playlist.id)}>
+            <Cover url={playlistArt(playlist, 120)} alt="" />
+            <span class="sres-main">
+              <span class="lname">{playlist.name}</span>
+              <span class="lsub">{playlist.songCount ?? 0} tracks</span>
+            </span>
+            <span class="sres-go"><Icon name="chevronRight" size={20} /></span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+  {/if}
 </main>

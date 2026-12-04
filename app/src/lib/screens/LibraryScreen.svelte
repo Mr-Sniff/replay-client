@@ -1,86 +1,241 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { Album, Artist, Playlist, Song } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
-  import { library } from '../stores/library.svelte';
-  import { ui } from '../stores/ui.svelte';
-  import { downloads, downloadCover } from '../stores/downloads.svelte';
+  import { player } from '../stores/player.svelte';
+  import { plays } from '../stores/plays.svelte';
+  import { ui, type LibrarySegment } from '../stores/ui.svelte';
+  import { libraryData, type LibrarySort } from '../stores/library-data.svelte';
   import { toast } from '../stores/toast.svelte';
-  import { ReplayPlayer } from '../native/player';
-  import { formatBytes, humanDuration, plural } from '../format';
-  import { playSongs, removeDownloads } from '../play';
-  import Segmented from '../components/Segmented.svelte';
+  import { albumArt, artistArt, playlistCoverUrls } from '../api/art';
+  import { plural } from '../format';
+  import { playSongs } from '../play';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
+  import Segmented from '../components/Segmented.svelte';
   import TrackRow from '../components/TrackRow.svelte';
-  import AlbumCard from '../components/AlbumCard.svelte';
+  import Sheet from '../components/Sheet.svelte';
 
-  type Segment = 'artists' | 'albums' | 'playlists' | 'starred' | 'downloads';
+  type SortKey = LibrarySort;
 
-  const SEGMENTS: { value: Segment; label: string }[] = [
-    { value: 'artists', label: 'Artists' },
-    { value: 'albums', label: 'Albums' },
+  const SEGMENTS: { value: LibrarySegment; label: string }[] = [
     { value: 'playlists', label: 'Playlists' },
-    { value: 'starred', label: 'Starred' },
-    { value: 'downloads', label: 'Downloads' },
+    { value: 'albums', label: 'Albums' },
+    { value: 'artists', label: 'Artists' },
+    { value: 'tracks', label: 'Tracks' },
   ];
+  const SORT_OPTIONS: Record<LibrarySegment, SortKey[]> = {
+    playlists: ['recent', 'played', 'most', 'az'],
+    albums: ['recent', 'played', 'most', 'az', 'year'],
+    artists: ['recent', 'played', 'most', 'az'],
+    tracks: ['recent', 'played', 'most', 'az', 'duration'],
+  };
+  const SORT_LABEL: Record<SortKey, string> = {
+    recent: 'Recently added',
+    played: 'Recently played',
+    most: 'Most played',
+    az: 'A–Z',
+    year: 'Year',
+    duration: 'Duration',
+  };
+  const PAGE_ALBUMS = 60;
+  const PAGE_TRACKS = 100;
 
-  let artists = $state<Artist[]>([]);
-  let albums = $state<Album[]>([]);
-  let playlists = $state<Playlist[]>([]);
-  let starred = $state<{ artist: Artist[]; album: Album[]; song: Song[] }>({
-    artist: [],
-    album: [],
-    song: [],
-  });
-  let loaded = $state<Record<string, boolean>>({});
+  interface SortRow<T> {
+    name: string;
+    added: string;
+    ms: number;
+    plays: number;
+    last: number;
+    year?: number;
+    duration?: number;
+    item: T;
+  }
+
+  let screen = $state<HTMLElement | null>(null);
   let loading = $state(false);
-  let error = $state('');
-  let albumOffset = $state(0);
-  let albumsDone = $state(false);
   let loadingMore = $state(false);
-  let newName = $state('');
-  let creating = $state(false);
+  let error = $state('');
+  let sortOpen = $state(false);
 
   const segment = $derived(ui.librarySegment);
+  const all = $derived(plays.merged(player.currentPlay));
+  const playlists = $derived(libraryData.playlists);
+  const entries = $derived(libraryData.entries);
+  const albums = $derived(libraryData.albums);
+  const artists = $derived(libraryData.artists);
+  const tracks = $derived(libraryData.tracks);
+  const loaded = $derived(libraryData.loaded);
+  const sort = $derived(libraryData.sort);
+
+  onMount(() => {
+    void plays.init();
+    if (screen) screen.scrollTop = ui.libraryScroll;
+    return () => {
+      if (screen) ui.libraryScroll = screen.scrollTop;
+    };
+  });
 
   $effect(() => {
     const seg = segment;
     if (!loaded[seg]) void loadSegment(seg);
   });
 
-  let seenStarRev = 0;
-  $effect(() => {
-    const rev = library.rev;
-    if (rev === seenStarRev) return;
-    seenStarRev = rev;
-    if (loaded.starred) loaded = { ...loaded, starred: false };
-  });
-
-  function coverOf(id: string | undefined, size = 200): string {
-    return id && auth.client ? auth.client.getCoverArt(id, size) : '';
+  function rememberScroll(): void {
+    if (screen) ui.libraryScroll = screen.scrollTop;
   }
 
-  async function loadSegment(seg: Segment): Promise<void> {
+  function statsOf(match: (play: import('../native/player').PlayEvent) => boolean): {
+    ms: number;
+    plays: number;
+    last: number;
+  } {
+    let ms = 0;
+    let count = 0;
+    let last = 0;
+    for (const play of all) {
+      if (!match(play)) continue;
+      ms += play.msPlayed;
+      count++;
+      const at = new Date(play.start).getTime();
+      if (at > last) last = at;
+    }
+    return { ms, plays: count, last };
+  }
+
+  function sortRows<T>(rows: SortRow<T>[], key: SortKey): SortRow<T>[] {
+    const copy = rows.slice();
+    const byName = (a: SortRow<T>, b: SortRow<T>) => a.name.localeCompare(b.name, 'en');
+    if (key === 'az') copy.sort(byName);
+    else if (key === 'year') copy.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || byName(a, b));
+    else if (key === 'duration') copy.sort((a, b) => (a.duration ?? 0) - (b.duration ?? 0) || byName(a, b));
+    else if (key === 'recent') copy.sort((a, b) => (b.added || '').localeCompare(a.added || '') || byName(a, b));
+    else if (key === 'played') copy.sort((a, b) => b.last - a.last || byName(a, b));
+    else copy.sort((a, b) => b.ms - a.ms || byName(a, b));
+    return copy;
+  }
+
+  const playlistRows = $derived.by(() => {
+    const rows: SortRow<Playlist>[] = playlists.map((playlist) => {
+      const ids = new Set((entries[playlist.id] ?? []).map((song) => song.id));
+      const stats = ids.size
+        ? statsOf((play) => ids.has(play.track.navidromeId))
+        : { ms: 0, plays: 0, last: 0 };
+      return {
+        name: playlist.name,
+        added: playlist.changed ?? playlist.created ?? '',
+        ms: stats.ms,
+        plays: stats.plays,
+        last: stats.last,
+        item: playlist,
+      };
+    });
+    return sortRows(rows, sort.playlists);
+  });
+
+  const albumRows = $derived.by(() => {
+    const rows: SortRow<Album>[] = albums.map((album) => {
+      const stats = statsOf(
+        (play) => play.track.album === album.name && play.track.artist === (album.artist ?? ''),
+      );
+      return {
+        name: album.name,
+        added: album.created ?? '',
+        ms: stats.ms,
+        plays: stats.plays,
+        last: stats.last,
+        year: album.year,
+        item: album,
+      };
+    });
+    return sortRows(rows, sort.albums);
+  });
+
+  const artistRows = $derived.by(() => {
+    const rows: SortRow<Artist>[] = artists.map((artist) => {
+      const stats = statsOf((play) => play.track.artist === artist.name);
+      return {
+        name: artist.name,
+        added: '',
+        ms: stats.ms,
+        plays: stats.plays,
+        last: stats.last,
+        item: artist,
+      };
+    });
+    return sortRows(rows, sort.artists);
+  });
+
+  const trackRows = $derived.by(() => {
+    const rows: SortRow<Song>[] = tracks.map((song) => {
+      const stats = statsOf(
+        (play) =>
+          play.track.navidromeId === song.id ||
+          (play.track.title === song.title && play.track.artist === (song.artist ?? '')),
+      );
+      return {
+        name: song.title,
+        added: song.created ?? '',
+        ms: stats.ms,
+        plays: stats.plays,
+        last: stats.last,
+        duration: (song.duration ?? 0) * 1000,
+        item: song,
+      };
+    });
+    return sortRows(rows, sort.tracks);
+  });
+
+  const summary = $derived.by(() => {
+    const parts = [`${playlists.length} ${plural(playlists.length, 'playlist')}`];
+    if (albums.length) parts.push(`${albums.length} ${plural(albums.length, 'album')}`);
+    if (artists.length) parts.push(`${artists.length} ${plural(artists.length, 'artist')}`);
+    if (tracks.length) parts.push(`${tracks.length} ${plural(tracks.length, 'track')}`);
+    return parts.join(' · ');
+  });
+
+  const countLabel = $derived.by(() => {
+    if (segment === 'playlists') return `${playlists.length} playlists`;
+    if (segment === 'albums') return `${albums.length}${libraryData.albumsDone ? '' : '+'} albums`;
+    if (segment === 'artists') return `${artists.length} artists`;
+    return `${tracks.length}${libraryData.tracksDone ? '' : '+'} tracks`;
+  });
+
+  async function loadSegment(seg: LibrarySegment): Promise<void> {
+    if (loading) return;
     loading = true;
     error = '';
     try {
       const client = auth.require();
-      if (seg === 'artists') {
-        artists = await client.getArtists();
+      if (seg === 'playlists') {
+        libraryData.playlists = await client.getPlaylists();
+        const subset = libraryData.playlists;
+        const results = await Promise.allSettled(subset.map((playlist) => client.getPlaylist(playlist.id)));
+        const map: Record<string, Song[]> = {};
+        results.forEach((result, i) => {
+          if (result.status === 'fulfilled') map[subset[i].id] = result.value.entry ?? [];
+        });
+        libraryData.entries = map;
       } else if (seg === 'albums') {
-        const page = await client.getAlbumList2('alphabeticalByName', { size: 40, offset: 0 });
-        albums = page;
-        albumOffset = page.length;
-        albumsDone = page.length < 40;
-      } else if (seg === 'playlists') {
-        playlists = await client.getPlaylists();
-      } else if (seg === 'starred') {
-        starred = await client.getStarred2();
-      } else if (seg === 'downloads') {
-        await downloads.refresh();
+        const page = await client.getAlbumList2('alphabeticalByName', { size: PAGE_ALBUMS, offset: 0 });
+        libraryData.albums = page;
+        libraryData.albumOffset = page.length;
+        libraryData.albumsDone = page.length < PAGE_ALBUMS;
+      } else if (seg === 'artists') {
+        libraryData.artists = await client.getArtists();
+      } else {
+        const page = await client.search3('', {
+          songCount: PAGE_TRACKS,
+          songOffset: 0,
+          albumCount: 0,
+          artistCount: 0,
+        });
+        libraryData.tracks = page.song ?? [];
+        libraryData.trackOffset = libraryData.tracks.length;
+        libraryData.tracksDone = libraryData.tracks.length < PAGE_TRACKS;
       }
-      loaded = { ...loaded, [seg]: true };
+      libraryData.loaded = { ...libraryData.loaded, [seg]: true };
     } catch (err) {
       error = friendlyError(err);
     } finally {
@@ -88,16 +243,35 @@
     }
   }
 
-  async function loadMoreAlbums(): Promise<void> {
-    if (loadingMore || albumsDone) return;
+  async function loadMore(): Promise<void> {
+    if (loadingMore || loading) return;
     loadingMore = true;
     try {
-      const page = await auth
-        .require()
-        .getAlbumList2('alphabeticalByName', { size: 40, offset: albumOffset });
-      albums = [...albums, ...page];
-      albumOffset += page.length;
-      albumsDone = page.length < 40;
+      const client = auth.require();
+      if (segment === 'albums' && !libraryData.albumsDone) {
+        const page = await client.getAlbumList2('alphabeticalByName', {
+          size: PAGE_ALBUMS,
+          offset: libraryData.albumOffset,
+        });
+        const known = new Set(libraryData.albums.map((album) => album.id));
+        const fresh = page.filter((album) => !known.has(album.id));
+        libraryData.albums = [...libraryData.albums, ...fresh];
+        libraryData.albumOffset += page.length;
+        libraryData.albumsDone = page.length < PAGE_ALBUMS || fresh.length === 0;
+      } else if (segment === 'tracks' && !libraryData.tracksDone) {
+        const page = await client.search3('', {
+          songCount: PAGE_TRACKS,
+          songOffset: libraryData.trackOffset,
+          albumCount: 0,
+          artistCount: 0,
+        });
+        const next = page.song ?? [];
+        const known = new Set(libraryData.tracks.map((song) => song.id));
+        const fresh = next.filter((song) => !known.has(song.id));
+        libraryData.tracks = [...libraryData.tracks, ...fresh];
+        libraryData.trackOffset += next.length;
+        libraryData.tracksDone = next.length < PAGE_TRACKS || fresh.length === 0;
+      }
     } catch (err) {
       toast.error(friendlyError(err));
     } finally {
@@ -105,214 +279,191 @@
     }
   }
 
-  async function createPlaylist(): Promise<void> {
-    const name = newName.trim();
-    if (!name || creating) return;
-    creating = true;
-    try {
-      await auth.require().createPlaylist(name, []);
-      newName = '';
-      playlists = await auth.require().getPlaylists();
-      toast.show(`Created ${name}`);
-    } catch (err) {
-      toast.error(friendlyError(err));
-    } finally {
-      creating = false;
-    }
+  function playlistTracks(playlist: Playlist): Song[] {
+    return entries[playlist.id] ?? [];
   }
 
-  async function deleteGroup(ids: string[], name: string): Promise<void> {
-    if (!confirm(`Delete the downloaded files for ${name}?`)) return;
-    await removeDownloads(ids);
-    toast.show('Downloads deleted');
+  function playlistDuration(playlist: Playlist): number {
+    const songs = playlistTracks(playlist);
+    if (songs.length) return songs.reduce((sum, song) => sum + (song.duration ?? 0) * 1000, 0);
+    return (playlist.duration ?? 0) * 1000;
   }
 
-  async function playDownloaded(items: import('../native/player').TrackItem[]): Promise<void> {
-    try {
-      await ReplayPlayer.setQueue({ items, startIndex: 0, reason: 'clickrow' });
-    } catch (err) {
-      toast.error(friendlyError(err));
-    }
+  function openPlaylist(id: string): void {
+    rememberScroll();
+    ui.openPlaylist(id);
+  }
+
+  function openAlbum(id: string): void {
+    rememberScroll();
+    ui.openAlbum(id);
+  }
+
+  function openArtist(id: string): void {
+    rememberScroll();
+    ui.openArtist(id);
+  }
+
+  function pickSort(key: SortKey): void {
+    libraryData.sort = { ...libraryData.sort, [segment]: key };
+    sortOpen = false;
+  }
+
+  function playTrack(index: number): void {
+    void playSongs(tracks, index);
   }
 </script>
 
-<main class="screen">
-  <header class="hero compact">
-    <p class="kicker">Library</p>
-    <h1 class="hero-title">Everything.</h1>
+<main class="screen active" bind:this={screen}>
+  <header class="shead">
+    <span class="eyebrow">Your music</span>
+    <h1 class="h1">Library</h1>
+    <p class="sub">{summary}</p>
   </header>
 
-  <div class="page-body">
-    <Segmented
-      options={SEGMENTS}
-      value={segment}
-      onchange={(value) => (ui.librarySegment = value)}
-    />
+  <Segmented
+    options={SEGMENTS}
+    value={segment}
+    label="Library view"
+    onchange={(value) => {
+      ui.librarySegment = value as LibrarySegment;
+      if (screen) screen.scrollTop = 0;
+    }}
+  />
 
-    {#if loading}
-      <div class="loading-row"><span class="spinner"></span> Loading {segment}…</div>
-    {:else if error}
-      <div class="error-box">
-        {error}
-        <button class="text-btn accent" onclick={() => loadSegment(segment)}>Try again</button>
-      </div>
-    {/if}
+  <div class="lib-tools">
+    <span class="lib-count">{countLabel}</span>
+    <button
+      class="sort-chip"
+      aria-haspopup="dialog"
+      aria-expanded={sortOpen}
+      aria-label={`Sort: ${SORT_LABEL[sort[segment]]}`}
+      onclick={() => (sortOpen = true)}
+    >
+      <Icon name="sort" size={18} />
+      {SORT_LABEL[sort[segment]]}
+    </button>
+  </div>
 
-    {#if segment === 'artists' && !error}
-      <div class="list">
-        {#each artists as artist (artist.id)}
-          <button class="list-row" onclick={() => ui.openArtist(artist.id)}>
-            <Cover url={coverOf(artist.coverArt ?? artist.id)} alt="" className="row-cover round" />
-            <span class="row-main">
-              <span class="row-title">{artist.name}</span>
-              <span class="row-sub">
-                {artist.albumCount ?? 0} {plural(artist.albumCount ?? 0, 'album')}
-              </span>
+  {#if loading}
+    <div class="loading-row"><span class="spinner"></span> Loading {segment}…</div>
+  {:else if error}
+    <div class="error-box">
+      {error}
+      <button class="text-btn accent" onclick={() => loadSegment(segment)}>Try again</button>
+    </div>
+  {/if}
+
+  {#if !error && segment === 'playlists'}
+    {#if playlistRows.length}
+      <div class="grid">
+        {#each playlistRows as row (row.item.id)}
+          {@const playlist = row.item}
+          {@const songs = playlistTracks(playlist)}
+          <button
+            class="gcard"
+            aria-label={`Playlist ${playlist.name}, ${songs.length || playlist.songCount || 0} tracks`}
+            onclick={() => openPlaylist(playlist.id)}
+          >
+            <Cover urls={playlistCoverUrls(playlist, songs, 300)} alt="" />
+            <span class="gcard-title">{playlist.name}</span>
+            <span class="gcard-artist">{songs.length || playlist.songCount || 0} tracks</span>
+            <span class="gcard-meta">
+              {playlistDuration(playlist) ? `${Math.round(playlistDuration(playlist) / 60000)} min · ` : ''}{row.plays
+                ? `${row.plays} ${plural(row.plays, 'play')}`
+                : 'Not played yet'}
             </span>
-            <Icon name="chevronRight" size={15} />
           </button>
         {/each}
-        {#if !loading && artists.length === 0}
-          <p class="muted-line">No artists yet.</p>
-        {/if}
+      </div>
+    {:else if !loading}
+      <div class="empty">
+        <Icon name="library" size={24} />
+        <p>No playlists on the server yet.</p>
       </div>
     {/if}
-
-    {#if segment === 'albums' && !error}
-      <div class="album-grid">
-        {#each albums as album (album.id)}
-          <AlbumCard {album} />
+  {:else if !error && segment === 'albums'}
+    {#if albumRows.length}
+      <div class="grid">
+        {#each albumRows as row (row.item.id)}
+          {@const album = row.item}
+          <button
+            class="gcard"
+            aria-label={`${album.name} by ${album.artist ?? ''}`}
+            onclick={() => openAlbum(album.id)}
+          >
+            <Cover url={albumArt(album, 400)} alt="" />
+            <span class="gcard-title">{album.name}</span>
+            <span class="gcard-artist">{album.artist ?? 'Unknown artist'}</span>
+            <span class="gcard-meta">
+              {album.year ? `${album.year} · ` : ''}{album.songCount ?? 0} tracks
+            </span>
+          </button>
         {/each}
       </div>
-      {#if !albumsDone}
-        <button class="btn ghost wide" onclick={loadMoreAlbums} disabled={loadingMore}>
+      {#if !libraryData.albumsDone}
+        <button class="btn ghost wide load-more" onclick={loadMore} disabled={loadingMore}>
           {loadingMore ? 'Loading…' : 'Load more albums'}
         </button>
       {/if}
+    {:else if !loading}
+      <div class="empty"><Icon name="library" size={24} /><p>No albums yet.</p></div>
     {/if}
-
-    {#if segment === 'playlists' && !error}
-      <div class="inline-form create-row">
-        <input
-          class="input"
-          placeholder="New playlist"
-          bind:value={newName}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') void createPlaylist();
-          }}
-        />
-        <button class="btn small" disabled={!newName.trim() || creating} onclick={createPlaylist}>
-          Create
-        </button>
-      </div>
+  {:else if !error && segment === 'artists'}
+    {#if artistRows.length}
       <div class="list">
-        {#each playlists as playlist (playlist.id)}
-          <button class="list-row" onclick={() => ui.openPlaylist(playlist.id)}>
-            <Cover url={coverOf(playlist.coverArt ?? playlist.id)} alt="" className="row-cover" />
-            <span class="row-main">
-              <span class="row-title">{playlist.name}</span>
-              <span class="row-sub">
-                {playlist.songCount ?? 0} {plural(playlist.songCount ?? 0, 'song')} ·{' '}
-                {humanDuration((playlist.duration ?? 0) * 1000)}
+        {#each artistRows as row (row.item.id)}
+          {@const artist = row.item}
+          <button
+            class="artist-row"
+            aria-label={artist.name}
+            onclick={() => openArtist(artist.id)}
+          >
+            <Cover url={artistArt(artist, 200)} alt="" className="node-cover" />
+            <span class="lmain">
+              <span class="lname">{artist.name}</span>
+              <span class="lsub">
+                {artist.albumCount ?? 0} {plural(artist.albumCount ?? 0, 'album')} · {row.plays
+                  ? `${row.plays} ${plural(row.plays, 'play')}`
+                  : 'Not played yet'}
               </span>
             </span>
-            <Icon name="chevronRight" size={15} />
+            <span class="sres-go"><Icon name="chevronRight" size={20} /></span>
           </button>
         {/each}
-        {#if playlists.length === 0}
-          <p class="muted-line">No playlists yet. Name one above and it appears here.</p>
-        {/if}
       </div>
+    {:else if !loading}
+      <div class="empty"><Icon name="user" size={24} /><p>No artists yet.</p></div>
     {/if}
-
-    {#if segment === 'starred' && !error}
-      {#if starred.artist.length}
-        <h2 class="sub-head">Artists</h2>
-        <div class="list">
-          {#each starred.artist as artist (artist.id)}
-            <button class="list-row" onclick={() => ui.openArtist(artist.id)}>
-              <Cover url={coverOf(artist.coverArt ?? artist.id)} alt="" className="row-cover round" />
-              <span class="row-main">
-                <span class="row-title">{artist.name}</span>
-                <span class="row-sub">Starred artist</span>
-              </span>
-              <Icon name="chevronRight" size={15} />
-            </button>
-          {/each}
-        </div>
+  {:else if !error && segment === 'tracks'}
+    {#if trackRows.length}
+      <div class="list">
+        {#each trackRows as row, i (row.item.id)}
+          <TrackRow
+            song={row.item}
+            index={i}
+            art
+            showArtist
+            onplay={() => playTrack(i)}
+          />
+        {/each}
+      </div>
+      {#if !libraryData.tracksDone}
+        <button class="btn ghost wide load-more" onclick={loadMore} disabled={loadingMore}>
+          {loadingMore ? 'Loading…' : 'Load more tracks'}
+        </button>
       {/if}
-
-      {#if starred.album.length}
-        <h2 class="sub-head">Albums</h2>
-        <div class="album-grid">
-          {#each starred.album as album (album.id)}
-            <AlbumCard {album} />
-          {/each}
-        </div>
-      {/if}
-
-      {#if starred.song.length}
-        <div class="sec-head">
-          <h2 class="sub-head">Songs</h2>
-          <button class="text-btn accent" onclick={() => playSongs(starred.song, 0)}>Play all</button>
-        </div>
-        <div class="track-list">
-          {#each starred.song as song, i (song.id)}
-            <TrackRow {song} index={i} onplay={() => playSongs(starred.song, i)} />
-          {/each}
-        </div>
-      {/if}
-
-      {#if !starred.artist.length && !starred.album.length && !starred.song.length}
-        <p class="muted-line">No stars yet. Tap the … on any song or album to star it.</p>
-      {/if}
+    {:else if !loading}
+      <div class="empty"><Icon name="disc" size={24} /><p>No tracks yet.</p></div>
     {/if}
-
-    {#if segment === 'downloads' && !error}
-      {#if downloads.groups.length === 0}
-        <p class="muted-line">
-          No downloads. Album and playlist pages have a Download button; downloads are the only
-          things that play without a connection.
-        </p>
-      {:else}
-        <p class="muted-line">
-          {formatBytes(downloads.usedBytes)} used · {formatBytes(downloads.freeBytes)} free on the
-          device
-        </p>
-        <div class="list">
-          {#each downloads.groups as group (group.key)}
-            <div class="list-row">
-              <button
-                class="row-main row-main-btn"
-                onclick={() => playDownloaded(group.tracks.map((t) => t.item))}
-              >
-                <Cover url={downloadCover(group.tracks[0])} alt="" className="row-cover" />
-                <span class="row-main">
-                  <span class="row-title">{group.name}</span>
-                  <span class="row-sub">
-                    {group.tracks.length} {plural(group.tracks.length, 'song')} ·{' '}
-                    {formatBytes(group.bytes)}
-                  </span>
-                </span>
-              </button>
-              <button
-                class="icon-btn small"
-                aria-label={`Play ${group.name}`}
-                onclick={() => playDownloaded(group.tracks.map((t) => t.item))}
-              >
-                <Icon name="play" size={16} />
-              </button>
-              <button
-                class="icon-btn small"
-                aria-label={`Delete ${group.name}`}
-                onclick={() => deleteGroup(group.tracks.map((t) => t.id), group.name)}
-              >
-                <Icon name="trash" size={16} />
-              </button>
-            </div>
-          {/each}
-        </div>
-      {/if}
-    {/if}
-  </div>
+  {/if}
 </main>
+
+<Sheet open={sortOpen} title={`Sort ${segment}`} onclose={() => (sortOpen = false)}>
+  {#each SORT_OPTIONS[segment] as key (key)}
+    <button class="sort-opt" aria-pressed={sort[segment] === key} onclick={() => pickSort(key)}>
+      <span>{SORT_LABEL[key]}</span>
+      {#if sort[segment] === key}<Icon name="check" size={22} />{/if}
+    </button>
+  {/each}
+</Sheet>

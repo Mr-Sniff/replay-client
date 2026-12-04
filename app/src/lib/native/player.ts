@@ -123,6 +123,18 @@ export interface DownloadSettings {
   limitBytes: number;         // 0 = no limit; new downloads fail with "storage limit" when full
 }
 
+/**
+ * Live loudness of what is playing, for the audio-reactive dot backgrounds. Computed natively from
+ * the decoded PCM (Media3 TeeAudioProcessor, no microphone permission), delayed to line up with
+ * what you hear. All values 0..1.
+ */
+export interface AudioLevels {
+  rms: number;                // overall loudness, smoothed (~80 ms)
+  peak: number;               // fast peak follower
+  bands: number[];            // 8 log-spaced frequency bands, low → high, each normalised 0..1
+  beat: boolean;              // true on the frame a bass onset is detected
+}
+
 export interface NetworkState {
   online: boolean;            // validated internet connection
   wifi: boolean;              // unmetered (wifi/ethernet)
@@ -169,6 +181,14 @@ export interface ReplayPlayerPlugin {
   getNetwork(): Promise<NetworkState>;
   /** Dominant colours of an image (any URL or local path), via androidx.palette. Up to 5 hex strings, vivid first. */
   getImageColors(opts: { url: string }): Promise<{ colors: string[] }>;
+
+  /**
+   * Turn the 'levels' stream on while an audio-reactive screen is visible and the app is in the
+   * foreground; off otherwise (it costs a little CPU and bridge traffic).
+   */
+  setVisualizer(opts: { enabled: boolean }): Promise<void>;
+  /** 'levels': ~30 times per second while enabled and playing; one all-zero event on pause. */
+  addListener(event: 'levels', fn: (l: AudioLevels) => void): Promise<PluginListenerHandle>;
 
   /** 'state': on every change and every 1 s while playing. */
   addListener(event: 'state', fn: (s: PlayerState) => void): Promise<PluginListenerHandle>;

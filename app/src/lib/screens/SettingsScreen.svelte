@@ -96,230 +96,160 @@
   }
 </script>
 
-<main class="screen">
-  <header class="hero compact">
-    <p class="kicker">Settings</p>
-    <h1 class="hero-title">Tune it.</h1>
-    <p class="hero-line">
-      Playback, scrobbling and storage. Everything is stored on the device; the password never is.
-    </p>
+<main class="screen active">
+  <div class="screen-nav">
+    <button class="iconbtn" aria-label="Back" onclick={() => ui.back()}>
+      <Icon name="chevronLeft" size={22} />
+    </button>
+    <span class="nav-title">Settings</span>
+    <span class="nav-spacer"></span>
+  </div>
+
+  <header class="shead">
+    <span class="eyebrow">On this device</span>
+    <h1 class="h1">Tune it.</h1>
+    <p class="sub">Playback, scrobbling and storage. The password never leaves the login screen.</p>
   </header>
 
-  <div class="page-body">
-    <section class="settings-card">
-      <h2>Account</h2>
-      <div class="setting-row">
-        <span class="setting-name">Server</span>
-        <span class="setting-value mono">{session?.server ?? '—'}</span>
-      </div>
-      <div class="setting-row">
-        <span class="setting-name">User</span>
-        <span class="setting-value">{session?.user ?? '—'}</span>
-      </div>
-      <div class="setting-row">
-        <label class="setting-name" for="device-name">Device name</label>
-        <input
-          id="device-name"
-          class="input slim"
-          bind:value={deviceName}
-          onblur={saveDevice}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') void saveDevice();
-          }}
-        />
-      </div>
-      <p class="setting-note">
-        The device name goes into every play record, so Replay knows where the listening happened.
-      </p>
-      <button class="text-btn danger" onclick={logout}>Log out</button>
-    </section>
+  <section class="settings-card">
+    <h2 class="h2">Account</h2>
+    <div class="setting-row">
+      <span class="setting-name">Server</span>
+      <span class="setting-value mono">{session?.server ?? '—'}</span>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">User</span>
+      <span class="setting-value">{session?.user ?? '—'}</span>
+    </div>
+    <div class="setting-row">
+      <label class="setting-name" for="device-name">Device name</label>
+      <input
+        id="device-name"
+        class="input slim"
+        bind:value={deviceName}
+        onblur={saveDevice}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') void saveDevice();
+        }}
+      />
+    </div>
+    <p class="setting-note">
+      The device name goes into every play record, so Replay knows where the listening happened.
+    </p>
+    <button class="text-btn danger" onclick={logout}>Log out</button>
+  </section>
 
-    <section class="settings-card">
-      <h2>Playback</h2>
-      <div class="setting-row">
-        <label class="setting-name" for="rg">ReplayGain</label>
-        <select
-          id="rg"
-          class="select"
-          value={settings.s.replayGain}
-          onchange={(e) => setReplayGain(e.currentTarget.value)}
-        >
-          <option value="off">Off</option>
-          <option value="track">Track</option>
-          <option value="album">Album</option>
-        </select>
-      </div>
-      <div class="setting-row">
-        <label class="setting-name" for="preamp">Pre-amp (dB)</label>
-        <input
-          id="preamp"
-          class="input slim"
-          type="number"
-          min="-12"
-          max="12"
-          step="1"
-          value={settings.s.preampDb}
-          onchange={(e) => setPreamp(e.currentTarget.value)}
-        />
-      </div>
-      <div class="setting-row">
-        <label class="setting-name" for="wifi-format">On Wi-Fi</label>
-        <select
-          id="wifi-format"
-          class="select"
-          value={settings.s.wifiFormat}
-          onchange={(e) => setFormat('wifiFormat', e.currentTarget.value)}
-        >
-          {#each TRANSCODE_OPTIONS as option (option.value)}
-            <option value={option.value}>{option.label}</option>
-          {/each}
-        </select>
-      </div>
-      <div class="setting-row">
-        <label class="setting-name" for="mobile-format">On mobile data</label>
-        <select
-          id="mobile-format"
-          class="select"
-          value={settings.s.mobileFormat}
-          onchange={(e) => setFormat('mobileFormat', e.currentTarget.value)}
-        >
-          {#each TRANSCODE_OPTIONS as option (option.value)}
-            <option value={option.value}>{option.label}</option>
-          {/each}
-        </select>
-      </div>
-      <p class="setting-note">
-        “Original” streams the file untouched. Opus and MP3 are converted by Navidrome on the fly.
-      </p>
-    </section>
+  <section class="settings-card">
+    <h2 class="h2">Playback</h2>
+    <div class="setting-row">
+      <label class="setting-name" for="rg">ReplayGain</label>
+      <select id="rg" class="select" value={settings.s.replayGain} onchange={(e) => setReplayGain(e.currentTarget.value)}>
+        <option value="off">Off</option>
+        <option value="track">Track</option>
+        <option value="album">Album</option>
+      </select>
+    </div>
+    <div class="setting-row">
+      <label class="setting-name" for="preamp">Pre-amp (dB)</label>
+      <input id="preamp" class="input slim" type="number" min="-12" max="12" step="1" value={settings.s.preampDb} onchange={(e) => setPreamp(e.currentTarget.value)} />
+    </div>
+    <div class="setting-row">
+      <label class="setting-name" for="wifi-format">On Wi-Fi</label>
+      <select id="wifi-format" class="select" value={settings.s.wifiFormat} onchange={(e) => setFormat('wifiFormat', e.currentTarget.value)}>
+        {#each TRANSCODE_OPTIONS as option (option.value)}
+          <option value={option.value}>{option.label}</option>
+        {/each}
+      </select>
+    </div>
+    <div class="setting-row">
+      <label class="setting-name" for="mobile-format">On mobile data</label>
+      <select id="mobile-format" class="select" value={settings.s.mobileFormat} onchange={(e) => setFormat('mobileFormat', e.currentTarget.value)}>
+        {#each TRANSCODE_OPTIONS as option (option.value)}
+          <option value={option.value}>{option.label}</option>
+        {/each}
+      </select>
+    </div>
+    <p class="setting-note">
+      “Original” streams the file untouched. Opus and MP3 are converted by Navidrome on the fly.
+    </p>
+  </section>
 
-    <section class="settings-card">
-      <h2>Scrobbling</h2>
-      <div class="setting-row">
-        <span class="setting-name">Send Navidrome scrobbles</span>
-        <button
-          class="switch"
-          class:on={settings.s.scrobble}
-          role="switch"
-          aria-checked={settings.s.scrobble}
-          aria-label="Send Navidrome scrobbles"
-          onclick={() => settings.patch({ scrobble: !settings.s.scrobble })}
-        >
-          <span></span>
-        </button>
-      </div>
-      <div class="setting-row">
-        <label class="setting-name" for="scrobble-percent">At</label>
-        <span class="setting-inline">
-          <input
-            id="scrobble-percent"
-            class="input slim tiny"
-            type="number"
-            min="1"
-            max="100"
-            step="5"
-            value={settings.s.scrobblePercent}
-            onchange={(e) => setPercent(e.currentTarget.value)}
-          />
-          <span class="unit">% of the song</span>
-        </span>
-      </div>
-      <div class="setting-row">
-        <label class="setting-name" for="scrobble-max">Or after</label>
-        <span class="setting-inline">
-          <input
-            id="scrobble-max"
-            class="input slim tiny"
-            type="number"
-            min="30"
-            step="10"
-            value={settings.s.scrobbleMaxSeconds}
-            onchange={(e) => setMaxSeconds(e.currentTarget.value)}
-          />
-          <span class="unit">seconds</span>
-        </span>
-      </div>
-      <p class="setting-note">
-        Whichever comes first, at least 30 seconds. Keeps Koito and Last.fm in step with Replay.
-      </p>
-    </section>
-
-    <section class="settings-card">
-      <h2>Downloads</h2>
-      <div class="setting-row">
-        <span class="setting-name">Wi-Fi only</span>
-        <button
-          class="switch"
-          class:on={settings.s.wifiOnly}
-          role="switch"
-          aria-checked={settings.s.wifiOnly}
-          aria-label="Download on Wi-Fi only"
-          onclick={() => settings.patch({ wifiOnly: !settings.s.wifiOnly })}
-        >
-          <span></span>
-        </button>
-      </div>
-      <div class="setting-row">
-        <label class="setting-name" for="storage-limit">Storage limit</label>
-        <select
-          id="storage-limit"
-          class="select"
-          value={String(settings.s.limitBytes)}
-          onchange={(e) => setLimit(e.currentTarget.value)}
-        >
-          {#each LIMIT_PRESETS as preset (preset.value)}
-            <option value={String(preset.value)}>{preset.label}</option>
-          {/each}
-        </select>
-      </div>
-      <div class="setting-row">
-        <span class="setting-name">Used</span>
-        <span class="setting-value">
-          {formatBytes(downloads.usedBytes)} of {formatBytes(
-            downloads.usedBytes + downloads.freeBytes,
-          )}
-        </span>
-      </div>
-      <div class="storage-bar" aria-hidden="true">
-        <span
-          style={`width:${Math.min(
-            100,
-            (downloads.usedBytes / Math.max(1, downloads.usedBytes + downloads.freeBytes)) * 100,
-          ).toFixed(1)}%`}
-        ></span>
-      </div>
-      <p class="setting-note">
-        {downloads.done.length} downloaded {plural(downloads.done.length, 'track')} ·{' '}
-        {formatBytes(downloads.freeBytes)} free on the device.
-      </p>
-      <button class="text-btn danger" onclick={deleteAll}>Delete all downloads</button>
-    </section>
-
-    <section class="settings-card">
-      <h2>Listening log</h2>
-      <p class="setting-note">
-        Every play on this device, with exact listening time, reasons, seeks and whether it was
-        offline. Pending scrobbles are retried when the server is reachable.
-      </p>
-      <div class="setting-row">
-        <span class="setting-name">Pending scrobbles</span>
-        <span class="setting-value">
-          {pending} {plural(pending, 'scrobble')}
-          <button class="text-btn accent" onclick={loadPending}>Check</button>
-        </span>
-      </div>
-      <button class="btn ghost wide" onclick={() => ui.openLog()}>
-        <Icon name="log" size={15} /> Open the listening log
+  <section class="settings-card">
+    <h2 class="h2">Scrobbling</h2>
+    <div class="setting-row">
+      <span class="setting-name">Send Navidrome scrobbles</span>
+      <button class="switch" class:on={settings.s.scrobble} role="switch" aria-checked={settings.s.scrobble} aria-label="Send Navidrome scrobbles" onclick={() => settings.patch({ scrobble: !settings.s.scrobble })}>
+        <span></span>
       </button>
-    </section>
+    </div>
+    <div class="setting-row">
+      <label class="setting-name" for="scrobble-percent">At</label>
+      <span class="setting-inline">
+        <input id="scrobble-percent" class="input slim tiny" type="number" min="1" max="100" step="5" value={settings.s.scrobblePercent} onchange={(e) => setPercent(e.currentTarget.value)} />
+        <span class="unit">% of the song</span>
+      </span>
+    </div>
+    <div class="setting-row">
+      <label class="setting-name" for="scrobble-max">Or after</label>
+      <span class="setting-inline">
+        <input id="scrobble-max" class="input slim tiny" type="number" min="30" step="10" value={settings.s.scrobbleMaxSeconds} onchange={(e) => setMaxSeconds(e.currentTarget.value)} />
+        <span class="unit">seconds</span>
+      </span>
+    </div>
+    <p class="setting-note">
+      Whichever comes first, at least 30 seconds. Keeps Koito and Last.fm in step with Replay.
+    </p>
+  </section>
 
-    <section class="settings-card about-card">
-      <h2>About</h2>
-      <p class="setting-note">
-        Replay Player · v0.3 preview · the web interface. Playback, tracking and downloads are
-        handled natively; this screen only reads and asks. Replay server stories and Moments come
-        later.
-      </p>
-    </section>
-  </div>
+  <section class="settings-card">
+    <h2 class="h2">Downloads</h2>
+    <div class="setting-row">
+      <span class="setting-name">Wi-Fi only</span>
+      <button class="switch" class:on={settings.s.wifiOnly} role="switch" aria-checked={settings.s.wifiOnly} aria-label="Download on Wi-Fi only" onclick={() => settings.patch({ wifiOnly: !settings.s.wifiOnly })}>
+        <span></span>
+      </button>
+    </div>
+    <div class="setting-row">
+      <label class="setting-name" for="storage-limit">Storage limit</label>
+      <select id="storage-limit" class="select" value={String(settings.s.limitBytes)} onchange={(e) => setLimit(e.currentTarget.value)}>
+        {#each LIMIT_PRESETS as preset (preset.value)}
+          <option value={String(preset.value)}>{preset.label}</option>
+        {/each}
+      </select>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Used</span>
+      <span class="setting-value">{formatBytes(downloads.usedBytes)} of {formatBytes(downloads.usedBytes + downloads.freeBytes)}</span>
+    </div>
+    <div class="storage-bar" aria-hidden="true">
+      <span style={`width:${Math.min(100, (downloads.usedBytes / Math.max(1, downloads.usedBytes + downloads.freeBytes)) * 100).toFixed(1)}%`}></span>
+    </div>
+    <p class="setting-note">
+      {downloads.done.length} downloaded {plural(downloads.done.length, 'track')} · {formatBytes(downloads.freeBytes)} free on the device.
+    </p>
+    <button class="text-btn danger" onclick={deleteAll}>Delete all downloads</button>
+  </section>
+
+  <section class="settings-card">
+    <h2 class="h2">Listening log</h2>
+    <p class="setting-note">
+      Every play on this device, with exact listening time, reasons, seeks and whether it was
+      offline. Pending scrobbles are retried when the server is reachable.
+    </p>
+    <div class="setting-row">
+      <span class="setting-name">Pending scrobbles</span>
+      <span class="setting-value">
+        {pending} {plural(pending, 'scrobble')}
+        <button class="text-btn accent" onclick={loadPending}>Check</button>
+      </span>
+    </div>
+  </section>
+
+  <section class="settings-card about-card">
+    <h2 class="h2">About</h2>
+    <p class="setting-note">
+      Replay Player · v0.4 preview · the 3f interface. Playback, tracking and downloads are handled
+      natively; this screen only reads and asks.
+    </p>
+  </section>
 </main>

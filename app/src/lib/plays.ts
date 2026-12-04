@@ -52,6 +52,17 @@ export function playsSince(plays: PlayEvent[], since: Date): PlayEvent[] {
   return plays.filter((p) => p.start >= iso);
 }
 
+/** Same local calendar day. */
+export function isToday(value: string, now = new Date()): boolean {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return false;
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
+}
+
 export interface Totals {
   ms: number;
   plays: number;

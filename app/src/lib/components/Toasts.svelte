@@ -2,8 +2,8 @@
   import { toast } from '../stores/toast.svelte';
 </script>
 
-<div class="toasts" aria-live="polite">
+<div class="toast-stack" role="status" aria-live="polite">
   {#each toast.items as item (item.id)}
-    <div class="toast" class:error={item.kind === 'error'} role="status">{item.text}</div>
+    <div class="toast show" class:error={item.kind === 'error'}>{item.text}</div>
   {/each}
 </div>

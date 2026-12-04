@@ -2,9 +2,15 @@
   import type { Album, Artist } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
+  import { player } from '../stores/player.svelte';
+  import { plays } from '../stores/plays.svelte';
   import { ui } from '../stores/ui.svelte';
-  import { applyCoverUrl } from '../fluid';
-  import { plural } from '../format';
+  import { toast } from '../stores/toast.svelte';
+  import { applyTintFromCover } from '../images';
+  import { albumArt, artistArt } from '../api/art';
+  import { humanDuration, plural } from '../format';
+  import { playSongs } from '../play';
+  import HalftoneHeader from '../components/HalftoneHeader.svelte';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
   import AlbumCard from '../components/AlbumCard.svelte';
@@ -14,20 +20,24 @@
   let artist = $state<Artist | null>(null);
   let loading = $state(true);
   let error = $state('');
+  let starting = $state(false);
 
   const albums = $derived<Album[]>(artist?.album ?? []);
-
-  const coverUrl = $derived(
-    artist
-      ? (artist.coverArt && auth.client
-          ? auth.client.getCoverArt(artist.coverArt, 600)
-          : albums[0]?.coverArt && auth.client
-            ? auth.client.getCoverArt(albums[0].coverArt, 600)
-            : '')
-      : '',
-  );
-
+  const coverUrl = $derived(artistArt(artist, 800) || albumArt(albums[0], 800));
+  const roundArt = $derived(albumArt(albums[0], 400) || artistArt(artist, 400));
+  const trackCount = $derived(albums.reduce((sum, album) => sum + (album.songCount ?? 0), 0));
   const albumCount = $derived(artist?.albumCount ?? albums.length);
+  const stats = $derived.by(() => {
+    const all = plays.merged(player.currentPlay);
+    let ms = 0;
+    let count = 0;
+    for (const play of all) {
+      if (play.track.artist !== artist?.name) continue;
+      ms += play.msPlayed;
+      count++;
+    }
+    return { ms, plays: count };
+  });
 
   $effect(() => {
     const artistId = id;
@@ -36,7 +46,7 @@
   });
 
   $effect(() => {
-    if (artist) applyCoverUrl(coverUrl || undefined, 'artists');
+    if (artist) applyTintFromCover(coverUrl, artist.id);
   });
 
   async function load(artistId: string): Promise<void> {
@@ -50,14 +60,53 @@
       loading = false;
     }
   }
+
+  async function playAll(): Promise<void> {
+    if (!albums.length || starting) return;
+    starting = true;
+    try {
+      const client = auth.require();
+      const full = await Promise.all(
+        albums.map(async (album) => (album.song?.length ? album : await client.getAlbum(album.id))),
+      );
+      const songs = full.flatMap((album) => album.song ?? []);
+      if (!songs.length) {
+        toast.error('No tracks for this artist.');
+        return;
+      }
+      await playSongs(songs, 0);
+    } catch (err) {
+      toast.error(friendlyError(err));
+    } finally {
+      starting = false;
+    }
+  }
 </script>
 
-<main class="screen">
-  <div class="detail-nav">
-    <button class="icon-btn small" aria-label="Back" onclick={() => ui.back()}>
-      <Icon name="chevronLeft" size={17} />
+<main class="screen active">
+  <div class="album-head artist-head">
+    <HalftoneHeader url={coverUrl} seed={artist?.id ?? id} spacing={7} />
+    <div class="album-scrim"></div>
+    <button class="iconbtn album-back" aria-label="Back" onclick={() => ui.back()}>
+      <Icon name="chevronLeft" size={24} />
     </button>
-    <span>Artist</span>
+    {#if artist}
+      <span class="artist-crisp"><Cover url={roundArt} alt="" eager /></span>
+      <div class="album-head-info">
+        <span class="eyebrow">Artist</span>
+        <h1 class="album-title">{artist.name}</h1>
+        <p class="album-meta">
+          {albumCount} {plural(albumCount, 'album')} · {trackCount} {plural(trackCount, 'track')}
+          {#if stats.plays} · {stats.plays} {plural(stats.plays, 'play')}{/if}
+        </p>
+        <div class="album-actions">
+          <button class="pill" onclick={playAll} disabled={starting || !albums.length}>
+            <Icon name="play" size={16} /> {starting ? 'Collecting…' : 'Play'}
+          </button>
+          <span class="mini-note">{stats.ms ? humanDuration(stats.ms) : 'No plays yet'}</span>
+        </div>
+      </div>
+    {/if}
   </div>
 
   {#if loading}
@@ -68,23 +117,15 @@
       <button class="text-btn accent" onclick={() => load(id)}>Try again</button>
     </div>
   {:else if artist}
-    <header class="detail-hero">
-      <Cover url={coverUrl} alt="" className="detail-cover round" eager />
-      <p class="kicker">{albumCount} {plural(albumCount, 'album')} · Artist</p>
-      <h1 class="detail-title">{artist.name}</h1>
-    </header>
-
-    <div class="page-body">
-      <div class="sec-head"><h2>Albums</h2></div>
-      {#if albums.length}
-        <div class="album-grid">
-          {#each albums as album (album.id)}
-            <AlbumCard {album} />
-          {/each}
-        </div>
-      {:else}
-        <p class="muted-line">The server lists no albums for this artist.</p>
-      {/if}
-    </div>
+    <div class="sec-head"><h2 class="h2">Albums</h2><span class="mini-note">{albums.length} {plural(albums.length, 'release')}</span></div>
+    {#if albums.length}
+      <div class="grid">
+        {#each albums as album (album.id)}
+          <AlbumCard {album} />
+        {/each}
+      </div>
+    {:else}
+      <div class="empty"><Icon name="disc" size={24} /><p>The server lists no albums for this artist.</p></div>
+    {/if}
   {/if}
 </main>

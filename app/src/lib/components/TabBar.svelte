@@ -1,27 +1,33 @@
 <script lang="ts">
-  import type { Tab } from '../stores/ui.svelte';
-  import { ui } from '../stores/ui.svelte';
+  import { ui, type Tab } from '../stores/ui.svelte';
   import Icon from './Icon.svelte';
 
-  const TABS: { tab: Tab; label: string; icon: string }[] = [
-    { tab: 'home', label: 'Home', icon: 'home' },
-    { tab: 'library', label: 'Library', icon: 'library' },
-    { tab: 'search', label: 'Search', icon: 'search' },
-    { tab: 'replay', label: 'Replay', icon: 'replay' },
-    { tab: 'settings', label: 'Settings', icon: 'settings' },
+  const TABS: { id: Tab; label: string; icon: string }[] = [
+    { id: 'home', label: 'Home', icon: 'home' },
+    { id: 'search', label: 'Search', icon: 'search' },
+    { id: 'library', label: 'Library', icon: 'library' },
+    { id: 'activity', label: 'Activity', icon: 'activity' },
   ];
+
+  function go(tab: Tab): void {
+    const same = ui.route.kind === 'tab' && ui.route.tab === tab;
+    ui.setTab(tab);
+    if (same) {
+      document.querySelector<HTMLElement>('.screen.active')?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
 </script>
 
-<nav class="tabbar" aria-label="Sections">
-  {#each TABS as item (item.tab)}
+<nav class="tabbar" aria-label="Primary">
+  {#each TABS as tab (tab.id)}
     <button
-      class="tab-item"
-      class:active={ui.activeTab === item.tab}
-      aria-current={ui.activeTab === item.tab ? 'page' : undefined}
-      onclick={() => ui.setTab(item.tab)}
+      class="tab"
+      class:on={ui.activeTab === tab.id}
+      aria-current={ui.activeTab === tab.id ? 'page' : undefined}
+      onclick={() => go(tab.id)}
     >
-      <Icon name={item.icon} size={19} />
-      <span class="tab-label">{item.label}</span>
+      <Icon name={tab.icon} size={22} />
+      <span>{tab.label}</span>
     </button>
   {/each}
 </nav>
