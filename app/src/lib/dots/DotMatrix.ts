@@ -212,7 +212,7 @@ export class DotMatrix {
   /** Load a cover and rebuild the dot field. Passing the same key again is a no-op. */
   async setCover(url: string, key = url): Promise<void> {
     const nextKey = `${key}|${this.spacing}`;
-    if (nextKey === this.coverKey && this.groups.length) return;
+    if (nextKey === this.coverKey && this.hasContent()) return;
     const token = ++this.buildToken;
     this.coverKey = nextKey;
     this.coverUrl = url;
@@ -264,6 +264,11 @@ export class DotMatrix {
     if (this.resizeTimer) clearTimeout(this.resizeTimer);
   }
 
+  /** A (near-)black cover yields no cover dots, but the accent ramp must still be drawn. */
+  private hasContent(): boolean {
+    return this.groups.length > 0 || this.rampDots.length > 0;
+  }
+
   private build(source: CanvasImageSource | null, seed: string): void {
     const rect = this.canvas.getBoundingClientRect();
     const W = Math.max(1, Math.round(rect.width || this.canvas.clientWidth || 360));
@@ -274,7 +279,7 @@ export class DotMatrix {
     this.canvas.height = Math.round(H * this.dpr);
 
     const tone = this.sampleTone(source ?? makeFallback(seed), W, H);
-    const hadGroups = this.groups.length > 0;
+    const hadGroups = this.hasContent();
     if (hadGroups && !this.reduced) {
       this.prevGroups = this.groups;
       this.prevRampDots = this.rampDots;
@@ -416,7 +421,7 @@ export class DotMatrix {
 
   private syncLoop(): void {
     if (this.destroyed) return;
-    const shouldRun = this.visible && this.docVisible && !this.suspended && this.groups.length > 0;
+    const shouldRun = this.visible && this.docVisible && !this.suspended && this.hasContent();
     if (!shouldRun || this.reduced) {
       cancelAnimationFrame(this.raf);
       this.raf = 0;
@@ -443,7 +448,7 @@ export class DotMatrix {
 
   private draw(ts: number, delta: number): void {
     const ctx = this.ctx;
-    if (!ctx || !this.groups.length) return;
+    if (!ctx || !this.hasContent()) return;
     const W = this.W;
     const H = this.H;
 

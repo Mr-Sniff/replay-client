@@ -293,17 +293,26 @@
     }
   }
 
-  function setSheet(open: boolean): void {
-    sheetOpen = open;
-    if (open) {
+  function setSheet(open: boolean, fromDrag = false): void {
+    if (open && !sheetOpen) {
       // The queue is what people open this panel for most often; Info and Lyrics stay one tap away.
       tab = 'queue';
       lastScrolled = -1;
       queueRefresh();
     }
+    sheetOpen = open;
     const el = panel;
     if (!el) return;
-    el.style.transition = '';
+    // A tap eases in and out (CSS). After a drag the panel is already moving, so it continues with
+    // an ease-out instead of starting again from a standstill.
+    el.style.transition = fromDrag
+      ? 'transform 300ms cubic-bezier(.2, .8, .25, 1), clip-path 300ms cubic-bezier(.2, .8, .25, 1)'
+      : '';
+    if (fromDrag) {
+      window.setTimeout(() => {
+        if (!el.classList.contains('dragging')) el.style.transition = '';
+      }, 320);
+    }
     el.style.transform = '';
     el.style.clipPath = '';
     el.classList.toggle('sheet-open', open);
@@ -327,6 +336,8 @@
     dragMoved = false;
     el.classList.add('dragging');
     el.style.transition = 'none';
+    // The preview while dragging shows the tab the sheet will open on.
+    if (!sheetOpen) tab = 'queue';
 
     const move = (ev: PointerEvent): void => {
       dy = ev.clientY - startY;
@@ -343,10 +354,10 @@
       document.removeEventListener('pointercancel', up);
       el.classList.remove('dragging');
       el.classList.remove('preview-sheet');
-      el.style.transition = '';
       el.style.transform = '';
       el.style.clipPath = '';
       if (!dragMoved) {
+        el.style.transition = '';
         setSheet(!sheetOpen);
         return;
       }
@@ -356,7 +367,7 @@
       let open: boolean;
       if (sheetOpen) open = !(dy > 90 || vy > 0.45);
       else open = offset < maxOffset * 0.65 || vy < -0.45;
-      setSheet(open);
+      setSheet(open, true);
     };
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
