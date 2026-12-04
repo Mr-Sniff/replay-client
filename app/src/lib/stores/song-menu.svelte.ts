@@ -1,4 +1,4 @@
-/** The global song action sheet ("…" on any track). */
+/** The global song action sheet (long-press or Shift+F10 on any track). */
 
 import type { Song } from '../api/subsonic';
 

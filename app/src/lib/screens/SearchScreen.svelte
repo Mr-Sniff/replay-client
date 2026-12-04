@@ -5,7 +5,9 @@
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { songMenu } from '../stores/song-menu.svelte';
   import { playSongs } from '../play';
+  import { longpress } from '../actions/longpress';
   import { plural } from '../format';
   import { albumArt, artistArt, playlistArt, songArt } from '../api/art';
   import Cover from '../components/Cover.svelte';
@@ -239,7 +241,12 @@
         </span>
       </button>
     {:else if top?.type === 'song'}
-      <button class="topcard" aria-label={`Top result: play ${top.song.title}`} onclick={() => play(top.index)}>
+      <button
+        class="topcard"
+        aria-label={`Top result: play ${top.song.title}`}
+        use:longpress={{ onLongPress: () => songMenu.open(top.song) }}
+        onclick={() => play(top.index)}
+      >
         <Cover url={songArt(top.song, 240)} alt="" />
         <span class="topcard-info">
           <span class="eyebrow">Top result · Song</span>
@@ -253,7 +260,13 @@
       <div class="sec-head"><h2 class="h2">Songs</h2><span class="mini-note">{songs.length}</span></div>
       <div class="list">
         {#each songs as song, i (song.id)}
-          <button class="sres stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`Play ${song.title}`} onclick={() => play(i)}>
+          <button
+            class="sres stagger-item"
+            style:--stagger={i < 12 ? i : 0}
+            aria-label={`Play ${song.title}`}
+            use:longpress={{ onLongPress: () => songMenu.open(song) }}
+            onclick={() => play(i)}
+          >
             <Cover url={songArt(song, 120)} alt="" />
             <span class="sres-main">
               <span class="lname">{song.title}</span>

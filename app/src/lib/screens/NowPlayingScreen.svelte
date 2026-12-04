@@ -8,8 +8,11 @@
   import { auth } from '../stores/auth.svelte';
   import { library } from '../stores/library.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { songMenu } from '../stores/song-menu.svelte';
   import { toast } from '../stores/toast.svelte';
   import { registerBack } from '../stores/back.svelte';
+  import { songFromTrack } from '../play';
+  import { longpress } from '../actions/longpress';
   import { coverArt } from '../api/art';
   import { clock, dateTimeLabel, START_WORDS } from '../format';
   import { DotMatrix } from '../dots/DotMatrix';
@@ -613,7 +616,12 @@
                   </div>
                   {#each upNext as row (row.item.id + ':' + row.index)}
                     <div class="q-row">
-                      <button class="q-main" aria-label={`Play ${row.item.title} next`} onclick={() => act(() => player.skipTo(row.index))}>
+                      <button
+                        class="q-main"
+                        aria-label={`Play ${row.item.title} next`}
+                        use:longpress={{ onLongPress: () => songMenu.open(songFromTrack(row.item)) }}
+                        onclick={() => act(() => player.skipTo(row.index))}
+                      >
                         <Cover url={row.item.coverUrl ?? coverArt(row.item.albumId ?? row.item.id, 120)} alt="" className="s40" />
                         <span class="lmain">
                           <span class="lname">{row.item.title}</span>

@@ -113,19 +113,56 @@ async function seekMax() {
   return Number(await page.locator('.seek').getAttribute('aria-valuemax'));
 }
 
-async function openSongMenu(index = 0) {
-  if ((await page.locator('.sheet-wrap').count()) > 0) {
-    await page.keyboard.press('Escape');
+async function openSongMenu(index = 0, selector = '.track-hit') {
+  await closeSheets();
+  await longPress(page.locator(selector).nth(index));
+}
+
+async function closeSheets() {
+  for (let i = 0; i < 4; i++) {
+    const open = page.locator('.sheet-wrap.open');
+    if ((await open.count()) === 0) {
+      if ((await page.locator('.sheet-wrap').count()) === 0) return;
+      await settle(260);
+      continue;
+    }
+    await open
+      .first()
+      .locator('.sheet-scrim')
+      .click({ position: { x: 12, y: 12 } })
+      .catch(() => page.keyboard.press('Escape'));
     await page
       .locator('.sheet-wrap')
       .first()
       .waitFor({ state: 'detached', timeout: 3000 })
       .catch(() => undefined);
-    await settle(150);
+    await settle(120);
   }
-  const buttons = page.locator('.track-more[aria-label^="More options"]');
-  await buttons.nth(index).click();
-  await page.locator('.sheet-panel').first().waitFor({ state: 'visible' });
+}
+
+/** Hold a row for longer than the 450 ms long-press delay, then release. */
+async function longPress(locator) {
+  // Bring the row into the middle of the screen: a row half hidden under the dock would get the
+  // press on the tab bar instead.
+  await locator.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
+  await settle(150);
+  const box = await locator.boundingBox();
+  assert(box, 'long-press row is not visible');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await settle(650);
+  await page.mouse.up();
+  await page.locator('.sheet-wrap.open .sheet-panel').first().waitFor({ state: 'visible' });
+}
+
+async function noToasts() {
+  await page.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, {
+    timeout: 8000,
+  });
+}
+
+async function toastTexts() {
+  return page.locator('.toast').allTextContents();
 }
 
 try {
@@ -261,6 +298,15 @@ try {
     await page.locator('.mini').waitFor({ state: 'visible', timeout: 10000 });
     await settle(1200);
     assert(await page.locator('.mini').isVisible(), 'mini player missing after play');
+  });
+
+  await check('album add to queue shows exactly one toast', async () => {
+    await noToasts();
+    await page.click('button[aria-label="Add album to queue"]');
+    await settle(600);
+    const toasts = await toastTexts();
+    assert(toasts.length === 1, `album queue showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+    assertIncludes(toasts[0], 'added to queue');
   });
 
   await check('mini player opens now playing', async () => {
@@ -408,6 +454,14 @@ try {
     assert(label && label.includes(title), `skipTo did not switch to "${label}" (now ${title})`);
   });
 
+  await check('queue row long press opens the song menu', async () => {
+    const rows = page.locator('.q-main');
+    if ((await rows.count()) === 0) return;
+    await longPress(rows.first());
+    assert(await page.locator('.now-panel').isVisible(), 'long press closed now playing');
+    await closeSheets();
+  });
+
   await check('lyrics tap-to-seek', async () => {
     await page.click('.np-tab:has-text("Lyrics")');
     await settle(600);
@@ -442,19 +496,56 @@ try {
     assert(after === before, `accent changed from ${before} to ${after} just by opening an album`);
   });
 
-  /* ---------------- song menu ---------------- */
-  await check('song menu: play next', async () => {
-    await openSongMenu(0);
-    await page.click('.menu-actions button:has-text("Play next")');
-    await settle(400);
-    assert((await page.locator('.toast').count()) > 0, 'no toast for play next');
+  /* ---------------- song menu (long press) ---------------- */
+  await check('long press a track opens the menu without playing it', async () => {
+    await closeSheets();
+    const mini = page.locator('.mini-title');
+    const before = (await mini.count()) ? ((await mini.textContent()) ?? '') : '';
+    await longPress(page.locator('.track-hit').first());
+    const after = (await mini.count()) ? ((await mini.textContent()) ?? '') : '';
+    assert(before === after, `long press also started playback (${before} -> ${after})`);
+    assert(await page.locator('.sheet-wrap.open .sheet-panel').isVisible(), 'no song menu after long press');
+    await closeSheets();
   });
 
-  await check('song menu: add to queue', async () => {
+  await check('right click opens the song menu', async () => {
+    await closeSheets();
+    await page.locator('.track-hit').first().click({ button: 'right' });
+    await page.locator('.sheet-wrap.open .sheet-panel').waitFor({ state: 'visible' });
+    await closeSheets();
+  });
+
+  await check('keyboard opens the song menu on a focused row', async () => {
+    await closeSheets();
+    const row = page.locator('.track-hit').first();
+    await row.focus();
+    assert(
+      (await row.getAttribute('aria-keyshortcuts')) === 'Shift+F10',
+      'row lacks the Shift+F10 shortcut',
+    );
+    await page.keyboard.press('Shift+F10');
+    await page.locator('.sheet-wrap.open .sheet-panel').waitFor({ state: 'visible' });
+    await closeSheets();
+  });
+
+  await check('song menu: play next shows exactly one toast', async () => {
+    await openSongMenu(0);
+    await noToasts();
+    await page.click('.menu-actions button:has-text("Play next")');
+    await settle(600);
+    const toasts = await toastTexts();
+    assert(toasts.length === 1, `play next showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+    assertIncludes(toasts[0], 'Playing next');
+  });
+
+  await check('song menu: add to queue shows exactly one toast', async () => {
     await openSongMenu(1);
+    await noToasts();
     await page.click('.menu-actions button:has-text("Add to queue")');
-    await settle(400);
-    assert((await page.locator('.toast').count()) > 0, 'no toast for add to queue');
+    await settle(600);
+    const toasts = await toastTexts();
+    assert(toasts.length === 1, `add to queue showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+    assertIncludes(toasts[0], 'Added to queue');
   });
 
   await check('song menu: star and unstar', async () => {
@@ -462,23 +553,44 @@ try {
     const action = () => page.locator('.menu-actions button:text-is("Star"), .menu-actions button:text-is("Unstar")').first();
     const initial = (await action().textContent())?.trim();
     assert(initial === 'Star' || initial === 'Unstar', `star action missing: ${initial}`);
+    await noToasts();
     await action().click();
     await settle(500);
+    const starredToasts = await toastTexts();
+    assert(starredToasts.length === 1, `star showed ${starredToasts.length} toasts: ${starredToasts.join(' | ')}`);
     await openSongMenu(0);
     const flipped = (await action().textContent())?.trim();
     assert(flipped !== initial, `star action did not flip (${initial} -> ${flipped})`);
+    await noToasts();
     await action().click();
-    await settle(400);
+    await settle(500);
+    const unstarredToasts = await toastTexts();
+    assert(unstarredToasts.length === 1, `unstar showed ${unstarredToasts.length} toasts: ${unstarredToasts.join(' | ')}`);
   });
 
   await check('song menu: rate then clear', async () => {
     await openSongMenu(0);
-    await page.locator('.rating-star').nth(3).click();
-    await settle(400);
+    await noToasts();
+    const already = await page.locator('.rating-star.on').count();
+    const value = already >= 5 ? 4 : already + 1;
+    await page.locator('.rating-star').nth(value - 1).click();
+    await settle(500);
+    const ratedToasts = await toastTexts();
+    assert(ratedToasts.length === 1, `rating showed ${ratedToasts.length} toasts: ${ratedToasts.join(' | ')}`);
     await openSongMenu(0);
-    assert(await page.locator('.rating-star.on').count(), 'rating did not stick');
-    await page.locator('.rating-star.on').first().click();
-    await settle(400);
+    assert(
+      (await page.locator('.rating-star.on').count()) === value,
+      'rating did not stick',
+    );
+    await noToasts();
+    // Tapping the current rating clears it.
+    await page.locator('.rating-star.on').last().click();
+    await settle(500);
+    const clearedToasts = await toastTexts();
+    assert(clearedToasts.length === 1, `clearing the rating showed ${clearedToasts.length} toasts`);
+    await openSongMenu(0);
+    assert((await page.locator('.rating-star.on').count()) === 0, 'rating did not clear');
+    await closeSheets();
   });
 
   await check('song menu: add to playlist sheet', async () => {
@@ -488,8 +600,11 @@ try {
     await addSheet.waitFor({ state: 'visible' });
     const playlists = addSheet.locator('.menu-actions button');
     assert((await playlists.count()) > 0, 'no playlists in add sheet');
+    await noToasts();
     await playlists.first().click();
-    await settle(500);
+    await settle(600);
+    const toasts = await toastTexts();
+    assert(toasts.length === 1, `add to playlist showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
   });
 
   await check('song menu: create a playlist', async () => {
@@ -498,16 +613,20 @@ try {
     const addSheet = page.locator('.sheet-panel[aria-label="Add to playlist"]');
     await addSheet.waitFor({ state: 'visible' });
     await addSheet.locator('.inline-form input').fill('QA Mix');
+    await noToasts();
     await addSheet.locator('.inline-form button').click();
     await settle(700);
-    assert((await page.locator('.toast').count()) > 0, 'no toast after create playlist');
+    const toasts = await toastTexts();
+    assert(toasts.length === 1, `create playlist showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
   });
 
-  await check('song menu: download shows a web fallback error', async () => {
+  await check('song menu: download shows one web fallback toast', async () => {
     await openSongMenu(0);
+    await noToasts();
     await page.click('.menu-actions button:has-text("Download")');
-    await settle(500);
-    const toasts = await page.locator('.toast').allTextContents();
+    await settle(600);
+    const toasts = await toastTexts();
+    assert(toasts.length === 1, `download showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
     assert(toasts.some((text) => /download/i.test(text)), `no download toast: ${toasts.join(' | ')}`);
   });
 
@@ -544,6 +663,23 @@ try {
     await page.locator('.album-actions .pill').click();
     await settle(1000);
     assert(await page.locator('.mini').isVisible(), 'playlist play did not start');
+  });
+
+  await check('playlist add to queue shows exactly one toast', async () => {
+    await noToasts();
+    await page.click('button[aria-label="Add playlist to queue"]');
+    await settle(600);
+    const toasts = await toastTexts();
+    assert(toasts.length === 1, `playlist queue showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+  });
+
+  await check('playlist row long press opens the song menu', async () => {
+    await openSongMenu(0);
+    assert(
+      (await page.locator('.sheet-wrap.open .sheet-panel').count()) === 1,
+      'no menu after long-pressing a playlist row',
+    );
+    await closeSheets();
   });
 
   await check('playlist rename', async () => {
@@ -600,6 +736,16 @@ try {
     assert(await page.locator('.mini').isVisible(), 'search play did not start');
   });
 
+  await check('search song long press opens the song menu', async () => {
+    await closeSheets();
+    const rows = page.locator('button.sres');
+    assert((await rows.count()) > 0, 'no search result rows');
+    await longPress(rows.first());
+    const title = (await page.locator('.sheet-wrap.open .sort-title').first().textContent())?.trim();
+    assert(title, 'song menu has no title');
+    await closeSheets();
+  });
+
   await check('search recent chips', async () => {
     await page.fill('.search-input', '');
     await settle(300);
@@ -617,6 +763,19 @@ try {
       await page.click(`.chips .chip:has-text("${label}")`);
       await settle(300);
     }
+  });
+
+  await check('activity long press opens the song menu, tap still expands', async () => {
+    const rows = page.locator('.rec .rec-main');
+    if ((await rows.count()) === 0) return;
+    await longPress(rows.first());
+    assert((await page.locator('.sheet-wrap.open .sheet-panel').count()) === 1, 'no menu after activity long press');
+    assert((await page.locator('.rec-body').count()) === 0, 'long press also expanded the record');
+    await closeSheets();
+    await rows.first().click();
+    await page.locator('.rec-body').first().waitFor({ state: 'visible' });
+    await rows.first().click();
+    await settle(200);
   });
 
   await check('activity expands a play', async () => {

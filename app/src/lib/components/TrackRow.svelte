@@ -5,6 +5,7 @@
   import { library } from '../stores/library.svelte';
   import { downloads } from '../stores/downloads.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
+  import { longpress } from '../actions/longpress';
   import { songArt } from '../api/art';
   import Cover from './Cover.svelte';
   import Icon from './Icon.svelte';
@@ -44,7 +45,12 @@
 </script>
 
 <div class="track" class:is-current={isCurrent} class:stagger-item={stagger !== undefined} style:--stagger={stagger ?? 0}>
-  <button class="track-hit" aria-label={`Play ${song.title} by ${song.artist ?? ''}`} onclick={activate}>
+  <button
+    class="track-hit"
+    aria-label={`Play ${song.title} by ${song.artist ?? ''}`}
+    use:longpress={{ onLongPress: () => songMenu.open(song) }}
+    onclick={activate}
+  >
     {#if art}
       <Cover url={songArt(song, 80)} alt="" className="s40" />
     {:else if number}
@@ -73,14 +79,4 @@
       <Icon name="x" size={16} />
     </button>
   {/if}
-  <button
-    class="track-more"
-    aria-label={`More options for ${song.title}`}
-    onclick={(event) => {
-      event.stopPropagation();
-      songMenu.open(song);
-    }}
-  >
-    <Icon name="more" size={18} />
-  </button>
 </div>

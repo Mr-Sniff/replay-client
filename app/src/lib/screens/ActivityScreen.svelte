@@ -3,10 +3,15 @@
   import { Capacitor } from '@capacitor/core';
   import { ReplayPlayer } from '../native/player';
   import type { PlayEvent } from '../native/player';
+  import type { Song } from '../api/subsonic';
   import { player } from '../stores/player.svelte';
   import { plays } from '../stores/plays.svelte';
+  import { libraryData } from '../stores/library-data.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { songMenu } from '../stores/song-menu.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { songFromTrack } from '../play';
+  import { longpress } from '../actions/longpress';
   import { friendlyError } from '../api/subsonic';
   import { coverArt } from '../api/art';
   import { groupByDay, playsSince, sumMs, topArtists, isToday } from '../plays';
@@ -111,6 +116,15 @@
 
   function coverFor(play: PlayEvent): string {
     return coverArt(play.track.navidromeId, 80);
+  }
+
+  /** A log entry keeps only the basics; use the queue or library copy when it is around. */
+  function songFor(track: PlayEvent['track']): Song {
+    const queued = player.queue.items.find((item) => item.id === track.navidromeId);
+    if (queued) return songFromTrack(queued);
+    const stored = libraryData.tracks.find((item) => item.id === track.navidromeId);
+    if (stored) return stored;
+    return songFromTrack(track);
   }
 
   function fraction(play: PlayEvent): number {
@@ -271,6 +285,7 @@
           class="rec-main"
           aria-expanded={openExpanded}
           aria-label={`Now playing record for ${current.track.title}`}
+          use:longpress={{ onLongPress: () => songMenu.open(songFor(current.track)) }}
           onclick={() => (expanded = openExpanded ? null : current.id)}
         >
           <span class="rec-top">
@@ -325,6 +340,7 @@
                 class="rec-main"
                 aria-expanded={active}
                 aria-label={`${play.track.title} by ${play.track.artist} at ${timeLabel(play.start)}`}
+                use:longpress={{ onLongPress: () => songMenu.open(songFor(play.track)) }}
                 onclick={() => (expanded = active ? null : play.id)}
               >
                 <span class="rec-top">

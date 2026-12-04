@@ -19,6 +19,32 @@ export function tracksOf(songs: Song[]): TrackItem[] {
   return songs.map(trackOf);
 }
 
+/** Turn a queue item or a play record's track back into a Song for the action sheet. */
+export function songFromTrack(track: {
+  id?: string;
+  navidromeId?: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  albumId?: string;
+  artistId?: string;
+  durationMs?: number;
+  suffix?: string;
+  starred?: boolean;
+}): Song {
+  return {
+    id: track.id ?? track.navidromeId ?? '',
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    albumId: track.albumId,
+    artistId: track.artistId,
+    suffix: track.suffix,
+    duration: track.durationMs ? Math.round(track.durationMs / 1000) : undefined,
+    starred: track.starred ? new Date().toISOString() : undefined,
+  };
+}
+
 /** Play a list; startIndex picks the song, shuffle true randomises the order. */
 export async function playSongs(
   songs: Song[],

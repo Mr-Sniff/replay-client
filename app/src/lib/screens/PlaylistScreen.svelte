@@ -194,7 +194,7 @@
     {#if songs.length === 0}
       <div class="empty">
         <Icon name="queue" size={24} />
-        <p>This playlist is empty. Add songs with the … menu on any track.</p>
+        <p>This playlist is empty. Add songs by holding a track in your library.</p>
       </div>
     {/if}
   {/if}

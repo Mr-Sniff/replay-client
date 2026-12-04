@@ -40,10 +40,10 @@
     <p class="menu-sub">{song.artist ?? ''}{song.album ? ` · ${song.album}` : ''}</p>
 
     <div class="menu-actions">
-      <button onclick={() => run(() => playNext([song]), 'Playing next')}>
+      <button onclick={() => run(() => playNext([song]))}>
         <Icon name="queued" /> Play next
       </button>
-      <button onclick={() => run(() => addToQueue([song]), 'Added to queue')}>
+      <button onclick={() => run(() => addToQueue([song]))}>
         <Icon name="queue" /> Add to queue
       </button>
       <button onclick={() => (showPlaylists = true)}>
@@ -69,7 +69,7 @@
       </button>
       <button
         onclick={() =>
-          run(() => downloadTrack(song), downloaded ? 'Already downloaded' : 'Downloading song')}
+          run(() => downloadTrack(song))}
       >
         <Icon name="download" /> {downloaded ? 'Downloaded' : 'Download'}
       </button>

@@ -481,36 +481,23 @@ export class DotMatrix {
     this.paintGroups(this.groups, t, amp, idle, breathe, rings);
     ctx.globalAlpha = 1;
 
-    if (this.ramp && (this.rampDots.length || this.prevRampDots.length)) {
-      // The accent can change with the cover; re-read it a few times per second, not per frame.
-      if (!this.rampColor || ++this.rampColorAge > 20) {
-        this.rampColorAge = 0;
-        this.rampColor = this.ramp.color() || '#ffffff';
-      }
+    if (this.ramp && this.rampDots.length) {
+      // The ramp must match the accent plate under the panel exactly, including while the accent
+      // fades between songs. --tint-1 is a registered <color> property with a CSS transition, so
+      // reading it every frame returns the same in-between colour the plate is showing. No
+      // separate blending here: one clock, one colour.
+      this.rampColor = this.ramp.color() || this.rampColor || '#ffffff';
       const full = this.spacing * 0.74; // on a 45° grid this radius closes the gaps
-      const paintRamp = (dots: { x: number; y: number; t: number }[]): void => {
-        ctx.beginPath();
-        for (const d of dots) {
-          const r = full * Math.min(1, d.t * 1.05);
-          if (r < 0.3) continue;
-          ctx.moveTo(d.x + r, d.y);
-          ctx.arc(d.x, d.y, r, 0, TAU);
-        }
-        ctx.fill();
-      };
-
-      if (blending && this.prevRampDots.length) {
-        ctx.globalAlpha = 1 - this.blend;
-        ctx.fillStyle = this.prevRampColor || this.rampColor;
-        paintRamp(this.prevRampDots);
-      }
-      ctx.globalAlpha = blending ? this.blend : 1;
-      ctx.fillStyle = blending
-        ? mixCss(this.prevRampColor, this.rampColor, this.blend)
-        : this.rampColor;
-      paintRamp(this.rampDots);
       ctx.globalAlpha = 1;
       ctx.fillStyle = this.rampColor;
+      ctx.beginPath();
+      for (const d of this.rampDots) {
+        const r = full * Math.min(1, d.t * 1.05);
+        if (r < 0.3) continue;
+        ctx.moveTo(d.x + r, d.y);
+        ctx.arc(d.x, d.y, r, 0, TAU);
+      }
+      ctx.fill();
       ctx.fillRect(0, H - 1.5, W, 1.5);
     }
 

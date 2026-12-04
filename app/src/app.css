@@ -2409,6 +2409,18 @@ code { font-family: var(--mono); }
   to { opacity: 0; transform: translateY(8px); }
 }
 
+/* ---------- long press ---------- */
+[data-longpress] {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 150ms ease, filter 150ms ease;
+}
+[data-longpress].lp-holding {
+  transform: scale(.98);
+  filter: brightness(1.14);
+}
+
 /* ---------- reduced motion ---------- */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
