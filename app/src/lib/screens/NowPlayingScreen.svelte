@@ -110,7 +110,7 @@
         },
         // Halftone blend into the accent plate behind the control panel.
         bottomRamp: {
-          height: 190,
+          height: 95,
           color: () => getComputedStyle(document.documentElement).getPropertyValue('--tint-1').trim(),
         },
         onVisibility: (visible) => {

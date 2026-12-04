@@ -1653,8 +1653,9 @@ code { font-family: var(--mono); }
   pointer-events: none;
   background: linear-gradient(180deg, rgba(11, 11, 14, .68) 0%, rgba(11, 11, 14, .30) 52%, rgba(11, 11, 14, 0) 100%);
 }
-/* Dots fill the area above the control panel; the panel sits on a solid accent plate below.
-   The plate starts 12px above the collapsed panel (100% - 312px), matching its side margins. */
+/* Dots fill everything above the control panel; the panel sits on a solid accent plate.
+   The dots' halftone ramp ends 22px below the collapsed panel's top edge (100% - 312px), so the
+   accent only shows around the panel (its sides, bottom and rounded top corners). */
 .now-dots {
   position: absolute;
   top: 0;
@@ -1662,7 +1663,7 @@ code { font-family: var(--mono); }
   right: 0;
   display: block;
   width: 100%;
-  height: calc(100% - 324px);
+  height: calc(100% - 290px);
   z-index: 1;
 }
 .now::before {
@@ -1671,7 +1672,7 @@ code { font-family: var(--mono); }
   left: 0;
   right: 0;
   bottom: 0;
-  height: 324px;
+  height: 290px;
   z-index: 1;
   background: var(--tint-1);
 }
