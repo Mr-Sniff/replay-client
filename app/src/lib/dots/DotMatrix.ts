@@ -52,9 +52,12 @@ interface Tone {
 const ZERO_BANDS = [0, 0, 0, 0, 0, 0, 0, 0];
 const TAU = Math.PI * 2;
 
-/** Dot size multipliers at the quietest (≤40%) and loudest (≥95%) loudness. */
+/** Dot size multipliers at the quietest and loudest moments. */
 const BREATHE_MIN = 0.7;
 const BREATHE_MAX = 1.3;
+/** Loudness percentiles (of the last ~30 s) that map to the smallest and largest dots. */
+const LOW_PCT = 0.25;
+const HIGH_PCT = 0.9;
 
 function parseCssColor(input: string): [number, number, number] | null {
   const value = input.trim();
@@ -153,7 +156,13 @@ export class DotMatrix {
   private bands = [...ZERO_BANDS];
   /** Smoothed loudness (time constant ~300 ms) so the base motion never twitches. */
   private rmsS = 0;
-  private rmsPeak = 0.02;
+  /* Loudness history (dB, last ~30 s at ~30 Hz) and its percentile range, see loudnessRange(). */
+  private dbHist = new Float32Array(900);
+  private dbCount = 0;
+  private dbPos = 0;
+  private dbLo = -30;
+  private dbHi = -10;
+  private rangeTs = 0;
   private bassS = 0;
   /** Beat waves in flight: progress 0..1 and strength. */
   private rings: { p: number; s: number }[] = [];
@@ -242,8 +251,26 @@ export class DotMatrix {
 
   setLevels(levels: { rms: number; bands: number[]; beat: boolean }): void {
     this.rms = clamp(levels.rms, 0, 1);
+    if (this.playing && this.rms > 1e-4) {
+      this.dbHist[this.dbPos] = 20 * Math.log10(this.rms);
+      this.dbPos = (this.dbPos + 1) % this.dbHist.length;
+      this.dbCount = Math.min(this.dbCount + 1, this.dbHist.length);
+    }
     for (let i = 0; i < 8; i++) this.bands[i] = clamp(levels.bands[i] ?? 0, 0, 1);
     if (levels.beat && this.playing) this.spawnRing(0.55 + 0.55 * ((this.bands[0] + this.bands[1]) / 2));
+  }
+
+  /**
+   * Recompute the loudness range from the history: the LOW_PCT percentile maps to the smallest dots,
+   * HIGH_PCT to the largest. Ranking against the music itself (rather than its recent peak) keeps
+   * the time spent at each extreme the same for heavily compressed and dynamic songs.
+   */
+  private loudnessRange(): void {
+    if (this.dbCount < 20) return;
+    const sorted = Array.from(this.dbHist.subarray(0, this.dbCount)).sort((a, b) => a - b);
+    const at = (pct: number): number => sorted[Math.min(sorted.length - 1, Math.floor(pct * sorted.length))];
+    this.dbLo = at(LOW_PCT);
+    this.dbHi = Math.max(at(HIGH_PCT), this.dbLo + 1.5);
   }
 
   private spawnRing(strength: number): void {
@@ -464,8 +491,13 @@ export class DotMatrix {
     if (Math.abs(target - this.amp) < 0.002) this.amp = target;
     // Raw RMS of real music is small (≈0.05–0.3), so normalise it against a slowly decaying peak:
     // loud parts reach ~1 whatever the mastering level.
-    this.rmsPeak = Math.max(this.rms, this.rmsPeak * (1 - ease(4000)), 0.02);
-    this.rmsS += (this.rms / this.rmsPeak - this.rmsS) * ease(160);
+    const now = performance.now();
+    if (now - this.rangeTs > 500) {
+      this.rangeTs = now;
+      this.loudnessRange();
+    }
+    const db = 20 * Math.log10(Math.max(this.rms, 1e-4));
+    this.rmsS += (clamp((db - this.dbLo) / (this.dbHi - this.dbLo), 0, 1) - this.rmsS) * ease(140);
     this.bassS += ((this.bands[0] + this.bands[1]) / 2 - this.bassS) * ease(90);
 
     // Passages where no beat is detected still get a regular soft wave.
@@ -479,9 +511,9 @@ export class DotMatrix {
     const amp = this.amp;
     const idle = 1 - amp;
     // Uniform, smooth breathing from loudness: every dot moves together, nothing jitters.
-    // Loudness (0..1 of the song's recent peak) maps to dot size over its full range: 40% or
-    // quieter gives the smallest dots, 95% or louder the largest. Bass adds a small kick on top.
-    const level = clamp((this.rmsS - 0.4) / 0.55, 0, 1);
+    // Where this moment ranks among the last ~30 s: quietest LOW_PCT → smallest dots, loudest
+    // (1 - HIGH_PCT) → largest. Bass adds a small kick on top.
+    const level = this.rmsS;
     const breathe = 1 + amp * (BREATHE_MIN + (BREATHE_MAX - BREATHE_MIN) * level - 1 + 0.08 * this.bassS);
     const rings = this.rings;
 
