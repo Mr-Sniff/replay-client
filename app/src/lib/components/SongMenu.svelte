@@ -10,6 +10,7 @@
   import { friendlyError } from '../api/subsonic';
   import { addToQueue, downloadTrack, playNext, rateSong, setSongStar, tracksOf } from '../play';
   import { ReplayPlayer } from '../native/player';
+  import { player } from '../stores/player.svelte';
 
   let showPlaylists = $state(false);
 
@@ -59,7 +60,7 @@
           run(async () => {
             const queue = await ReplayPlayer.getQueue();
             const at = queue.items.findIndex((t) => t.id === song.id);
-            if (at >= 0) await ReplayPlayer.skipTo({ index: Math.round(at) });
+            if (at >= 0) await player.skipTo(Math.round(at));
             else
               await ReplayPlayer.setQueue({ items: tracksOf([song]), startIndex: 0, reason: 'clickrow' });
           })}
@@ -119,7 +120,7 @@
   {/if}
 </Sheet>
 
-{#if showPlaylists && song}
+{#if song}
   <AddToPlaylistSheet
     open={showPlaylists}
     songId={song.id}

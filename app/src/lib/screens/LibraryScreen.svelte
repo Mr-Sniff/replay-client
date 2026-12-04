@@ -68,6 +68,7 @@
   const tracks = $derived(libraryData.tracks);
   const loaded = $derived(libraryData.loaded);
   const sort = $derived(libraryData.sort);
+  const contentKey = $derived(`${segment}:${sort[segment]}:${loading ? 'loading' : 'ready'}`);
 
   onMount(() => {
     void plays.init();
@@ -356,109 +357,117 @@
     </div>
   {/if}
 
-  {#if !error && segment === 'playlists'}
-    {#if playlistRows.length}
-      <div class="grid">
-        {#each playlistRows as row (row.item.id)}
-          {@const playlist = row.item}
-          {@const songs = playlistTracks(playlist)}
-          <button
-            class="gcard"
-            aria-label={`Playlist ${playlist.name}, ${songs.length || playlist.songCount || 0} tracks`}
-            onclick={() => openPlaylist(playlist.id)}
-          >
-            <Cover urls={playlistCoverUrls(playlist, songs, 300)} alt="" />
-            <span class="gcard-title">{playlist.name}</span>
-            <span class="gcard-artist">{songs.length || playlist.songCount || 0} tracks</span>
-            <span class="gcard-meta">
-              {playlistDuration(playlist) ? `${Math.round(playlistDuration(playlist) / 60000)} min · ` : ''}{row.plays
-                ? `${row.plays} ${plural(row.plays, 'play')}`
-                : 'Not played yet'}
-            </span>
-          </button>
-        {/each}
-      </div>
-    {:else if !loading}
-      <div class="empty">
-        <Icon name="library" size={24} />
-        <p>No playlists on the server yet.</p>
-      </div>
-    {/if}
-  {:else if !error && segment === 'albums'}
-    {#if albumRows.length}
-      <div class="grid">
-        {#each albumRows as row (row.item.id)}
-          {@const album = row.item}
-          <button
-            class="gcard"
-            aria-label={`${album.name} by ${album.artist ?? ''}`}
-            onclick={() => openAlbum(album.id)}
-          >
-            <Cover url={albumArt(album, 400)} alt="" />
-            <span class="gcard-title">{album.name}</span>
-            <span class="gcard-artist">{album.artist ?? 'Unknown artist'}</span>
-            <span class="gcard-meta">
-              {album.year ? `${album.year} · ` : ''}{album.songCount ?? 0} tracks
-            </span>
-          </button>
-        {/each}
-      </div>
-      {#if !libraryData.albumsDone}
-        <button class="btn ghost wide load-more" onclick={loadMore} disabled={loadingMore}>
-          {loadingMore ? 'Loading…' : 'Load more albums'}
-        </button>
+  {#key contentKey}
+    <div class="lib-body">
+      {#if !error && segment === 'playlists'}
+        {#if playlistRows.length}
+          <div class="grid">
+            {#each playlistRows as row, i (row.item.id)}
+              {@const playlist = row.item}
+              {@const songs = playlistTracks(playlist)}
+              <button
+                class="gcard stagger-item"
+                style:--stagger={i < 12 ? i : 0}
+                aria-label={`Playlist ${playlist.name}, ${songs.length || playlist.songCount || 0} tracks`}
+                onclick={() => openPlaylist(playlist.id)}
+              >
+                <Cover urls={playlistCoverUrls(playlist, songs, 300)} alt="" />
+                <span class="gcard-title">{playlist.name}</span>
+                <span class="gcard-artist">{songs.length || playlist.songCount || 0} tracks</span>
+                <span class="gcard-meta">
+                  {playlistDuration(playlist) ? `${Math.round(playlistDuration(playlist) / 60000)} min · ` : ''}{row.plays
+                    ? `${row.plays} ${plural(row.plays, 'play')}`
+                    : 'Not played yet'}
+                </span>
+              </button>
+            {/each}
+          </div>
+        {:else if !loading}
+          <div class="empty">
+            <Icon name="library" size={24} />
+            <p>No playlists on the server yet.</p>
+          </div>
+        {/if}
+      {:else if !error && segment === 'albums'}
+        {#if albumRows.length}
+          <div class="grid">
+            {#each albumRows as row, i (row.item.id)}
+              {@const album = row.item}
+              <button
+                class="gcard stagger-item"
+                style:--stagger={i < 12 ? i : 0}
+                aria-label={`${album.name} by ${album.artist ?? ''}`}
+                onclick={() => openAlbum(album.id)}
+              >
+                <Cover url={albumArt(album, 400)} alt="" />
+                <span class="gcard-title">{album.name}</span>
+                <span class="gcard-artist">{album.artist ?? 'Unknown artist'}</span>
+                <span class="gcard-meta">
+                  {album.year ? `${album.year} · ` : ''}{album.songCount ?? 0} tracks
+                </span>
+              </button>
+            {/each}
+          </div>
+          {#if !libraryData.albumsDone}
+            <button class="btn ghost wide load-more" onclick={loadMore} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : 'Load more albums'}
+            </button>
+          {/if}
+        {:else if !loading}
+          <div class="empty"><Icon name="library" size={24} /><p>No albums yet.</p></div>
+        {/if}
+      {:else if !error && segment === 'artists'}
+        {#if artistRows.length}
+          <div class="list">
+            {#each artistRows as row, i (row.item.id)}
+              {@const artist = row.item}
+              <button
+                class="artist-row stagger-item"
+                style:--stagger={i < 12 ? i : 0}
+                aria-label={artist.name}
+                onclick={() => openArtist(artist.id)}
+              >
+                <Cover url={artistArt(artist, 200)} alt="" className="node-cover" />
+                <span class="lmain">
+                  <span class="lname">{artist.name}</span>
+                  <span class="lsub">
+                    {artist.albumCount ?? 0} {plural(artist.albumCount ?? 0, 'album')} · {row.plays
+                      ? `${row.plays} ${plural(row.plays, 'play')}`
+                      : 'Not played yet'}
+                  </span>
+                </span>
+                <span class="sres-go"><Icon name="chevronRight" size={20} /></span>
+              </button>
+            {/each}
+          </div>
+        {:else if !loading}
+          <div class="empty"><Icon name="user" size={24} /><p>No artists yet.</p></div>
+        {/if}
+      {:else if !error && segment === 'tracks'}
+        {#if trackRows.length}
+          <div class="list">
+            {#each trackRows as row, i (row.item.id)}
+              <TrackRow
+                song={row.item}
+                index={i}
+                art
+                showArtist
+                stagger={i < 12 ? i : 0}
+                onplay={() => playTrack(i)}
+              />
+            {/each}
+          </div>
+          {#if !libraryData.tracksDone}
+            <button class="btn ghost wide load-more" onclick={loadMore} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : 'Load more tracks'}
+            </button>
+          {/if}
+        {:else if !loading}
+          <div class="empty"><Icon name="disc" size={24} /><p>No tracks yet.</p></div>
+        {/if}
       {/if}
-    {:else if !loading}
-      <div class="empty"><Icon name="library" size={24} /><p>No albums yet.</p></div>
-    {/if}
-  {:else if !error && segment === 'artists'}
-    {#if artistRows.length}
-      <div class="list">
-        {#each artistRows as row (row.item.id)}
-          {@const artist = row.item}
-          <button
-            class="artist-row"
-            aria-label={artist.name}
-            onclick={() => openArtist(artist.id)}
-          >
-            <Cover url={artistArt(artist, 200)} alt="" className="node-cover" />
-            <span class="lmain">
-              <span class="lname">{artist.name}</span>
-              <span class="lsub">
-                {artist.albumCount ?? 0} {plural(artist.albumCount ?? 0, 'album')} · {row.plays
-                  ? `${row.plays} ${plural(row.plays, 'play')}`
-                  : 'Not played yet'}
-              </span>
-            </span>
-            <span class="sres-go"><Icon name="chevronRight" size={20} /></span>
-          </button>
-        {/each}
-      </div>
-    {:else if !loading}
-      <div class="empty"><Icon name="user" size={24} /><p>No artists yet.</p></div>
-    {/if}
-  {:else if !error && segment === 'tracks'}
-    {#if trackRows.length}
-      <div class="list">
-        {#each trackRows as row, i (row.item.id)}
-          <TrackRow
-            song={row.item}
-            index={i}
-            art
-            showArtist
-            onplay={() => playTrack(i)}
-          />
-        {/each}
-      </div>
-      {#if !libraryData.tracksDone}
-        <button class="btn ghost wide load-more" onclick={loadMore} disabled={loadingMore}>
-          {loadingMore ? 'Loading…' : 'Load more tracks'}
-        </button>
-      {/if}
-    {:else if !loading}
-      <div class="empty"><Icon name="disc" size={24} /><p>No tracks yet.</p></div>
-    {/if}
-  {/if}
+    </div>
+  {/key}
 </main>
 
 <Sheet open={sortOpen} title={`Sort ${segment}`} onclose={() => (sortOpen = false)}>

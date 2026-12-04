@@ -114,13 +114,18 @@ async function seekMax() {
 }
 
 async function openSongMenu(index = 0) {
-  if ((await page.locator('.sheet-wrap.open').count()) > 0) {
+  if ((await page.locator('.sheet-wrap').count()) > 0) {
     await page.keyboard.press('Escape');
-    await settle(250);
+    await page
+      .locator('.sheet-wrap')
+      .first()
+      .waitFor({ state: 'detached', timeout: 3000 })
+      .catch(() => undefined);
+    await settle(150);
   }
   const buttons = page.locator('.track-more[aria-label^="More options"]');
   await buttons.nth(index).click();
-  await page.locator('.sheet-panel').waitFor({ state: 'visible' });
+  await page.locator('.sheet-panel').first().waitFor({ state: 'visible' });
 }
 
 try {
@@ -164,6 +169,18 @@ try {
       await settle(300);
       assert(await page.locator('main.screen.active').isVisible(), `${name} tab has no screen`);
     }
+  });
+
+  await check('browser back pops a pushed page', async () => {
+    await page.click(tab('Library'));
+    await page.click(segment('Albums'));
+    await page.locator('.gcard').first().waitFor({ state: 'visible', timeout: 15000 });
+    await page.locator('.gcard').first().click();
+    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+    await page.goBack();
+    await settle(450);
+    await page.locator('.album-title').waitFor({ state: 'detached', timeout: 5000 });
+    await page.locator('.gcard').first().waitFor({ state: 'visible', timeout: 10000 });
   });
 
   /* ---------------- library ---------------- */
@@ -253,6 +270,14 @@ try {
     assert(title && title !== 'Silence.', `now playing empty: ${title}`);
   });
 
+  await check('browser back closes now playing', async () => {
+    await page.goBack();
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+    assert(await page.locator('.mini').isVisible(), 'mini player disappeared after back');
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+  });
+
   /* ---------------- now playing ---------------- */
   await check('next advances to the next track', async () => {
     const before = await npTitle();
@@ -329,6 +354,8 @@ try {
     await page.mouse.up();
     await settle(500);
     assert(await page.locator('.now-panel.sheet-open').count(), 'sheet did not open');
+    const activeTab = (await page.locator('.np-tab.on').textContent())?.trim();
+    assert(activeTab === 'Queue', `sheet opened on "${activeTab}" instead of Queue`);
   });
 
   await check('info tab shows the open play record', async () => {
@@ -398,6 +425,23 @@ try {
     await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
   });
 
+  await check('accent stays with the playing song on other album pages', async () => {
+    const tint = () =>
+      page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--tint-1').trim(),
+      );
+    const before = await tint();
+    assert(before, 'no --tint-1 on the document');
+    await page.click(tab('Library'));
+    await page.click(segment('Albums'));
+    await page.locator('.gcard').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('button.gcard[aria-label^="Night Drive by"]').click();
+    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+    await settle(900);
+    const after = await tint();
+    assert(after === before, `accent changed from ${before} to ${after} just by opening an album`);
+  });
+
   /* ---------------- song menu ---------------- */
   await check('song menu: play next', async () => {
     await openSongMenu(0);
@@ -440,8 +484,9 @@ try {
   await check('song menu: add to playlist sheet', async () => {
     await openSongMenu(0);
     await page.click('.menu-actions button:has-text("Add to playlist")');
-    await page.locator('.sheet-panel').waitFor({ state: 'visible' });
-    const playlists = page.locator('.sheet-panel .menu-actions button');
+    const addSheet = page.locator('.sheet-panel[aria-label="Add to playlist"]');
+    await addSheet.waitFor({ state: 'visible' });
+    const playlists = addSheet.locator('.menu-actions button');
     assert((await playlists.count()) > 0, 'no playlists in add sheet');
     await playlists.first().click();
     await settle(500);
@@ -450,8 +495,10 @@ try {
   await check('song menu: create a playlist', async () => {
     await openSongMenu(1);
     await page.click('.menu-actions button:has-text("Add to playlist")');
-    await page.locator('.sheet-panel .inline-form input').fill('QA Mix');
-    await page.click('.sheet-panel .inline-form button');
+    const addSheet = page.locator('.sheet-panel[aria-label="Add to playlist"]');
+    await addSheet.waitFor({ state: 'visible' });
+    await addSheet.locator('.inline-form input').fill('QA Mix');
+    await addSheet.locator('.inline-form button').click();
     await settle(700);
     assert((await page.locator('.toast').count()) > 0, 'no toast after create playlist');
   });
@@ -475,7 +522,8 @@ try {
     const link = page.locator('.menu-links button:has-text("Go to artist")');
     if ((await link.count()) === 0) return;
     await link.click();
-    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+    await settle(400);
+    await page.locator('.album-title').first().waitFor({ state: 'visible', timeout: 10000 });
   });
 
   /* ---------------- artist and playlist ---------------- */

@@ -5,7 +5,6 @@
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
-  import { applyTintFromCover } from '../images';
   import { playlistCoverUrls } from '../api/art';
   import { humanDuration, plural } from '../format';
   import { addToQueue, downloadPlaylist, playSongs, shuffleSongs } from '../play';
@@ -38,10 +37,6 @@
     const playlistId = id;
     if (!playlistId) return;
     void load(playlistId);
-  });
-
-  $effect(() => {
-    if (playlist) applyTintFromCover(coverUrls[0], playlist.id);
   });
 
   async function load(playlistId: string): Promise<void> {
@@ -190,6 +185,7 @@
           {song}
           index={i}
           showArtist
+          stagger={i < 12 ? i : 0}
           onplay={() => playSongs(songs, i)}
           onremove={() => removeSong(i)}
         />

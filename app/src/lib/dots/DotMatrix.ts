@@ -52,6 +52,35 @@ interface Tone {
 const ZERO_BANDS = [0, 0, 0, 0, 0, 0, 0, 0];
 const TAU = Math.PI * 2;
 
+function parseCssColor(input: string): [number, number, number] | null {
+  const value = input.trim();
+  if (!value) return null;
+  if (value.startsWith('#')) {
+    let hex = value.slice(1);
+    if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
+    if (hex.length !== 6) return null;
+    const n = Number.parseInt(hex, 16);
+    if (!Number.isFinite(n)) return null;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const match = value.match(/rgba?\(([^)]+)\)/i);
+  if (match) {
+    const parts = match[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+    if (parts.length >= 3 && parts.slice(0, 3).every((v) => Number.isFinite(v))) {
+      return [parts[0], parts[1], parts[2]];
+    }
+  }
+  return null;
+}
+
+function mixCss(a: string, b: string, t: number): string {
+  const A = parseCssColor(a);
+  const B = parseCssColor(b);
+  if (!A || !B) return t < 0.5 ? a : b;
+  const c = A.map((v, i) => Math.round(v + (B[i] - v) * t));
+  return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+}
+
 function clamp(v: number, a: number, b: number): number {
   return Math.max(a, Math.min(b, v));
 }
@@ -93,6 +122,11 @@ export class DotMatrix {
   private rampColorAge = 0;
 
   private groups: Group[] = [];
+  private prevGroups: Group[] = [];
+  private prevRampDots: { x: number; y: number; t: number }[] = [];
+  private prevRampColor = '';
+  /** 0 → new cover fading in, 1 → no crossfade in progress. */
+  private blend = 1;
   private W = 0;
   private H = 0;
   private dpr = 1;
@@ -235,6 +269,18 @@ export class DotMatrix {
     this.canvas.height = Math.round(H * this.dpr);
 
     const tone = this.sampleTone(source ?? makeFallback(seed), W, H);
+    const hadGroups = this.groups.length > 0;
+    if (hadGroups && !this.reduced) {
+      this.prevGroups = this.groups;
+      this.prevRampDots = this.rampDots;
+      this.prevRampColor = this.rampColor || this.ramp?.color() || '#ffffff';
+      this.blend = 0;
+    } else {
+      this.prevGroups = [];
+      this.prevRampDots = [];
+      this.prevRampColor = '';
+      this.blend = 1;
+    }
     this.groups = this.makeDots(tone, W, H);
     this.drawn = false;
     this.amp = this.playing && !this.reduced ? 1 : 0;
@@ -423,8 +469,74 @@ export class DotMatrix {
     const breathe = 1 + amp * (0.1 * this.rmsS + 0.06 * this.bassS);
     const rings = this.rings;
 
-    // One path and one fill per colour group: thousands of separate fill() calls made phones stutter.
-    for (const group of this.groups) {
+    if (this.blend < 1) this.blend = Math.min(1, this.blend + dt / 600);
+    const blending = this.blend < 1;
+
+    // Crossfade from the old cover's dots to the new ones: draw both fields with alpha for 600 ms.
+    if (blending && this.prevGroups.length) {
+      ctx.globalAlpha = 1 - this.blend;
+      this.paintGroups(this.prevGroups, t, amp, idle, breathe, rings);
+    }
+    ctx.globalAlpha = blending ? this.blend : 1;
+    this.paintGroups(this.groups, t, amp, idle, breathe, rings);
+    ctx.globalAlpha = 1;
+
+    if (this.ramp && (this.rampDots.length || this.prevRampDots.length)) {
+      // The accent can change with the cover; re-read it a few times per second, not per frame.
+      if (!this.rampColor || ++this.rampColorAge > 20) {
+        this.rampColorAge = 0;
+        this.rampColor = this.ramp.color() || '#ffffff';
+      }
+      const full = this.spacing * 0.74; // on a 45° grid this radius closes the gaps
+      const paintRamp = (dots: { x: number; y: number; t: number }[]): void => {
+        ctx.beginPath();
+        for (const d of dots) {
+          const r = full * Math.min(1, d.t * 1.05);
+          if (r < 0.3) continue;
+          ctx.moveTo(d.x + r, d.y);
+          ctx.arc(d.x, d.y, r, 0, TAU);
+        }
+        ctx.fill();
+      };
+
+      if (blending && this.prevRampDots.length) {
+        ctx.globalAlpha = 1 - this.blend;
+        ctx.fillStyle = this.prevRampColor || this.rampColor;
+        paintRamp(this.prevRampDots);
+      }
+      ctx.globalAlpha = blending ? this.blend : 1;
+      ctx.fillStyle = blending
+        ? mixCss(this.prevRampColor, this.rampColor, this.blend)
+        : this.rampColor;
+      paintRamp(this.rampDots);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = this.rampColor;
+      ctx.fillRect(0, H - 1.5, W, 1.5);
+    }
+
+    if (!blending && (this.prevGroups.length || this.prevRampDots.length)) {
+      this.prevGroups = [];
+      this.prevRampDots = [];
+      this.prevRampColor = '';
+    }
+    this.drawn = true;
+  }
+
+  /**
+   * One path and one fill per colour group: thousands of separate fill() calls made phones stutter.
+   * Covers both the current and the outgoing dot field during a crossfade.
+   */
+  private paintGroups(
+    groups: Group[],
+    t: number,
+    amp: number,
+    idle: number,
+    breathe: number,
+    rings: { p: number; s: number }[],
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    for (const group of groups) {
       ctx.fillStyle = group.css;
       ctx.beginPath();
       for (const dot of group.dots) {
@@ -442,25 +554,5 @@ export class DotMatrix {
       }
       ctx.fill();
     }
-
-    if (this.ramp && this.rampDots.length) {
-      // The accent can change with the album; re-read it a few times per second, not per frame.
-      if (!this.rampColor || ++this.rampColorAge > 20) {
-        this.rampColorAge = 0;
-        this.rampColor = this.ramp.color() || '#ffffff';
-      }
-      ctx.fillStyle = this.rampColor;
-      ctx.beginPath();
-      const full = this.spacing * 0.74; // on a 45° grid this radius closes the gaps
-      for (const d of this.rampDots) {
-        const r = full * Math.min(1, d.t * 1.05);
-        if (r < 0.3) continue;
-        ctx.moveTo(d.x + r, d.y);
-        ctx.arc(d.x, d.y, r, 0, TAU);
-      }
-      ctx.fill();
-      ctx.fillRect(0, H - 1.5, W, 1.5);
-    }
-    this.drawn = true;
   }
 }

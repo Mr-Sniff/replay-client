@@ -4,11 +4,13 @@
   import { albumArt } from '../api/art';
   import Cover from './Cover.svelte';
 
-  let { album }: { album: Album } = $props();
+  let { album, stagger }: { album: Album; stagger?: number } = $props();
 </script>
 
 <button
   class="gcard"
+  class:stagger-item={stagger !== undefined}
+  style:--stagger={stagger ?? 0}
   aria-label={`${album.name} by ${album.artist ?? 'unknown artist'}`}
   onclick={() => ui.openAlbum(album.id)}
 >

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { ReplayPlayer } from '../native/player';
   import type { PlayEvent, QueueState } from '../native/player';
   import type { Album, StructuredLyrics } from '../api/subsonic';
@@ -9,8 +9,8 @@
   import { library } from '../stores/library.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { registerBack } from '../stores/back.svelte';
   import { coverArt } from '../api/art';
-  import { applyTintFromCover } from '../images';
   import { clock, dateTimeLabel, START_WORDS } from '../format';
   import { DotMatrix } from '../dots/DotMatrix';
   import { levels } from '../dots/levels.svelte';
@@ -41,6 +41,28 @@
   let loadedLyricsFor = '';
   let lastScrolled = -1;
   let dragMoved = false;
+
+  type ArtDir = 'next' | 'previous' | 'other';
+  interface ArtLayer {
+    key: string;
+    url: string;
+    leaving: boolean;
+    entering: boolean;
+    dir: ArtDir;
+  }
+  interface MetaLayer {
+    key: string;
+    title: string;
+    artist: string;
+    leaving: boolean;
+  }
+
+  let artLayers = $state<ArtLayer[]>([]);
+  let metaLayers = $state<MetaLayer[]>([]);
+  let artSeq = 0;
+  let lastTrackId = '';
+  let artCleanup: ReturnType<typeof setTimeout> | null = null;
+  let metaCleanup: ReturnType<typeof setTimeout> | null = null;
 
   const current = $derived(player.state.current);
   const openPlay = $derived(player.currentPlay && player.currentPlay.end === null ? player.currentPlay : null);
@@ -132,13 +154,71 @@
       matrix = null;
       if (heroWantsLevels) levels.release();
       heroWantsLevels = false;
+      if (artCleanup) clearTimeout(artCleanup);
+      if (metaCleanup) clearTimeout(metaCleanup);
     };
   });
 
   $effect(() => {
     if (!matrix) return;
     if (coverUrl) void matrix.setCover(coverUrl, current?.albumId ?? current?.id ?? 'now');
-    applyTintFromCover(coverUrl, current?.albumId ?? current?.id ?? 'now');
+  });
+
+  // Cover and title crossfade on every track change; direction comes from the action that made
+  // the change (next = slide left, previous = slide right, automatic = scale + fade).
+  $effect(() => {
+    const track = current;
+    if (!track) {
+      lastTrackId = '';
+      artLayers = [];
+      metaLayers = [];
+      return;
+    }
+    const url = coverUrl;
+    if (track.id === lastTrackId) {
+      const at = untrack(() => artLayers.findIndex((layer) => !layer.leaving));
+      if (at >= 0 && untrack(() => artLayers[at]?.url) !== url) {
+        artLayers = artLayers.map((layer, index) => (index === at ? { ...layer, url } : layer));
+      }
+      return;
+    }
+    const initial = !lastTrackId;
+    const dir: ArtDir = initial ? 'other' : player.takeDirection();
+    const oldArt = untrack(() => artLayers).map((layer) => ({
+      ...layer,
+      leaving: true,
+      entering: false,
+      dir,
+    }));
+    const oldMeta = untrack(() => metaLayers).map((layer) => ({ ...layer, leaving: true }));
+    artSeq += 1;
+    const key = `${track.id}:${artSeq}`;
+    artLayers = [
+      ...oldArt,
+      { key, url, leaving: false, entering: !initial, dir },
+    ];
+    metaLayers = [
+      ...oldMeta,
+      { key, title: track.title, artist: `${track.artist} · ${track.album}`, leaving: false },
+    ];
+    lastTrackId = track.id;
+    if (artCleanup) clearTimeout(artCleanup);
+    artCleanup = setTimeout(() => {
+      artLayers = artLayers.filter((layer) => !layer.leaving);
+    }, 400);
+    if (metaCleanup) clearTimeout(metaCleanup);
+    metaCleanup = setTimeout(() => {
+      metaLayers = metaLayers.filter((layer) => !layer.leaving);
+    }, 400);
+  });
+
+  // The Android back button collapses the expanded details panel before the screen closes.
+  $effect(() => {
+    if (!sheetOpen) return;
+    return registerBack(() => {
+      setSheet(false);
+      return true;
+    });
   });
 
   $effect(() => {
@@ -212,6 +292,12 @@
 
   function setSheet(open: boolean): void {
     sheetOpen = open;
+    if (open) {
+      // The queue is what people open this panel for most often; Info and Lyrics stay one tap away.
+      tab = 'queue';
+      lastScrolled = -1;
+      queueRefresh();
+    }
     const el = panel;
     if (!el) return;
     el.style.transition = '';
@@ -396,7 +482,22 @@
           <button class="pill" onclick={close}>Go back</button>
         </div>
       {:else}
-        <Cover url={coverUrl} alt="" className="now-art" eager />
+        <div class="now-art" aria-hidden="true">
+          {#each artLayers as layer (layer.key)}
+            <div
+              class="art-layer"
+              class:art-leaving={layer.leaving}
+              class:anim-enter-next={layer.entering && !layer.leaving && layer.dir === 'next'}
+              class:anim-enter-prev={layer.entering && !layer.leaving && layer.dir === 'previous'}
+              class:anim-enter-fade={layer.entering && !layer.leaving && layer.dir === 'other'}
+              class:anim-leave-next={layer.leaving && layer.dir === 'next'}
+              class:anim-leave-prev={layer.leaving && layer.dir === 'previous'}
+              class:anim-leave-fade={layer.leaving && layer.dir === 'other'}
+            >
+              <Cover url={layer.url} alt="" className="art-fill" eager />
+            </div>
+          {/each}
+        </div>
         <div class="now-panel" class:sheet-open={sheetOpen} bind:this={panel}>
           <button
             class="np-handle"
@@ -417,8 +518,14 @@
             <span class="eyebrow">Track {Math.max(1, player.state.index + 1)} of {player.queue.items.length || 1}</span>
             <span class="eyebrow">{album?.year ?? new Date().getFullYear()}</span>
           </div>
-          <h2 class="np-title">{current.title}</h2>
-          <p class="np-artist">{current.artist} · {current.album}</p>
+          <div class="np-meta">
+            {#each metaLayers as layer (layer.key)}
+              <div class="np-meta-layer" class:np-meta-leaving={layer.leaving} class:np-meta-current={!layer.leaving} aria-hidden={layer.leaving || undefined}>
+                <h2 class="np-title">{layer.title}</h2>
+                <p class="np-artist">{layer.artist}</p>
+              </div>
+            {/each}
+          </div>
 
           <div class="np-progress">
             <div
@@ -446,13 +553,13 @@
             <button class="iconbtn ctrl" class:on={player.state.shuffle} aria-pressed={player.state.shuffle} aria-label="Shuffle" onclick={() => act(() => ReplayPlayer.setShuffle({ enabled: !player.state.shuffle }))}>
               <Icon name="shuffle" size={22} />
             </button>
-            <button class="iconbtn ctrl" aria-label="Previous track" onclick={() => act(() => ReplayPlayer.previous())}>
+            <button class="iconbtn ctrl" aria-label="Previous track" onclick={() => act(() => player.previous())}>
               <Icon name="prev" size={24} />
             </button>
             <button class="playbtn" aria-label={player.state.playing ? 'Pause' : 'Play'} onclick={() => act(() => ReplayPlayer.toggle())}>
               <Icon name={player.state.playing ? 'pause' : 'play'} size={26} />
             </button>
-            <button class="iconbtn ctrl" aria-label="Next track" onclick={() => act(() => ReplayPlayer.next())}>
+            <button class="iconbtn ctrl" aria-label="Next track" onclick={() => act(() => player.next())}>
               <Icon name="next" size={24} />
             </button>
             <button class="iconbtn ctrl" class:on={player.state.repeat !== 'off'} aria-pressed={player.state.repeat !== 'off'} aria-label={`Repeat: ${player.state.repeat}`} onclick={cycleRepeat}>
@@ -506,7 +613,7 @@
                   </div>
                   {#each upNext as row (row.item.id + ':' + row.index)}
                     <div class="q-row">
-                      <button class="q-main" aria-label={`Play ${row.item.title} next`} onclick={() => act(() => ReplayPlayer.skipTo({ index: row.index }))}>
+                      <button class="q-main" aria-label={`Play ${row.item.title} next`} onclick={() => act(() => player.skipTo(row.index))}>
                         <Cover url={row.item.coverUrl ?? coverArt(row.item.albumId ?? row.item.id, 120)} alt="" className="s40" />
                         <span class="lmain">
                           <span class="lname">{row.item.title}</span>

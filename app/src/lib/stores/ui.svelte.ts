@@ -90,11 +90,15 @@ interface HistoryState {
   now?: boolean;
 }
 
+export type NavDirection = 'push' | 'back' | 'tab';
+
 class UiStore {
   route = $state<Route>({ kind: 'tab', tab: 'home' });
   /** The last tab the user was on; detail pages keep it highlighted in the dock. */
   tab = $state<Tab>('home');
   nowOpen = $state(false);
+  /** Sets the entrance/exit animation used by the screen transition in App.svelte. */
+  navDirection = $state<NavDirection>('tab');
   /** Bumped when the active tab is tapped again (screens scroll to top). */
   tabClickRev = $state(0);
   librarySegment = $state<LibrarySegment>('playlists');
@@ -106,6 +110,20 @@ class UiStore {
 
   get activeTab(): Tab {
     return this.route.kind === 'tab' ? this.route.tab : this.tab;
+  }
+
+  /** Identity of the visible screen, used to key its transition. */
+  get routeKey(): string {
+    const route = this.route;
+    if (route.kind === 'tab') return `tab:${route.tab}`;
+    if (route.kind === 'album' || route.kind === 'artist' || route.kind === 'playlist') {
+      return `${route.kind}:${route.id}`;
+    }
+    return route.kind;
+  }
+
+  get isHomeTab(): boolean {
+    return this.route.kind === 'tab' && this.route.tab === 'home';
   }
 
   get isDetail(): boolean {
@@ -135,6 +153,9 @@ class UiStore {
     window.addEventListener('popstate', (event) => {
       const state = event.state as HistoryState | null;
       const next = state?.rp ?? parseHash(window.location.hash);
+      const previous = this.route;
+      this.navDirection =
+        previous.kind === 'tab' && next.kind === 'tab' ? 'tab' : 'back';
       this.route = next;
       this.nowOpen = Boolean(state?.now);
       if (next.kind === 'tab') this.tab = next.tab;
@@ -145,6 +166,13 @@ class UiStore {
   navigate(route: Route, replace = false): void {
     if (sameRoute(this.route, route) && !this.nowOpen) return;
     const plain = plainRoute(route);
+    const from = this.route;
+    this.navDirection =
+      from.kind === 'tab' && plain.kind === 'tab'
+        ? 'tab'
+        : plain.kind === 'tab'
+          ? 'back'
+          : 'push';
     if (replace) {
       window.history.replaceState({ rp: plain, now: false }, '', hrefFor(plain));
     } else {
@@ -178,6 +206,15 @@ class UiStore {
     } else {
       this.navigate({ kind: 'tab', tab: this.tab }, true);
     }
+  }
+
+  /** Android back from any non-Home tab lands on Home without stacking history entries. */
+  goHome(): void {
+    if (this.nowOpen) {
+      this.closeNow();
+      return;
+    }
+    this.navigate({ kind: 'tab', tab: 'home' }, true);
   }
 
   openAlbum(id: string): void {

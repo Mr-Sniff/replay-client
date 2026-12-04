@@ -5,7 +5,6 @@
   import { ui } from '../stores/ui.svelte';
   import { library } from '../stores/library.svelte';
   import { toast } from '../stores/toast.svelte';
-  import { applyTintFromCover } from '../images';
   import { albumArt } from '../api/art';
   import { humanDuration, plural } from '../format';
   import { addToQueue, downloadAlbum, playSongs, setAlbumStar, shuffleSongs } from '../play';
@@ -29,10 +28,6 @@
     const albumId = id;
     if (!albumId) return;
     void load(albumId);
-  });
-
-  $effect(() => {
-    if (album) applyTintFromCover(coverUrl, album.id);
   });
 
   async function load(albumId: string): Promise<void> {
@@ -138,7 +133,7 @@
     <div class="sec-head"><h2 class="h2">Tracks</h2><span class="mini-note">{humanDuration(totalMs)}</span></div>
     <div class="list">
       {#each songs as song, i (song.id)}
-        <TrackRow {song} index={i} onplay={() => playSongs(songs, i)} />
+        <TrackRow {song} index={i} stagger={i < 12 ? i : 0} onplay={() => playSongs(songs, i)} />
       {/each}
     </div>
     {#if songs.length === 0}

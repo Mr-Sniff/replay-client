@@ -17,6 +17,7 @@
     art = false,
     showArtist = false,
     number = true,
+    stagger,
   }: {
     song: Song;
     index?: number;
@@ -25,6 +26,7 @@
     art?: boolean;
     showArtist?: boolean;
     number?: boolean;
+    stagger?: number;
   } = $props();
 
   const isCurrent = $derived(player.isCurrent(song.id));
@@ -41,7 +43,7 @@
   }
 </script>
 
-<div class="track" class:is-current={isCurrent}>
+<div class="track" class:is-current={isCurrent} class:stagger-item={stagger !== undefined} style:--stagger={stagger ?? 0}>
   <button class="track-hit" aria-label={`Play ${song.title} by ${song.artist ?? ''}`} onclick={activate}>
     {#if art}
       <Cover url={songArt(song, 80)} alt="" className="s40" />

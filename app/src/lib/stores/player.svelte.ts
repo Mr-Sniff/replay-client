@@ -35,6 +35,37 @@ class PlayerStore {
   ready = $state(false);
 
   private started = false;
+  private lastAction: 'next' | 'previous' | 'other' = 'other';
+  private lastActionAt = 0;
+
+  /** Remember why the track changed, so the now-playing animation knows its direction. */
+  noteAction(action: 'next' | 'previous' | 'other'): void {
+    this.lastAction = action;
+    this.lastActionAt = Date.now();
+  }
+
+  /** Read and clear the pending direction; stale actions become a plain crossfade. */
+  takeDirection(): 'next' | 'previous' | 'other' {
+    const action = Date.now() - this.lastActionAt < 1500 ? this.lastAction : 'other';
+    this.lastAction = 'other';
+    this.lastActionAt = 0;
+    return action;
+  }
+
+  async next(): Promise<void> {
+    this.noteAction('next');
+    await ReplayPlayer.next();
+  }
+
+  async previous(): Promise<void> {
+    this.noteAction('previous');
+    await ReplayPlayer.previous();
+  }
+
+  async skipTo(index: number): Promise<void> {
+    this.noteAction('next');
+    await ReplayPlayer.skipTo({ index });
+  }
 
   async init(): Promise<void> {
     if (this.started) return;

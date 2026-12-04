@@ -6,7 +6,6 @@
   import { plays } from '../stores/plays.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
-  import { applyTintFromCover } from '../images';
   import { albumArt, artistArt } from '../api/art';
   import { humanDuration, plural } from '../format';
   import { playSongs } from '../play';
@@ -43,10 +42,6 @@
     const artistId = id;
     if (!artistId) return;
     void load(artistId);
-  });
-
-  $effect(() => {
-    if (artist) applyTintFromCover(coverUrl, artist.id);
   });
 
   async function load(artistId: string): Promise<void> {
@@ -120,8 +115,8 @@
     <div class="sec-head"><h2 class="h2">Albums</h2><span class="mini-note">{albums.length} {plural(albums.length, 'release')}</span></div>
     {#if albums.length}
       <div class="grid">
-        {#each albums as album (album.id)}
-          <AlbumCard {album} />
+        {#each albums as album, i (album.id)}
+          <AlbumCard {album} stagger={i < 12 ? i : 0} />
         {/each}
       </div>
     {:else}

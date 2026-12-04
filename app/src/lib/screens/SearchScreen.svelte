@@ -253,7 +253,7 @@
       <div class="sec-head"><h2 class="h2">Songs</h2><span class="mini-note">{songs.length}</span></div>
       <div class="list">
         {#each songs as song, i (song.id)}
-          <button class="sres" aria-label={`Play ${song.title}`} onclick={() => play(i)}>
+          <button class="sres stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`Play ${song.title}`} onclick={() => play(i)}>
             <Cover url={songArt(song, 120)} alt="" />
             <span class="sres-main">
               <span class="lname">{song.title}</span>
@@ -268,8 +268,8 @@
     {#if albums.length}
       <div class="sec-head"><h2 class="h2">Albums</h2><span class="mini-note">{albums.length}</span></div>
       <div class="list">
-        {#each albums as album (album.id)}
-          <button class="sres" aria-label={`Open ${album.name}`} onclick={() => openAlbum(album.id)}>
+        {#each albums as album, i (album.id)}
+          <button class="sres stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`Open ${album.name}`} onclick={() => openAlbum(album.id)}>
             <Cover url={albumArt(album, 120)} alt="" />
             <span class="sres-main">
               <span class="lname">{album.name}</span>
@@ -284,8 +284,8 @@
     {#if artists.length}
       <div class="sec-head"><h2 class="h2">Artists</h2><span class="mini-note">{artists.length}</span></div>
       <div class="list">
-        {#each artists as artist (artist.id)}
-          <button class="sres" aria-label={`Open ${artist.name}`} onclick={() => openArtist(artist.id)}>
+        {#each artists as artist, i (artist.id)}
+          <button class="sres stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`Open ${artist.name}`} onclick={() => openArtist(artist.id)}>
             <Cover url={artistArt(artist, 120)} alt="" className="node-cover" />
             <span class="sres-main">
               <span class="lname">{artist.name}</span>
@@ -300,8 +300,8 @@
     {#if matchedPlaylists.length}
       <div class="sec-head"><h2 class="h2">Playlists</h2><span class="mini-note">{matchedPlaylists.length}</span></div>
       <div class="list">
-        {#each matchedPlaylists as playlist (playlist.id)}
-          <button class="sres" aria-label={`Open playlist ${playlist.name}`} onclick={() => openPlaylist(playlist.id)}>
+        {#each matchedPlaylists as playlist, i (playlist.id)}
+          <button class="sres stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`Open playlist ${playlist.name}`} onclick={() => openPlaylist(playlist.id)}>
             <Cover url={playlistArt(playlist, 120)} alt="" />
             <span class="sres-main">
               <span class="lname">{playlist.name}</span>

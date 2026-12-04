@@ -4,6 +4,6 @@
 
 <div class="toast-stack" role="status" aria-live="polite">
   {#each toast.items as item (item.id)}
-    <div class="toast show" class:error={item.kind === 'error'}>{item.text}</div>
+    <div class="toast show" class:error={item.kind === 'error'} class:leaving={item.leaving}>{item.text}</div>
   {/each}
 </div>

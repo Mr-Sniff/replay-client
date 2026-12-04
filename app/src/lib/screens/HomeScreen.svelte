@@ -10,7 +10,6 @@
   import { toast } from '../stores/toast.svelte';
   import { downloadCover, downloads } from '../stores/downloads.svelte';
   import { albumArt } from '../api/art';
-  import { applyTintFromCover } from '../images';
   import { clock, plural, weekStart } from '../format';
   import { isToday, playsSince, sumMs } from '../plays';
   import { DotMatrix } from '../dots/DotMatrix';
@@ -150,7 +149,6 @@
   $effect(() => {
     if (!matrix) return;
     if (heroUrl) void matrix.setCover(heroUrl, heroKey);
-    applyTintFromCover(heroUrl, heroKey);
   });
 
   $effect(() => {
@@ -310,8 +308,8 @@
   {#if recent.length}
     <div class="sec-head"><h2 class="h2">Recently played</h2><span class="mini-note">{recent.length} albums</span></div>
     <div class="hrow">
-      {#each recent as album (album.id)}
-        <button class="tile" aria-label={`${album.name} by ${album.artist ?? ''}`} onclick={() => ui.openAlbum(album.id)}>
+      {#each recent as album, i (album.id)}
+        <button class="tile stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`${album.name} by ${album.artist ?? ''}`} onclick={() => ui.openAlbum(album.id)}>
           <Cover url={albumArt(album, 300)} alt="" />
           <span class="tile-title">{album.name}</span>
           <span class="tile-artist">{album.artist ?? 'Unknown artist'}</span>
@@ -323,8 +321,8 @@
   {#if frequent.length}
     <div class="sec-head"><h2 class="h2">Most played</h2><span class="mini-note">All time</span></div>
     <div class="hrow">
-      {#each frequent as album (album.id)}
-        <button class="tile" aria-label={`${album.name} by ${album.artist ?? ''}`} onclick={() => ui.openAlbum(album.id)}>
+      {#each frequent as album, i (album.id)}
+        <button class="tile stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`${album.name} by ${album.artist ?? ''}`} onclick={() => ui.openAlbum(album.id)}>
           <Cover url={albumArt(album, 300)} alt="" />
           <span class="tile-title">{album.name}</span>
           <span class="tile-artist">{album.artist ?? 'Unknown artist'}</span>
@@ -336,8 +334,8 @@
   {#if newest.length}
     <div class="sec-head"><h2 class="h2">Newly added</h2><span class="mini-note">Fresh in the library</span></div>
     <div class="hrow">
-      {#each newest as album (album.id)}
-        <button class="tile" aria-label={`${album.name} by ${album.artist ?? ''}`} onclick={() => ui.openAlbum(album.id)}>
+      {#each newest as album, i (album.id)}
+        <button class="tile stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`${album.name} by ${album.artist ?? ''}`} onclick={() => ui.openAlbum(album.id)}>
           <Cover url={albumArt(album, 300)} alt="" />
           <span class="tile-title">{album.name}</span>
           <span class="tile-artist">{album.artist ?? 'Unknown artist'}</span>
@@ -349,8 +347,8 @@
   {#if random.length}
     <div class="sec-head"><h2 class="h2">Random</h2><span class="mini-note">Roll the dice</span></div>
     <div class="hrow">
-      {#each random as album (album.id)}
-        <button class="tile" aria-label={`${album.name} by ${album.artist ?? ''}`} onclick={() => ui.openAlbum(album.id)}>
+      {#each random as album, i (album.id)}
+        <button class="tile stagger-item" style:--stagger={i < 12 ? i : 0} aria-label={`${album.name} by ${album.artist ?? ''}`} onclick={() => ui.openAlbum(album.id)}>
           <Cover url={albumArt(album, 300)} alt="" />
           <span class="tile-title">{album.name}</span>
           <span class="tile-artist">{album.artist ?? 'Unknown artist'}</span>
