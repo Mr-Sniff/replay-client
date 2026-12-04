@@ -4,6 +4,7 @@
   import type { StructuredLyrics } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { player } from '../stores/player.svelte';
+  import { ReplayPlayer } from '../native/player';
   import { settings } from '../stores/settings.svelte';
   import { registerBack } from '../stores/back.svelte';
   import { toast } from '../stores/toast.svelte';
@@ -31,6 +32,8 @@
   }
 
   let closing = $state(false);
+  /** Bumped when the app returns to the foreground: re-creates the text block so it repaints. */
+  let paintKey = $state(0);
   let controls = $state(false);
   let posMs = $state(player.state.positionMs);
   let anchorMs = player.state.positionMs;
@@ -138,8 +141,29 @@
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
+
+    // Back from the background: take a fresh position from the player (events may have been held
+    // while the WebView was paused), restart the loop and redraw the text block.
+    const onVisible = (): void => {
+      if (document.visibilityState !== 'visible' || closing) return;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(tick);
+      paintKey += 1;
+      void ReplayPlayer.getState()
+        .then((state) => {
+          player.state = state;
+          anchorMs = state.positionMs;
+          anchorAt = performance.now();
+          posMs = Math.max(0, state.positionMs);
+        })
+        .catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
     const native = Capacitor.isNativePlatform();
     return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
       if (native) void SystemBars.setStyle({ style: SystemBarsStyle.Dark }).catch(() => {});
       cancelAnimationFrame(raf);
       if (hideTimer) clearTimeout(hideTimer);
@@ -237,11 +261,13 @@
   {#if !lyrics?.synced}
     {#if !loading}<p class="lyr-full-empty">No synced lyrics</p>{/if}
   {:else if view}
+    {#key paintKey}
     <div class="lyr-full-block" style:top={`${view.top}%`}>
       {#each view.words as word, i (view.index + ':' + i)}
         <span class="lyr-full-word" class:on={word.shown}>{word.text}</span>{#if i < view.words.length - 1}{' '}{/if}
       {/each}
     </div>
+    {/key}
   {/if}
 
   <div class="lyr-full-ctl" class:show={controls}>

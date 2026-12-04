@@ -2154,7 +2154,9 @@ code { font-family: var(--mono); }
   transition: background-color 600ms ease, color 600ms ease;
   font-family: "Helvetica Neue", Helvetica, Arial, Roboto, sans-serif;
   transform-origin: center;
-  animation: lyr-full-in 220ms cubic-bezier(.65, 0, .35, 1) both;
+  /* backwards, not both: no transform is left on the overlay after it opens. A lasting transform
+     keeps it on its own compositor layer, which Android WebView can fail to repaint after resume. */
+  animation: lyr-full-in 220ms cubic-bezier(.65, 0, .35, 1) backwards;
 }
 .lyr-full.accent {
   --lyr-bg: var(--tint-1);
