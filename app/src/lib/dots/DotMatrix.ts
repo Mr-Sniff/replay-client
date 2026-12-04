@@ -22,6 +22,11 @@ export interface DotMatrixOptions {
    * the dots are (re)built. Defaults to the canvas centre.
    */
   origin?: () => { x: number; y: number } | null;
+  /**
+   * Halftone blend into a solid colour at the bottom edge: over the last `height` px the cover
+   * dots shrink away while dots in `color()` grow until they merge into a solid fill.
+   */
+  bottomRamp?: { height: number; color: () => string };
 }
 
 interface Dot {
@@ -82,6 +87,10 @@ export class DotMatrix {
   private spacing: number;
   private onVisibility?: (visible: boolean) => void;
   private origin?: () => { x: number; y: number } | null;
+  private ramp?: { height: number; color: () => string };
+  private rampDots: { x: number; y: number; t: number }[] = [];
+  private rampColor = '';
+  private rampColorAge = 0;
 
   private groups: Group[] = [];
   private W = 0;
@@ -131,6 +140,7 @@ export class DotMatrix {
     this.spacing = opts.spacing ?? 10;
     this.onVisibility = opts.onVisibility;
     this.origin = opts.origin;
+    this.ramp = opts.bottomRamp;
     this.dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
     try {
       this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -278,6 +288,8 @@ export class DotMatrix {
     const cos = Math.cos(Math.PI / 4);
     const sin = Math.sin(Math.PI / 4);
     const n = Math.ceil(Math.hypot(W, H) / spacing) + 2;
+    const rampTop = this.ramp ? Math.max(0, H - this.ramp.height) : H;
+    const rampDots: { x: number; y: number; t: number }[] = [];
     let ox = W / 2;
     let oy = H / 2;
     const o = this.origin?.();
@@ -307,6 +319,9 @@ export class DotMatrix {
       for (let u = -n; u <= n; u++) {
         const x = W / 2 + (u * cos - v * sin) * spacing;
         const y = H / 2 + (u * sin + v * cos) * spacing;
+        if (y >= rampTop - spacing && x > -spacing && x < W + spacing && y < H + spacing) {
+          rampDots.push({ x, y, t: clamp((y - rampTop) / (H - rampTop), 0, 1) });
+        }
         if (x < 2 || x > W - 2 || y < 2 || y > H - 2) continue;
         const r = sample(x, y, 0);
         const g = sample(x, y, 1);
@@ -325,10 +340,14 @@ export class DotMatrix {
           groups.set(gkey, group);
         }
         group.css = `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+        // Fade the cover dots out across the bottom ramp.
+        // Cover dots are gone by 55% into the ramp; accent dots take over from there.
+        const fade = rampTop < H ? clamp((H - y) / ((H - rampTop) * 0.55) - 0.82, 0, 1) : 1;
+        if (base * fade < 0.3) continue;
         group.dots.push({
           x,
           y,
-          r: base,
+          r: base * fade,
           ph: x * 0.018 + y * 0.028,
           dist,
           band: Math.min(7, Math.floor(dist * 8)),
@@ -336,6 +355,7 @@ export class DotMatrix {
       }
     }
 
+    this.rampDots = this.ramp ? rampDots.filter((d) => d.t > 0) : [];
     const out: Group[] = [];
     groups.forEach((group) => {
       if (group.dots.length) out.push(group);
@@ -421,6 +441,25 @@ export class DotMatrix {
         ctx.arc(dot.x, dot.y, r, 0, TAU);
       }
       ctx.fill();
+    }
+
+    if (this.ramp && this.rampDots.length) {
+      // The accent can change with the album; re-read it a few times per second, not per frame.
+      if (!this.rampColor || ++this.rampColorAge > 20) {
+        this.rampColorAge = 0;
+        this.rampColor = this.ramp.color() || '#ffffff';
+      }
+      ctx.fillStyle = this.rampColor;
+      ctx.beginPath();
+      const full = this.spacing * 0.74; // on a 45° grid this radius closes the gaps
+      for (const d of this.rampDots) {
+        const r = full * Math.min(1, d.t * 1.05);
+        if (r < 0.3) continue;
+        ctx.moveTo(d.x + r, d.y);
+        ctx.arc(d.x, d.y, r, 0, TAU);
+      }
+      ctx.fill();
+      ctx.fillRect(0, H - 1.5, W, 1.5);
     }
     this.drawn = true;
   }

@@ -108,6 +108,11 @@
           const r = art.getBoundingClientRect();
           return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         },
+        // Halftone blend into the accent plate behind the control panel.
+        bottomRamp: {
+          height: 190,
+          color: () => getComputedStyle(document.documentElement).getPropertyValue('--tint-1').trim(),
+        },
         onVisibility: (visible) => {
           heroWantsLevels = visible;
           if (visible) levels.request();

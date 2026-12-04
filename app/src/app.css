@@ -1674,7 +1674,6 @@ code { font-family: var(--mono); }
   height: 324px;
   z-index: 1;
   background: var(--tint-1);
-  transition: background-color 600ms ease;
 }
 .now-content {
   position: absolute;
