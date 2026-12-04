@@ -17,6 +17,11 @@ export interface DotMatrixOptions {
   spacing?: number;
   /** Called when the canvas enters or leaves the viewport. */
   onVisibility?: (visible: boolean) => void;
+  /**
+   * Where the beat waves start, in client coordinates (e.g. the centre of the cover). Read when
+   * the dots are (re)built. Defaults to the canvas centre.
+   */
+  origin?: () => { x: number; y: number } | null;
 }
 
 interface Dot {
@@ -76,6 +81,7 @@ export class DotMatrix {
   private ctx: CanvasRenderingContext2D | null;
   private spacing: number;
   private onVisibility?: (visible: boolean) => void;
+  private origin?: () => { x: number; y: number } | null;
 
   private groups: Group[] = [];
   private W = 0;
@@ -98,8 +104,12 @@ export class DotMatrix {
   private amp = 0;
   private rms = 0;
   private bands = [...ZERO_BANDS];
-  private beatPulse = 1;
-  private pulseActive = false;
+  /** Smoothed loudness (time constant ~300 ms) so the base motion never twitches. */
+  private rmsS = 0;
+  private bassS = 0;
+  /** Beat waves in flight: progress 0..1 and strength. */
+  private rings: { p: number; s: number }[] = [];
+  private lastRingTs = 0;
 
   private observer: IntersectionObserver | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -120,6 +130,7 @@ export class DotMatrix {
     this.ctx = this.canvas.getContext('2d');
     this.spacing = opts.spacing ?? 10;
     this.onVisibility = opts.onVisibility;
+    this.origin = opts.origin;
     this.dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
     try {
       this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -183,10 +194,13 @@ export class DotMatrix {
   setLevels(levels: { rms: number; bands: number[]; beat: boolean }): void {
     this.rms = clamp(levels.rms, 0, 1);
     for (let i = 0; i < 8; i++) this.bands[i] = clamp(levels.bands[i] ?? 0, 0, 1);
-    if (levels.beat && !this.pulseActive) {
-      this.pulseActive = true;
-      this.beatPulse = 0;
-    }
+    if (levels.beat && this.playing) this.spawnRing(0.55 + 0.55 * ((this.bands[0] + this.bands[1]) / 2));
+  }
+
+  private spawnRing(strength: number): void {
+    this.lastRingTs = performance.now();
+    this.rings.push({ p: 0, s: clamp(strength, 0.2, 1.1) });
+    if (this.rings.length > 4) this.rings.shift();
   }
 
   destroy(): void {
@@ -264,7 +278,17 @@ export class DotMatrix {
     const cos = Math.cos(Math.PI / 4);
     const sin = Math.sin(Math.PI / 4);
     const n = Math.ceil(Math.hypot(W, H) / spacing) + 2;
-    const maxDist = Math.hypot(W / 2, H / 2) || 1;
+    let ox = W / 2;
+    let oy = H / 2;
+    const o = this.origin?.();
+    if (o) {
+      const rect = this.canvas.getBoundingClientRect();
+      ox = clamp(o.x - rect.left, 0, W);
+      oy = clamp(o.y - rect.top, 0, H);
+    }
+    // Normalise by the farthest corner so waves reach every edge.
+    const maxDist =
+      Math.max(Math.hypot(ox, oy), Math.hypot(W - ox, oy), Math.hypot(ox, H - oy), Math.hypot(W - ox, H - oy)) || 1;
     const groups = new Map<number, Group>();
 
     const sample = (x: number, y: number, channel: number): number => {
@@ -289,7 +313,7 @@ export class DotMatrix {
         const b = sample(x, y, 2);
         const lum = (r * 0.2126 + g * 0.7152 + b * 0.0722) / 255;
         if (lum < 0.035) continue;
-        const dist = Math.hypot(x - W / 2, y - H / 2) / maxDist;
+        const dist = Math.hypot(x - ox, y - oy) / maxDist;
         const base = clamp(spacing * 0.5 * Math.sqrt(lum), 0.4, spacing * 0.52);
         const gx = Math.round(r) >> 5;
         const gy = Math.round(g) >> 5;
@@ -336,11 +360,11 @@ export class DotMatrix {
   private frame = (ts: number): void => {
     this.raf = 0;
     if (this.destroyed || !this.visible || !this.docVisible || this.reduced || this.suspended) return;
-    // ~30 fps with steady pacing on 60/90/120 Hz screens (a plain ">= 33 ms" check skips unevenly).
+    // Up to 60 fps with steady pacing on 60/90/120 Hz screens.
     const since = ts - this.lastFrame;
-    if (since >= 30) {
+    if (since >= 14) {
       const delta = this.lastFrame ? since : 16;
-      this.lastFrame = since > 100 ? ts : this.lastFrame + 33.3 * Math.floor(since / 33.3 || 1);
+      this.lastFrame = since > 100 ? ts : this.lastFrame + 16.67 * Math.max(1, Math.floor(since / 16.67));
       this.draw(ts, delta);
     }
     this.raf = requestAnimationFrame(this.frame);
@@ -358,40 +382,38 @@ export class DotMatrix {
 
     const dt = clamp(delta, 0, 100);
     const target = this.playing && !this.reduced ? 1 : 0;
-    this.amp += (target - this.amp) * 0.055;
+    // Time-based easing so the look is identical at 30, 60 or 120 Hz.
+    const ease = (tau: number): number => 1 - Math.exp(-dt / tau);
+    this.amp += (target - this.amp) * ease(450);
     if (Math.abs(target - this.amp) < 0.002) this.amp = target;
+    this.rmsS += (this.rms - this.rmsS) * ease(300);
+    this.bassS += ((this.bands[0] + this.bands[1]) / 2 - this.bassS) * ease(220);
 
-    if (this.pulseActive) {
-      this.beatPulse += dt / 760;
-      if (this.beatPulse >= 1) {
-        this.beatPulse = 1;
-        this.pulseActive = false;
-      }
+    // Quiet passages with no detected beats still get an occasional soft wave.
+    if (this.playing && ts > 0 && performance.now() - this.lastRingTs > 2600 && this.rmsS > 0.08) {
+      this.spawnRing(0.35 + 0.4 * this.rmsS);
     }
+    for (const ring of this.rings) ring.p += dt / 1250;
+    while (this.rings.length && this.rings[0].p >= 1) this.rings.shift();
 
-    const idle = 1 - this.amp;
     const t = this.reduced ? 0 : ts / 1000;
-    const breath = Math.sin((t * TAU) / 1.8);
-    const rms = this.amp * this.rms;
-    const ringDist = this.beatPulse;
-    const ringStrength = this.pulseActive ? (1 - this.beatPulse) * 0.9 : 0;
+    const amp = this.amp;
+    const idle = 1 - amp;
+    // Uniform, smooth breathing from loudness: every dot moves together, nothing jitters.
+    const breathe = 1 + amp * (0.1 * this.rmsS + 0.06 * this.bassS);
+    const rings = this.rings;
 
     // One path and one fill per colour group: thousands of separate fill() calls made phones stutter.
     for (const group of this.groups) {
       ctx.fillStyle = group.css;
       ctx.beginPath();
       for (const dot of group.dots) {
-        const band = this.bands[dot.band];
-        const wave =
-          Math.sin(dot.ph * 0.62 - t * (0.78 + dot.band * 0.13) + dot.dist * 4.1) *
-          (0.09 + 0.3 * band);
-        let scale =
-          1 +
-          this.amp * (0.2 * rms + wave + 0.028 * breath) +
-          idle * 0.02 * Math.sin(dot.ph * 0.7 + t * 0.22);
-        if (ringStrength > 0.001) {
-          const d = dot.dist - ringDist;
-          scale += ringStrength * 0.55 * Math.exp(-(d * d) / 0.006);
+        // A slow swell travelling outward, spatially smooth (depends only on distance).
+        let scale = breathe + (0.025 * amp + 0.015 * idle) * Math.sin(dot.dist * 7 - t * 0.7);
+        for (let i = 0; i < rings.length; i++) {
+          const ring = rings[i];
+          const d = dot.dist - ring.p * 1.1;
+          scale += amp * ring.s * (1 - ring.p) * 0.6 * Math.exp(-(d * d) / 0.0065);
         }
         const r = dot.r * scale;
         if (r < 0.28) continue;

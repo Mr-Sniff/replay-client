@@ -100,6 +100,14 @@
       matrix = new DotMatrix({
         canvas,
         spacing: 10,
+        // Beat waves start at the cover. Canvas and cover share the sliding sheet, so the
+        // relative position is right even mid-animation.
+        origin: () => {
+          const art = canvas?.parentElement?.querySelector('.now-art');
+          if (!art) return null;
+          const r = art.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        },
         onVisibility: (visible) => {
           heroWantsLevels = visible;
           if (visible) levels.request();
