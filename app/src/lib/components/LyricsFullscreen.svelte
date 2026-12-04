@@ -4,6 +4,7 @@
   import type { StructuredLyrics } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { player } from '../stores/player.svelte';
+  import { settings } from '../stores/settings.svelte';
   import { registerBack } from '../stores/back.svelte';
   import { toast } from '../stores/toast.svelte';
   import Icon from './Icon.svelte';
@@ -35,6 +36,8 @@
   let anchorMs = player.state.positionMs;
   let anchorAt = performance.now();
   let raf = 0;
+  /* Plain object on purpose: written while deriving the view, never a reactive source. */
+  const revealed = { index: -1, count: 0 };
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -92,10 +95,16 @@
       if (candidate.start <= t) line = candidate;
     }
     if (!line || !line.text) return null;
+    let due = 0;
+    while (due < line.words.length && t >= line.words[due].at) due += 1;
+    // Once shown, a word stays until the line changes (the position estimate can wobble back).
+    const shown = line.index === revealed.index ? Math.max(revealed.count, due) : due;
+    revealed.index = line.index;
+    revealed.count = shown;
     return {
       index: line.index,
       top: 32 + lineOffset(line.index),
-      words: line.words.map((word) => ({ text: word.text, shown: t >= word.at })),
+      words: line.words.map((word, i) => ({ text: word.text, shown: i < shown })),
     };
   });
 
@@ -122,13 +131,14 @@
       const base = player.state.playing
         ? anchorMs + performance.now() - anchorAt
         : anchorMs;
-      posMs = Math.max(0, base);
+      // A state update can land slightly behind the estimate; small backward steps are ignored
+      // so the view never rewinds. Real seeks (> 1.5 s) still jump.
+      const back = posMs - base;
+      if (!player.state.playing || back <= 0 || back > 1500) posMs = Math.max(0, base);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
-    // Dark status/navigation icons on the off-white page; back to light ones on close.
     const native = Capacitor.isNativePlatform();
-    if (native) void SystemBars.setStyle({ style: SystemBarsStyle.Light }).catch(() => {});
     return () => {
       if (native) void SystemBars.setStyle({ style: SystemBarsStyle.Dark }).catch(() => {});
       cancelAnimationFrame(raf);
@@ -136,6 +146,37 @@
       if (closeTimer) clearTimeout(closeTimer);
     };
   });
+
+  const accent = $derived(settings.s.lyricsAccent);
+
+  /** True when the page behind the status bar is light, so the bar icons must be dark. */
+  function lightPage(): boolean {
+    if (!accent) return true;
+    const ink = getComputedStyle(document.documentElement).getPropertyValue('--on-tint').trim();
+    const m = ink.match(/^#([0-9a-f]{6})$/i);
+    if (!m) return false;
+    const n = parseInt(m[1], 16);
+    return ((n >> 16) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114) / 255 < 0.5;
+  }
+
+  // Status/navigation icons follow the page: dark on light, light on dark; back to light on close.
+  $effect(() => {
+    void accent;
+    void player.state.current?.id;
+    if (!Capacitor.isNativePlatform()) return;
+    const apply = (): void => {
+      void SystemBars.setStyle({ style: lightPage() ? SystemBarsStyle.Light : SystemBarsStyle.Dark }).catch(() => {});
+    };
+    apply();
+    // The accent eases to a new song's colour over ~600 ms.
+    const later = setTimeout(apply, 700);
+    return () => clearTimeout(later);
+  });
+
+  function toggleAccent(): void {
+    if (controls) armHide();
+    void settings.patch({ lyricsAccent: !accent });
+  }
 
   function reducedMotion(): boolean {
     try {
@@ -190,7 +231,7 @@
 
 <svelte:window onkeydown={escape} />
 
-<div class="lyr-full" class:closing role="dialog" aria-modal="true" aria-label="Full-screen lyrics">
+<div class="lyr-full" class:accent class:closing role="dialog" aria-modal="true" aria-label="Full-screen lyrics">
   <button class="lyr-full-tap" aria-label="Toggle lyrics controls" onclick={toggleControls}></button>
 
   {#if !lyrics?.synced}
@@ -204,6 +245,14 @@
   {/if}
 
   <div class="lyr-full-ctl" class:show={controls}>
+    <button
+      class="lyr-full-accent"
+      aria-label={accent ? 'Use plain colours' : 'Use the accent colour'}
+      aria-pressed={accent}
+      onclick={toggleAccent}
+    >
+      <span class="lyr-full-swatch"></span>
+    </button>
     <button class="lyr-full-close" aria-label="Close full-screen lyrics" onclick={requestClose}>
       <Icon name="x" size={20} />
     </button>

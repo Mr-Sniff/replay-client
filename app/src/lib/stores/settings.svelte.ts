@@ -17,6 +17,8 @@ export interface Settings {
   wifiOnly: boolean;
   limitBytes: number;
   deviceName: string;
+  /** Full-screen lyrics on the current accent colour instead of off-white. */
+  lyricsAccent: boolean;
 }
 
 export function defaultSettings(): Settings {
@@ -31,6 +33,7 @@ export function defaultSettings(): Settings {
     wifiOnly: true,
     limitBytes: 0,
     deviceName: 'my phone',
+    lyricsAccent: false,
   };
 }
 

@@ -2146,11 +2146,20 @@ code { font-family: var(--mono); }
   inset: 0;
   z-index: 80;
   overflow: hidden;
-  background: #f6f6f4;
-  color: #0d0d0d;
+  --lyr-bg: #f6f6f4;
+  --lyr-ink: #0d0d0d;
+  --lyr-muted: #7a7a76;
+  background: var(--lyr-bg);
+  color: var(--lyr-ink);
+  transition: background-color 600ms ease, color 600ms ease;
   font-family: "Helvetica Neue", Helvetica, Arial, Roboto, sans-serif;
   transform-origin: center;
   animation: lyr-full-in 220ms cubic-bezier(.65, 0, .35, 1) both;
+}
+.lyr-full.accent {
+  --lyr-bg: var(--tint-1);
+  --lyr-ink: var(--on-tint);
+  --lyr-muted: color-mix(in srgb, var(--on-tint) 62%, transparent);
 }
 .lyr-full.closing { animation: lyr-full-out 220ms cubic-bezier(.65, 0, .35, 1) both; }
 @keyframes lyr-full-in {
@@ -2189,7 +2198,7 @@ code { font-family: var(--mono); }
   transform: translateY(-50%);
   text-align: center;
   font-size: var(--fs-13);
-  color: #7a7a76;
+  color: var(--lyr-muted);
 }
 .lyr-full-ctl {
   position: absolute;
@@ -2206,6 +2215,7 @@ code { font-family: var(--mono); }
   transition: opacity 150ms ease;
 }
 .lyr-full-close,
+.lyr-full-accent,
 .lyr-full-play {
   position: absolute;
   width: 44px;
@@ -2214,9 +2224,21 @@ code { font-family: var(--mono); }
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(13, 13, 13, .07);
-  color: #0d0d0d;
+  background: color-mix(in srgb, var(--lyr-ink) 8%, transparent);
+  color: var(--lyr-ink);
   pointer-events: auto;
+}
+.lyr-full-accent {
+  top: calc(var(--safe-top) + 16px);
+  right: 72px;
+}
+/* Half plain, half accent: shows which look the tap switches between. */
+.lyr-full-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1.5px solid var(--lyr-ink);
+  background: linear-gradient(135deg, #f6f6f4 50%, var(--tint-1) 50%);
 }
 .lyr-full-close {
   top: calc(var(--safe-top) + 16px);
@@ -2236,7 +2258,7 @@ code { font-family: var(--mono); }
   min-width: 0;
   font-size: var(--fs-13);
   line-height: 1.3;
-  color: #7a7a76;
+  color: var(--lyr-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
