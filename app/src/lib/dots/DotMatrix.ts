@@ -3,9 +3,9 @@
  *
  * One canvas → one rAF loop. Dots sit on a 45° grid, take the colour of the cover pixel beneath
  * them, and size themselves from that pixel's brightness. While music plays the audio levels fold
- * into the picture: the overall radius breathes with RMS, the eight bands drive an outward
- * travelling wave (lows near the cover centre, highs at the edges) and a beat sends a soft ring
- * across the field. Everything is lerped, so it never snaps.
+ * into the picture: every dot breathes together with smoothed loudness (RMS plus bass), and each
+ * detected beat sends a ring outward from the cover centre (a soft ring every ~2.6 s in quiet
+ * passages without beats). Everything is smoothed, so it never snaps.
  */
 
 import { fallbackPalette, type Palette } from '../color';

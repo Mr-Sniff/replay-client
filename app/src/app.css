@@ -1855,7 +1855,8 @@ code { font-family: var(--mono); }
   overflow: hidden;
   transform: translateY(calc(100% - 300px));
   clip-path: inset(0 0 calc(100% - 300px) 0 round var(--r-card));
-  transition: transform 300ms cubic-bezier(.22, .8, .2, 1), clip-path 300ms cubic-bezier(.22, .8, .2, 1);
+  /* ease in and out: starts gently, speeds up through the middle, settles softly */
+  transition: transform 420ms cubic-bezier(.65, 0, .35, 1), clip-path 420ms cubic-bezier(.65, 0, .35, 1);
   pointer-events: auto;
   overscroll-behavior: contain;
 }
