@@ -1653,13 +1653,28 @@ code { font-family: var(--mono); }
   pointer-events: none;
   background: linear-gradient(180deg, rgba(11, 11, 14, .68) 0%, rgba(11, 11, 14, .30) 52%, rgba(11, 11, 14, 0) 100%);
 }
+/* Dots fill the area above the control panel; the panel sits on a solid accent plate below.
+   The plate starts 12px above the collapsed panel (100% - 312px), matching its side margins. */
 .now-dots {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
   display: block;
   width: 100%;
-  height: 100%;
+  height: calc(100% - 324px);
   z-index: 1;
+}
+.now::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 324px;
+  z-index: 1;
+  background: var(--tint-1);
+  transition: background-color 600ms ease;
 }
 .now-content {
   position: absolute;
