@@ -52,6 +52,10 @@ interface Tone {
 const ZERO_BANDS = [0, 0, 0, 0, 0, 0, 0, 0];
 const TAU = Math.PI * 2;
 
+/** Dot size multipliers at the quietest (≤10%) and loudest (≥90%) loudness. */
+const BREATHE_MIN = 0.7;
+const BREATHE_MAX = 1.3;
+
 function parseCssColor(input: string): [number, number, number] | null {
   const value = input.trim();
   if (!value) return null;
@@ -470,7 +474,10 @@ export class DotMatrix {
     const amp = this.amp;
     const idle = 1 - amp;
     // Uniform, smooth breathing from loudness: every dot moves together, nothing jitters.
-    const breathe = 1 + amp * (0.1 * this.rmsS + 0.22 * this.bassS);
+    // Loudness (0..1 of the song's recent peak) maps to dot size over its full range: 10% or
+    // quieter gives the smallest dots, 90% or louder the largest. Bass adds a small kick on top.
+    const level = clamp((this.rmsS - 0.1) / 0.8, 0, 1);
+    const breathe = 1 + amp * (BREATHE_MIN + (BREATHE_MAX - BREATHE_MIN) * level - 1 + 0.08 * this.bassS);
     const rings = this.rings;
 
     if (this.blend < 1) this.blend = Math.min(1, this.blend + dt / 600);
