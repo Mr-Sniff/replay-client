@@ -1,0 +1,721 @@
+#!/usr/bin/env node
+/**
+ * Click-through QA for the Replay Player web UI against design/mock-subsonic.
+ *
+ * Run the mock (server.mjs) and Vite (`npm run dev` in app/) first, then:
+ *   node design/mock-subsonic/qa.mjs
+ *
+ * The script records failures instead of stopping, prints a summary, saves screenshots for failed
+ * steps under /tmp/opencode/qa-shots and dumps the in-app diagnostics to /tmp/opencode/diagnostics.txt.
+ */
+
+import { chromium } from 'playwright-core';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+const APP = process.env.QA_APP || 'http://localhost:5175/';
+const SERVER = process.env.QA_SERVER || 'http://127.0.0.1:4599';
+const SHOTS = '/tmp/opencode/qa-shots';
+mkdirSync(SHOTS, { recursive: true });
+
+const results = [];
+const consoleLines = [];
+
+function note(ok, name, detail = '') {
+  results.push({ ok, name, detail });
+  const tag = ok ? 'PASS' : 'FAIL';
+  console.log(`${tag}  ${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+async function check(name, fn) {
+  try {
+    await fn();
+    note(true, name);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    note(false, name, message);
+    try {
+      await page.keyboard.press('Escape').catch(() => undefined);
+      await settle(200);
+      await page.screenshot({ path: `${SHOTS}/${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 80)}.png`, fullPage: true });
+    } catch {
+      // ignore screenshot errors
+    }
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function assertIncludes(haystack, needle, message) {
+  if (!String(haystack).toLowerCase().includes(String(needle).toLowerCase())) {
+    throw new Error(message || `expected "${needle}" in "${haystack}"`);
+  }
+}
+
+const browser = await chromium.launch({
+  executablePath: process.env.QA_CHROME || `${process.env.HOME}/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`,
+  headless: true,
+  args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--disable-dev-shm-usage'],
+});
+
+const context = await browser.newContext({
+  viewport: { width: 400, height: 860 },
+  deviceScaleFactor: 1,
+  hasTouch: true,
+  isMobile: true,
+  permissions: ['clipboard-read', 'clipboard-write'],
+});
+const page = await context.newPage();
+page.setDefaultTimeout(8000);
+page.on('console', (msg) => {
+  const line = `[console.${msg.type()}] ${msg.text()}`;
+  consoleLines.push(line);
+  if (msg.type() === 'error') console.log(line);
+});
+page.on('pageerror', (error) => {
+  consoleLines.push(`[pageerror] ${error.message}`);
+  console.log(`[pageerror] ${error.message}`);
+});
+page.on('dialog', (dialog) => void dialog.accept());
+
+const tab = (name) => `nav.tabbar .tab:has-text("${name}")`;
+const segment = (name) => `.seg .segbtn:has-text("${name}")`;
+const npTitle = () => page.locator('.np-title').first().textContent();
+
+async function settle(ms = 350) {
+  await page.waitForTimeout(ms);
+}
+
+async function seekRatio(ratio) {
+  const box = await page.locator('.seek').boundingBox();
+  assert(box, 'seek bar not found');
+  await page.mouse.click(box.x + box.width * ratio, box.y + box.height / 2);
+  await settle(500);
+}
+
+async function dragSeek(fromRatio, toRatio) {
+  const box = await page.locator('.seek').boundingBox();
+  assert(box, 'seek bar not found');
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * fromRatio, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * toRatio, y, { steps: 8 });
+  await page.mouse.up();
+  await settle(500);
+}
+
+async function seekValue() {
+  return Number(await page.locator('.seek').getAttribute('aria-valuenow'));
+}
+
+async function seekMax() {
+  return Number(await page.locator('.seek').getAttribute('aria-valuemax'));
+}
+
+async function openSongMenu(index = 0) {
+  if ((await page.locator('.sheet-wrap.open').count()) > 0) {
+    await page.keyboard.press('Escape');
+    await settle(250);
+  }
+  const buttons = page.locator('.track-more[aria-label^="More options"]');
+  await buttons.nth(index).click();
+  await page.locator('.sheet-panel').waitFor({ state: 'visible' });
+}
+
+try {
+  await page.goto(APP, { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => localStorage.clear());
+  await page.reload({ waitUntil: 'domcontentloaded' });
+
+  /* ---------------- login ---------------- */
+  await check('login screen renders', async () => {
+    await page.locator('.login-form').waitFor({ state: 'visible', timeout: 10000 });
+    assert(await page.locator('.login-title').textContent(), 'no login title');
+  });
+
+  await check('login against mock server', async () => {
+    await page.fill('input[autocomplete="url"]', SERVER);
+    await page.fill('input[autocomplete="username"]', 'demo');
+    await page.fill('input[autocomplete="current-password"]', 'hunter2');
+    await page.click('button[type="submit"]');
+    await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 15000 });
+  });
+
+  await check('home shelves load with real covers', async () => {
+    await page.locator('.tile').first().waitFor({ state: 'visible', timeout: 15000 });
+    await settle(800);
+    const stats = await page.evaluate(() => {
+      const images = [...document.querySelectorAll('img')];
+      return {
+        total: images.length,
+        loaded: images.filter((img) => img.complete && img.naturalWidth > 0).length,
+        failed: images.filter((img) => img.complete && img.naturalWidth === 0).length,
+      };
+    });
+    assert(stats.total > 0, 'no <img> covers on Home');
+    assert(stats.failed === 0, `${stats.failed} cover images failed to load`);
+    assert(stats.loaded > 0, 'no cover images loaded');
+  });
+
+  await check('every tab opens', async () => {
+    for (const name of ['Search', 'Library', 'Activity', 'Home']) {
+      await page.click(tab(name));
+      await settle(300);
+      assert(await page.locator('main.screen.active').isVisible(), `${name} tab has no screen`);
+    }
+  });
+
+  /* ---------------- library ---------------- */
+  await page.click(tab('Library'));
+  await settle(500);
+
+  for (const [name, expected] of [
+    ['Playlists', '.gcard'],
+    ['Albums', '.gcard'],
+    ['Artists', '.artist-row'],
+    ['Tracks', '.track'],
+  ]) {
+    await check(`library segment ${name}`, async () => {
+      await page.click(segment(name));
+      await page.locator(expected).first().waitFor({ state: 'visible', timeout: 15000 });
+      const count = await page.locator(expected).count();
+      assert(count > 0, `${name} is empty`);
+      const text = await page.locator('.lib-count').textContent();
+      assertIncludes(text, name === 'Tracks' ? 'track' : name.toLowerCase().slice(0, -1), `count label: ${text}`);
+    });
+
+    await check(`library ${name} sort menu`, async () => {
+      await page.click('.sort-chip');
+      await page.locator('.sheet-panel').waitFor({ state: 'visible' });
+      const total = await page.locator('.sort-opt').count();
+      assert(total > 0, 'no sort options');
+      for (let i = 0; i < total; i++) {
+        if (i > 0) {
+          await page.click('.sort-chip');
+          await page.locator('.sheet-panel').waitFor({ state: 'visible' });
+        }
+        await page.locator('.sort-opt').nth(i).click();
+        await settle(250);
+        assert((await page.locator('.sheet-panel').count()) === 0, 'sort sheet stayed open');
+      }
+    });
+  }
+
+  await check('sorted track list plays the row that was tapped', async () => {
+    await page.click(segment('Tracks'));
+    await page.locator('.track-hit').first().waitFor({ state: 'visible' });
+    await page.click('.sort-chip');
+    await page.locator('.sheet-panel').waitFor({ state: 'visible' });
+    await page.click('.sort-opt:has-text("A–Z")');
+    await settle(500);
+    const label = await page.locator('.track-hit').first().getAttribute('aria-label');
+    const expected = (label || '').replace(/^Play /, '').replace(/ by .*$/, '');
+    await page.locator('.track-hit').first().click();
+    await settle(1000);
+    const now = await page.locator('.mini-title').textContent();
+    assert(now === expected, `played "${now}" instead of "${expected}"`);
+  });
+
+  await check('open album from library', async () => {
+    await page.click(segment('Albums'));
+    await page.locator('.gcard').first().waitFor({ state: 'visible' });
+    await page.locator('button.gcard[aria-label^="Low Tide by"]').click();
+    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+    const title = await page.locator('.album-title').textContent();
+    assert(title && title.trim().length > 0, 'album title empty');
+  });
+
+  await check('album shows tracks and cover', async () => {
+    await page.locator('.track-hit').first().waitFor({ state: 'visible' });
+    const rows = await page.locator('.track-hit').count();
+    assert(rows > 0, 'no album tracks');
+    const header = await page.locator('.album-head').count();
+    assert(header > 0, 'album header missing');
+    const art = await page.evaluate(() => {
+      const canvas = document.querySelector('.album-head canvas');
+      return Boolean(canvas && canvas.width > 0 && canvas.height > 0);
+    });
+    assert(art, 'album header artwork canvas was not drawn');
+  });
+
+  await check('album play starts playback', async () => {
+    await page.click('.album-actions .pill');
+    await page.locator('.mini').waitFor({ state: 'visible', timeout: 10000 });
+    await settle(1200);
+    assert(await page.locator('.mini').isVisible(), 'mini player missing after play');
+  });
+
+  await check('mini player opens now playing', async () => {
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    const title = await npTitle();
+    assert(title && title !== 'Silence.', `now playing empty: ${title}`);
+  });
+
+  /* ---------------- now playing ---------------- */
+  await check('next advances to the next track', async () => {
+    const before = await npTitle();
+    await page.click('button[aria-label="Next track"]');
+    await settle(900);
+    const after = await npTitle();
+    assert(after !== before, `next did not change track (${before} -> ${after})`);
+  });
+
+  await check('previous goes back', async () => {
+    const before = await npTitle();
+    await page.click('button[aria-label="Previous track"]');
+    await settle(900);
+    const after = await npTitle();
+    assert(after !== before, `previous did not change track (${before} -> ${after})`);
+  });
+
+  await check('seek by tapping the dot bar', async () => {
+    const max = await seekMax();
+    assert(max > 5000, `bad duration ${max}`);
+    await seekRatio(0.7);
+    const value = await seekValue();
+    assert(value > max * 0.5, `tap seek stayed at ${value}/${max}`);
+  });
+
+  await check('seek by dragging the dot bar', async () => {
+    const max = await seekMax();
+    await dragSeek(0.2, 0.8);
+    const value = await seekValue();
+    assert(value > max * 0.55, `drag seek stayed at ${value}/${max}`);
+  });
+
+  await check('seek keyboard arrows', async () => {
+    const before = await seekValue();
+    await page.locator('.seek').focus();
+    await page.keyboard.press('ArrowLeft');
+    await settle(400);
+    const after = await seekValue();
+    assert(after < before, `ArrowLeft did not seek (${before} -> ${after})`);
+  });
+
+  await check('shuffle toggles', async () => {
+    const button = page.locator('button[aria-label="Shuffle"]');
+    await button.click();
+    await settle(300);
+    assert((await button.getAttribute('aria-pressed')) === 'true', 'shuffle did not turn on');
+    await button.click();
+    await settle(300);
+    assert((await button.getAttribute('aria-pressed')) === 'false', 'shuffle did not turn off');
+  });
+
+  await check('repeat cycles off → all → one', async () => {
+    const button = page.locator('button[aria-label^="Repeat:"]');
+    const start = await button.getAttribute('aria-label');
+    await button.click();
+    await settle(200);
+    const all = await button.getAttribute('aria-label');
+    await button.click();
+    await settle(200);
+    const one = await button.getAttribute('aria-label');
+    await button.click();
+    await settle(200);
+    const off = await button.getAttribute('aria-label');
+    assert(start === 'Repeat: off' && all === 'Repeat: all' && one === 'Repeat: one' && off === 'Repeat: off', `${start} / ${all} / ${one} / ${off}`);
+  });
+
+  await check('swipe up opens the details sheet', async () => {
+    const handle = page.locator('.now-panel > .np-handle').first();
+    const box = await handle.boundingBox();
+    assert(box, 'no sheet handle');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 220, { steps: 12 });
+    await page.mouse.up();
+    await settle(500);
+    assert(await page.locator('.now-panel.sheet-open').count(), 'sheet did not open');
+  });
+
+  await check('info tab shows the open play record', async () => {
+    await page.click('.np-tab:has-text("Info")');
+    await page.locator('.fields').waitFor({ state: 'visible' });
+    const text = await page.locator('.np-body').textContent();
+    assertIncludes(text, 'Start reason');
+    assertIncludes(text, 'Seeks');
+  });
+
+  await check('queue tab lists upcoming tracks', async () => {
+    await page.click('.np-tab:has-text("Queue")');
+    await page.locator('.np-body').waitFor({ state: 'visible' });
+    const rows = await page.locator('.q-row').count();
+    assert(rows > 0, 'queue is empty');
+  });
+
+  await check('queue move down and up', async () => {
+    const rows = page.locator('.q-row');
+    const total = await rows.count();
+    if (total < 2) return;
+    const before = await rows.nth(0).locator('.lname').textContent();
+    const down = rows.nth(0).locator('button[aria-label="Move down"]');
+    assert(!(await down.isDisabled()), 'first queue row cannot move down');
+    await down.click();
+    await settle(400);
+    const after = await page.locator('.q-row').nth(0).locator('.lname').textContent();
+    assert(before !== after, 'move down did not reorder the queue');
+    await page.locator('.q-row').nth(1).locator('button[aria-label="Move up"]').click();
+    await settle(400);
+    assert((await page.locator('.q-row').nth(0).locator('.lname').textContent()) === before, 'move up did not restore order');
+  });
+
+  await check('queue remove a track', async () => {
+    const rows = page.locator('.q-row');
+    const before = await rows.count();
+    if (before > 1) {
+      await rows.nth(before - 1).locator('button[aria-label^="Remove"]').click();
+      await settle(600);
+      assert((await page.locator('.q-row').count()) === before - 1, 'remove did not shrink the queue');
+    }
+  });
+
+  await check('queue skipTo a later track', async () => {
+    const main = page.locator('.q-row .q-main').first();
+    const label = await main.getAttribute('aria-label');
+    await main.click();
+    await settle(900);
+    const title = await npTitle();
+    assert(label && label.includes(title), `skipTo did not switch to "${label}" (now ${title})`);
+  });
+
+  await check('lyrics tap-to-seek', async () => {
+    await page.click('.np-tab:has-text("Lyrics")');
+    await settle(600);
+    const lines = page.locator('.lyr');
+    if ((await lines.count()) === 0) return; // current track may have no lyrics
+    await lines.nth(2).click();
+    await settle(600);
+    const max = await seekMax();
+    const value = await seekValue();
+    assert(value < max * 0.5, `lyric seek left position at ${value}/${max}`);
+  });
+
+  await check('close now playing', async () => {
+    await page.click('button[aria-label="Close now playing"]');
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+  });
+
+  /* ---------------- song menu ---------------- */
+  await check('song menu: play next', async () => {
+    await openSongMenu(0);
+    await page.click('.menu-actions button:has-text("Play next")');
+    await settle(400);
+    assert((await page.locator('.toast').count()) > 0, 'no toast for play next');
+  });
+
+  await check('song menu: add to queue', async () => {
+    await openSongMenu(1);
+    await page.click('.menu-actions button:has-text("Add to queue")');
+    await settle(400);
+    assert((await page.locator('.toast').count()) > 0, 'no toast for add to queue');
+  });
+
+  await check('song menu: star and unstar', async () => {
+    await openSongMenu(0);
+    const action = () => page.locator('.menu-actions button:text-is("Star"), .menu-actions button:text-is("Unstar")').first();
+    const initial = (await action().textContent())?.trim();
+    assert(initial === 'Star' || initial === 'Unstar', `star action missing: ${initial}`);
+    await action().click();
+    await settle(500);
+    await openSongMenu(0);
+    const flipped = (await action().textContent())?.trim();
+    assert(flipped !== initial, `star action did not flip (${initial} -> ${flipped})`);
+    await action().click();
+    await settle(400);
+  });
+
+  await check('song menu: rate then clear', async () => {
+    await openSongMenu(0);
+    await page.locator('.rating-star').nth(3).click();
+    await settle(400);
+    await openSongMenu(0);
+    assert(await page.locator('.rating-star.on').count(), 'rating did not stick');
+    await page.locator('.rating-star.on').first().click();
+    await settle(400);
+  });
+
+  await check('song menu: add to playlist sheet', async () => {
+    await openSongMenu(0);
+    await page.click('.menu-actions button:has-text("Add to playlist")');
+    await page.locator('.sheet-panel').waitFor({ state: 'visible' });
+    const playlists = page.locator('.sheet-panel .menu-actions button');
+    assert((await playlists.count()) > 0, 'no playlists in add sheet');
+    await playlists.first().click();
+    await settle(500);
+  });
+
+  await check('song menu: create a playlist', async () => {
+    await openSongMenu(1);
+    await page.click('.menu-actions button:has-text("Add to playlist")');
+    await page.locator('.sheet-panel .inline-form input').fill('QA Mix');
+    await page.click('.sheet-panel .inline-form button');
+    await settle(700);
+    assert((await page.locator('.toast').count()) > 0, 'no toast after create playlist');
+  });
+
+  await check('song menu: download shows a web fallback error', async () => {
+    await openSongMenu(0);
+    await page.click('.menu-actions button:has-text("Download")');
+    await settle(500);
+    const toasts = await page.locator('.toast').allTextContents();
+    assert(toasts.some((text) => /download/i.test(text)), `no download toast: ${toasts.join(' | ')}`);
+  });
+
+  await check('song menu: go to album', async () => {
+    await openSongMenu(0);
+    await page.click('.menu-links button:has-text("Go to album")');
+    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  await check('song menu: go to artist', async () => {
+    await openSongMenu(0);
+    const link = page.locator('.menu-links button:has-text("Go to artist")');
+    if ((await link.count()) === 0) return;
+    await link.click();
+    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  /* ---------------- artist and playlist ---------------- */
+  await check('artist page play', async () => {
+    await page.locator('.album-actions .pill').click();
+    await settle(1200);
+    const toasts = await page.locator('.toast').allTextContents();
+    assert(!toasts.some((text) => /no tracks|could not|error/i.test(text)), `artist play error: ${toasts.join(' | ')}`);
+    assert(await page.locator('.mini').isVisible(), 'artist play did not start');
+  });
+
+  await check('playlist page play', async () => {
+    await page.click(tab('Library'));
+    await page.click(segment('Playlists'));
+    await page.locator('.gcard').first().waitFor({ state: 'visible' });
+    await page.locator('button.gcard[aria-label]:not([aria-label$=", 0 tracks"])').first().click();
+    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.album-actions .pill').click();
+    await settle(1000);
+    assert(await page.locator('.mini').isVisible(), 'playlist play did not start');
+  });
+
+  await check('playlist rename', async () => {
+    await page.click('.detail-tools button:has-text("Rename")');
+    const input = page.locator('.rename-row input');
+    await input.fill('Renamed Live');
+    await page.click('.rename-row button:has-text("Save")');
+    await settle(700);
+    assertIncludes(await page.locator('.album-title').textContent(), 'Renamed Live');
+  });
+
+  await check('playlist remove a song', async () => {
+    const removes = page.locator('button[aria-label^="Remove "]');
+    const before = await page.locator('.track').count();
+    if ((await removes.count()) > 0 && before > 1) {
+      await removes.first().click();
+      await settle(800);
+      assert((await page.locator('.track').count()) === before - 1, 'remove from playlist did nothing');
+    }
+  });
+
+  await check('playlist delete', async () => {
+    await page.click('.detail-tools button:has-text("Delete playlist")');
+    await settle(900);
+    assert(await page.locator('.album-title').count() === 0, 'playlist page survived delete');
+  });
+
+  /* ---------------- search ---------------- */
+  await page.click(tab('Search'));
+  await check('search returns songs, albums and artists', async () => {
+    await page.fill('.search-input', 'night');
+    await settle(1200);
+    await page.locator('.sres').first().waitFor({ state: 'visible', timeout: 10000 });
+    const text = await page.locator('main.screen.active').textContent();
+    assertIncludes(text, 'Night Drive');
+    assertIncludes(text, 'Midnight Indicator');
+  });
+
+  await check('search empty result message', async () => {
+    await page.fill('.search-input', 'zzzz-nothing-zzzz');
+    await page.locator('.search-empty').waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  await check('search clear', async () => {
+    await page.click('.search-clear');
+    assert((await page.locator('.search-input').inputValue()) === '', 'search input not cleared');
+  });
+
+  await check('search plays a song', async () => {
+    await page.fill('.search-input', 'midnight');
+    await page.locator('.sres').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.sres button, button.sres').first().click();
+    await settle(1200);
+    assert(await page.locator('.mini').isVisible(), 'search play did not start');
+  });
+
+  await check('search recent chips', async () => {
+    await page.fill('.search-input', '');
+    await settle(300);
+    assert((await page.locator('.chip').count()) > 0, 'no recent searches');
+    await page.locator('.chip').first().click();
+    await settle(300);
+    assert((await page.locator('.search-input').inputValue()).length > 0, 'recent chip did not fill search');
+  });
+
+  /* ---------------- activity ---------------- */
+  await page.click(tab('Activity'));
+  await check('activity filters', async () => {
+    await page.locator('.act-grid').waitFor({ state: 'visible', timeout: 10000 });
+    for (const label of ['Skips', 'Streams', 'All']) {
+      await page.click(`.chips .chip:has-text("${label}")`);
+      await settle(300);
+    }
+  });
+
+  await check('activity expands a play', async () => {
+    const rows = page.locator('.rec .rec-main');
+    if ((await rows.count()) === 0) return;
+    await rows.first().click();
+    await page.locator('.rec-body').first().waitFor({ state: 'visible' });
+    const text = await page.locator('.rec-body').first().textContent();
+    assertIncludes(text, 'Record');
+  });
+
+  await check('activity exports JSON', async () => {
+    const download = page.waitForEvent('download', { timeout: 8000 }).catch(() => null);
+    await page.click('button:has-text("Export JSON")');
+    const event = await download;
+    assert(event, 'export did not trigger a download');
+  });
+
+  await check('activity deletes a record', async () => {
+    const rows = page.locator('.rec .rec-main');
+    if ((await rows.count()) === 0) return;
+    await rows.last().click();
+    const del = page.locator('.rec-body .text-btn.danger').last();
+    await del.waitFor({ state: 'visible' });
+    const before = await page.locator('.rec').count();
+    await del.click();
+    await settle(700);
+    assert((await page.locator('.rec').count()) < before, 'delete did not remove the record');
+  });
+
+  /* ---------------- settings ---------------- */
+  await check('settings opens from the gear', async () => {
+    await page.click('button[aria-label="Settings"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  await check('settings toggles and selects', async () => {
+    const scrobble = page.locator('button[aria-label="Send Navidrome scrobbles"]');
+    const before = await scrobble.getAttribute('aria-checked');
+    await scrobble.click();
+    await settle(250);
+    assert((await scrobble.getAttribute('aria-checked')) !== before, 'scrobble switch did not change');
+    await scrobble.click();
+
+    const wifi = page.locator('button[aria-label="Download on Wi-Fi only"]');
+    const wifiBefore = await wifi.getAttribute('aria-checked');
+    await wifi.click();
+    await settle(250);
+    assert((await wifi.getAttribute('aria-checked')) !== wifiBefore, 'wifi switch did not change');
+    await wifi.click();
+
+    await page.selectOption('#rg', 'album');
+    await settle(300);
+    await page.selectOption('#wifi-format', 'mp3-192');
+    await page.selectOption('#mobile-format', 'opus-96');
+    await page.selectOption('#storage-limit', String(1024 ** 3));
+    await page.fill('#preamp', '-3');
+    await page.locator('#preamp').blur();
+    await page.fill('#scrobble-percent', '42');
+    await page.locator('#scrobble-percent').blur();
+    await page.fill('#scrobble-max', '180');
+    await page.locator('#scrobble-max').blur();
+    await settle(400);
+  });
+
+  await check('device name saves', async () => {
+    await page.fill('#device-name', 'QA phone');
+    await page.locator('#device-name').blur();
+    await settle(400);
+    assert((await page.locator('.toast').allTextContents()).some((text) => /saved/i.test(text)), 'no save toast');
+  });
+
+  await check('pending scrobbles check', async () => {
+    await page.click('button:has-text("Check")');
+    await settle(400);
+  });
+
+  await check('diagnostics screen shows captured events', async () => {
+    await page.click('button:has-text("Open diagnostics")');
+    await page.locator('.diag-list, .empty').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Refresh diagnostics"]');
+    await settle(600);
+    const lines = await page.locator('.diag-line').allTextContents();
+    assert(lines.length > 0, 'diagnostics log is empty after a rejected download');
+    const text = lines.join('\n');
+    assert(/ReplayPlayer\.download rejected|cover failed|window\.error/.test(text), `no captured event in: ${text.slice(0, 400)}`);
+  });
+
+  await check('diagnostics copy all', async () => {
+    await page.click('button:has-text("Copy all")');
+    await settle(400);
+    const clip = await page.evaluate(() => navigator.clipboard.readText());
+    assert(clip.length > 0, 'clipboard is empty');
+  });
+
+  await check('diagnostics clear', async () => {
+    await page.click('button:has-text("Clear")');
+    await settle(500);
+    const text = await page.locator('main.screen.active').textContent();
+    assertIncludes(text, 'Nothing logged yet.');
+  });
+
+  await page.click('button[aria-label="Back"]');
+  await settle(300);
+
+  await check('logout', async () => {
+    await page.click('button:has-text("Log out")');
+    await page.locator('.login-form').waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  await check('login again restores the session', async () => {
+    await page.fill('input[autocomplete="url"]', SERVER);
+    await page.fill('input[autocomplete="username"]', 'demo');
+    await page.fill('input[autocomplete="current-password"]', 'hunter2');
+    await page.click('button[type="submit"]');
+    await page.locator('.settings-card, .home-hero').first().waitFor({ state: 'visible', timeout: 15000 });
+    // Logout keeps the route it was on; getting back to Home must still work.
+    await page.click('button[aria-label="Back"]');
+    await settle(400);
+    await page.click(tab('Home'));
+    await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.cont').waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  /* ---------------- diagnostics dump ---------------- */
+  try {
+    await page.click(tab('Home'));
+    await page.click('button[aria-label="Settings"]');
+    await page.click('button:has-text("Open diagnostics")');
+    await page.click('button[aria-label="Refresh diagnostics"]');
+    await settle(600);
+    const lines = await page.locator('.diag-line').allTextContents();
+    writeFileSync('/tmp/opencode/diagnostics.txt', lines.join('\n'));
+  } catch (error) {
+    console.log('could not dump diagnostics:', error instanceof Error ? error.message : error);
+  }
+
+  writeFileSync('/tmp/opencode/qa-console.txt', consoleLines.join('\n'));
+} finally {
+  await browser.close();
+}
+
+const failed = results.filter((r) => !r.ok);
+console.log('');
+console.log(`${results.length - failed.length}/${results.length} checks passed`);
+if (failed.length) {
+  console.log('Failures:');
+  for (const f of failed) console.log(` - ${f.name}: ${f.detail}`);
+  process.exitCode = 1;
+}

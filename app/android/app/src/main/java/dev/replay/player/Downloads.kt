@@ -301,6 +301,7 @@ class Downloads private constructor(private val context: Context) {
     }
 
     private fun fail(item: TrackItem, message: String) {
+        DiagLog.log("download failed id=${item.id} title=${DiagLog.safe(item.title)}: ${DiagLog.safe(message)}")
         db.updateDownload(item.id, DownloadStatus.FAILED, 0L, 0L, message)
         emitRow(item.id)
     }
@@ -308,6 +309,7 @@ class Downloads private constructor(private val context: Context) {
     private fun downloadCover(item: TrackItem): String? {
         val coverUrl = item.coverUrl?.takeIf { it.isNotBlank() } ?: return null
         val name = sanitize(item.albumId?.takeIf { it.isNotBlank() } ?: item.id)
+        DiagLog.log("download cover id=${item.id} url=${DiagLog.stripUrl(coverUrl)}")
         val target = File(coversDir, "$name.jpg")
         if (target.exists() && target.length() > 0) return target.absolutePath
 
@@ -333,7 +335,8 @@ class Downloads private constructor(private val context: Context) {
                 part.delete()
             }
             target.absolutePath
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            DiagLog.log("download cover failed id=${item.id}: ${DiagLog.safe(e.message)}")
             part.delete()
             null
         } finally {

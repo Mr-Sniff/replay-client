@@ -51,6 +51,7 @@ class Scrobbler(
                 db.setPlayScrobbled(playId)
                 main.post { onScrobbled?.invoke(playId) }
             } else {
+                DiagLog.log("scrobble failed id=${item.id} playId=$playId; queued for retry")
                 db.addPendingScrobble(playId, item.id, startMs)
             }
         }
@@ -72,6 +73,7 @@ class Scrobbler(
                         db.setPlayScrobbled(row.playId)
                         main.post { onScrobbled?.invoke(row.playId) }
                     } else {
+                        DiagLog.log("scrobble retry failed song=${row.songId} row=${row.rowId}")
                         db.incrementPendingAttempts(row.rowId)
                     }
                 }

@@ -8,6 +8,7 @@
 
 import { WebPlugin } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
+import { clearDiagLines, diagLines } from '../diag';
 import type {
   AudioLevels,
   DownloadSettings,
@@ -844,6 +845,14 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   async getImageColors(): Promise<{ colors: string[] }> {
     return { colors: [] };
+  }
+
+  async getDiagnostics(): Promise<{ lines: string[] }> {
+    return { lines: diagLines() };
+  }
+
+  async clearDiagnostics(): Promise<void> {
+    clearDiagLines();
   }
 
   async setVisualizer(opts: { enabled: boolean }): Promise<void> {

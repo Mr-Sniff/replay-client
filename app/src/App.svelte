@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { auth } from './lib/stores/auth.svelte';
   import { settings } from './lib/stores/settings.svelte';
   import { player } from './lib/stores/player.svelte';
@@ -21,6 +21,7 @@
   import AlbumScreen from './lib/screens/AlbumScreen.svelte';
   import ArtistScreen from './lib/screens/ArtistScreen.svelte';
   import PlaylistScreen from './lib/screens/PlaylistScreen.svelte';
+  import DiagnosticsScreen from './lib/screens/DiagnosticsScreen.svelte';
   import NowPlayingScreen from './lib/screens/NowPlayingScreen.svelte';
   import MiniBar from './lib/components/MiniBar.svelte';
   import TabBar from './lib/components/TabBar.svelte';
@@ -67,12 +68,27 @@
     ui.librarySegment = 'playlists';
   });
 
-  // Closed play records join the shared listening log immediately.
+  // Closed play records join the shared listening log immediately. ingest() reads and writes the
+  // plays store, so keep those reads out of this effect's dependencies or it re-triggers forever.
   $effect(() => {
     const version = player.playsVersion;
     if (!version) return;
     const play = player.currentPlay;
-    if (play) plays.ingest(play);
+    if (!play) return;
+    untrack(() => plays.ingest(play));
+  });
+
+  // Playback errors (ExoPlayer failures, blocked autoplay, a dead service) must be visible.
+  let lastPlayerError = '';
+  $effect(() => {
+    const error = player.state.error;
+    if (!error) {
+      lastPlayerError = '';
+      return;
+    }
+    if (error === lastPlayerError) return;
+    lastPlayerError = error;
+    toast.error(error);
   });
 </script>
 
@@ -110,6 +126,8 @@
       <PlaylistScreen id={ui.route.id} />
     {:else if ui.route.kind === 'settings'}
       <SettingsScreen />
+    {:else if ui.route.kind === 'diagnostics'}
+      <DiagnosticsScreen />
     {/if}
 
     {#if ui.showDock}

@@ -71,10 +71,12 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun configure(call: PluginCall) {
+        logCall("configure", "server=${DiagLog.stripUrl(call.getString("server") ?: "")} user=${call.getString("user") ?: ""}")
+
         val config = try {
             PlayerConfig.fromJson(call.data)
         } catch (e: Exception) {
-            call.reject(e.message ?: "Invalid configuration")
+            rejectCall(call, e.message ?: "Invalid configuration")
             return
         }
         ConfigStore.saveConfig(context, config)
@@ -86,12 +88,14 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun setQueue(call: PluginCall) {
+        logCall("setQueue", "items=${call.getArray("items")?.length() ?: 0} startIndex=${DiagLog.safe(call.data.opt("startIndex"))} shuffle=${DiagLog.safe(call.data.opt("shuffle"))}")
+
         val items = readItems(call.getArray("items"))
         if (items == null) {
-            call.reject("items missing")
+            rejectCall(call, "items missing")
             return
         }
-        val startIndex = call.getInt("startIndex") ?: 0
+        val startIndex = ((call.data.opt("startIndex") as? Number)?.toInt() ?: 0)
         val startPositionMs = ((call.data.opt("startPositionMs") as? Number)?.toLong() ?: 0L)
         val shuffle = call.getBoolean("shuffle")
         val reason = call.getString("reason")?.let { ReasonStart.fromWire(it) }
@@ -105,6 +109,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun play(call: PluginCall) {
+        logCall("play")
+
         ensureNotificationPermission()
         onService(call) { service ->
             service.play()
@@ -114,6 +120,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun pause(call: PluginCall) {
+        logCall("pause")
+
         onService(call) { service ->
             service.pause()
             call.resolve()
@@ -122,6 +130,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun toggle(call: PluginCall) {
+        logCall("toggle")
+
         ensureNotificationPermission()
         onService(call) { service ->
             service.toggle()
@@ -131,6 +141,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun next(call: PluginCall) {
+        logCall("next")
+
         onService(call) { service ->
             service.next()
             call.resolve()
@@ -139,6 +151,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun previous(call: PluginCall) {
+        logCall("previous")
+
         onService(call) { service ->
             service.previous()
             call.resolve()
@@ -147,6 +161,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun seekTo(call: PluginCall) {
+        logCall("seekTo", "positionMs=${DiagLog.safe(call.data.opt("positionMs"))}")
+
         val positionMs = ((call.data.opt("positionMs") as? Number)?.toLong() ?: 0L)
         onService(call) { service ->
             service.seekTo(positionMs)
@@ -156,9 +172,11 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun skipTo(call: PluginCall) {
-        val index = call.getInt("index")
+        logCall("skipTo", "index=${DiagLog.safe(call.data.opt("index"))}")
+
+        val index = (call.data.opt("index") as? Number)?.toInt()
         if (index == null) {
-            call.reject("index missing")
+            rejectCall(call, "index missing")
             return
         }
         onService(call) { service ->
@@ -169,9 +187,11 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun addNext(call: PluginCall) {
+        logCall("addNext", "items=${call.getArray("items")?.length() ?: 0}")
+
         val items = readItems(call.getArray("items"))
         if (items == null) {
-            call.reject("items missing")
+            rejectCall(call, "items missing")
             return
         }
         onService(call) { service ->
@@ -182,9 +202,11 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun addToQueue(call: PluginCall) {
+        logCall("addToQueue", "items=${call.getArray("items")?.length() ?: 0}")
+
         val items = readItems(call.getArray("items"))
         if (items == null) {
-            call.reject("items missing")
+            rejectCall(call, "items missing")
             return
         }
         onService(call) { service ->
@@ -195,9 +217,11 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun removeAt(call: PluginCall) {
-        val index = call.getInt("index")
+        logCall("removeAt", "index=${DiagLog.safe(call.data.opt("index"))}")
+
+        val index = (call.data.opt("index") as? Number)?.toInt()
         if (index == null) {
-            call.reject("index missing")
+            rejectCall(call, "index missing")
             return
         }
         onService(call) { service ->
@@ -208,10 +232,12 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun move(call: PluginCall) {
-        val from = call.getInt("from")
-        val to = call.getInt("to")
+        logCall("move", "from=${DiagLog.safe(call.data.opt("from"))} to=${DiagLog.safe(call.data.opt("to"))}")
+
+        val from = (call.data.opt("from") as? Number)?.toInt()
+        val to = (call.data.opt("to") as? Number)?.toInt()
         if (from == null || to == null) {
-            call.reject("from/to missing")
+            rejectCall(call, "from/to missing")
             return
         }
         onService(call) { service ->
@@ -222,6 +248,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun clearQueue(call: PluginCall) {
+        logCall("clearQueue")
+
         onService(call) { service ->
             service.clearQueue()
             call.resolve()
@@ -230,6 +258,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun setShuffle(call: PluginCall) {
+        logCall("setShuffle", "enabled=${DiagLog.safe(call.data.opt("enabled"))}")
+
         val enabled = call.getBoolean("enabled") ?: false
         onService(call) { service ->
             service.setShuffle(enabled)
@@ -239,6 +269,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun setRepeat(call: PluginCall) {
+        logCall("setRepeat", "mode=${DiagLog.safe(call.data.opt("mode"))}")
+
         val mode = call.getString("mode") ?: "off"
         onService(call) { service ->
             service.setRepeat(mode)
@@ -248,6 +280,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun getState(call: PluginCall) {
+        logCall("getState")
+
         onService(call) { service ->
             resolveJson(call, service.stateJson())
         }
@@ -255,6 +289,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun getQueue(call: PluginCall) {
+        logCall("getQueue")
+
         onService(call) { service ->
             resolveJson(call, service.queueJson())
         }
@@ -266,7 +302,9 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun getPlays(call: PluginCall) {
-        val limit = call.getInt("limit") ?: 100
+        logCall("getPlays", "limit=${DiagLog.safe(call.data.opt("limit"))}")
+
+        val limit = ((call.data.opt("limit") as? Number)?.toInt() ?: 100)
         val beforeStart = call.getString("beforeStart")
         val sinceStart = call.getString("sinceStart")
         onService(call) { service ->
@@ -279,9 +317,11 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun deletePlay(call: PluginCall) {
+        logCall("deletePlay", "id=${DiagLog.safe(call.getString("id"))}")
+
         val id = call.getString("id")
         if (id == null) {
-            call.reject("id missing")
+            rejectCall(call, "id missing")
             return
         }
         onService(call) { service ->
@@ -292,6 +332,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun clearPlays(call: PluginCall) {
+        logCall("clearPlays")
+
         onService(call) { service ->
             service.clearPlays()
             call.resolve()
@@ -300,6 +342,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun getScrobbleQueue(call: PluginCall) {
+        logCall("getScrobbleQueue")
+
         scope.launch {
             try {
                 val pending = withContext(Dispatchers.IO) {
@@ -307,7 +351,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
                 }
                 call.resolve(JSObject().put("pending", pending))
             } catch (e: Exception) {
-                call.reject(e.message ?: "Could not read the scrobble queue")
+                rejectCall(call, e.message ?: "Could not read the scrobble queue")
             }
         }
     }
@@ -318,14 +362,16 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun download(call: PluginCall) {
+        logCall("download", "items=${call.getArray("items")?.length() ?: 0}")
+
         val items = readItems(call.getArray("items"))
         if (items == null) {
-            call.reject("items missing")
+            rejectCall(call, "items missing")
             return
         }
         val group = DownloadGroup.fromJson(call.getObject("group"))
         if (group == null) {
-            call.reject("group missing")
+            rejectCall(call, "group missing")
             return
         }
         scope.launch {
@@ -333,13 +379,15 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
                 withContext(Dispatchers.IO) { Downloads.get(context).enqueue(items, group) }
                 call.resolve()
             } catch (e: Exception) {
-                call.reject(e.message ?: "Could not queue the download")
+                rejectCall(call, e.message ?: "Could not queue the download")
             }
         }
     }
 
     @PluginMethod
     fun getDownloads(call: PluginCall) {
+        logCall("getDownloads")
+
         scope.launch {
             try {
                 val snapshot = withContext(Dispatchers.IO) {
@@ -353,13 +401,15 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
                 result.put("freeBytes", snapshot.freeBytes)
                 call.resolve(result)
             } catch (e: Exception) {
-                call.reject(e.message ?: "Could not read downloads")
+                rejectCall(call, e.message ?: "Could not read downloads")
             }
         }
     }
 
     @PluginMethod
     fun deleteDownloads(call: PluginCall) {
+        logCall("deleteDownloads", "ids=${call.getArray("ids")?.length() ?: 0}")
+
         val array = call.getArray("ids")
         val ids = ArrayList<String>()
         if (array != null) {
@@ -373,40 +423,46 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
                 withContext(Dispatchers.IO) { Downloads.get(context).delete(ids) }
                 call.resolve()
             } catch (e: Exception) {
-                call.reject(e.message ?: "Could not delete downloads")
+                rejectCall(call, e.message ?: "Could not delete downloads")
             }
         }
     }
 
     @PluginMethod
     fun deleteAllDownloads(call: PluginCall) {
+        logCall("deleteAllDownloads")
+
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { Downloads.get(context).deleteAll() }
                 call.resolve()
             } catch (e: Exception) {
-                call.reject(e.message ?: "Could not delete downloads")
+                rejectCall(call, e.message ?: "Could not delete downloads")
             }
         }
     }
 
     @PluginMethod
     fun setDownloadSettings(call: PluginCall) {
+        logCall("setDownloadSettings")
+
         try {
             val settings = DownloadSettings.fromJson(call.data)
             Downloads.get(context).updateSettings(settings)
             call.resolve()
         } catch (e: Exception) {
-            call.reject(e.message ?: "Invalid download settings")
+            rejectCall(call, e.message ?: "Invalid download settings")
         }
     }
 
     @PluginMethod
     fun getDownloadSettings(call: PluginCall) {
+        logCall("getDownloadSettings")
+
         try {
             resolveJson(call, Downloads.get(context).downloadSettings().toJson())
         } catch (e: Exception) {
-            call.reject(e.message ?: "Could not read download settings")
+            rejectCall(call, e.message ?: "Could not read download settings")
         }
     }
 
@@ -416,19 +472,23 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun getNetwork(call: PluginCall) {
+        logCall("getNetwork")
+
         try {
             NetworkMonitor.init(context)
             resolveJson(call, NetworkMonitor.state().toJson())
         } catch (e: Exception) {
-            call.reject(e.message ?: "Could not read the network state")
+            rejectCall(call, e.message ?: "Could not read the network state")
         }
     }
 
     @PluginMethod
     fun getImageColors(call: PluginCall) {
+        logCall("getImageColors", "url=${DiagLog.stripUrl(call.getString("url") ?: "")}")
+
         val url = call.getString("url")
         if (url.isNullOrBlank()) {
-            call.reject("url missing")
+            rejectCall(call, "url missing")
             return
         }
         scope.launch {
@@ -438,7 +498,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
                 colors.forEach { array.put(it) }
                 call.resolve(JSObject().put("colors", array))
             } catch (e: Exception) {
-                call.reject(e.message ?: "Could not load image")
+                rejectCall(call, e.message ?: "Could not load image")
             }
         }
     }
@@ -449,6 +509,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun setVisualizer(call: PluginCall) {
+        logCall("setVisualizer", "enabled=${DiagLog.safe(call.data.opt("enabled"))}")
+
         val enabled = call.getBoolean("enabled") ?: false
         onService(call) { service ->
             service.setVisualizer(enabled)
@@ -457,18 +519,47 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     }
 
     /* --------------------------------------------------------------------- */
+    /* Diagnostics                                                            */
+    /* --------------------------------------------------------------------- */
+
+    @PluginMethod
+    fun getDiagnostics(call: PluginCall) {
+        logCall("getDiagnostics")
+        val array = JSArray()
+        DiagLog.all().forEach { array.put(it) }
+        call.resolve(JSObject().put("lines", array))
+    }
+
+    @PluginMethod
+    fun clearDiagnostics(call: PluginCall) {
+        logCall("clearDiagnostics")
+        DiagLog.clear()
+        call.resolve()
+    }
+
+    /* --------------------------------------------------------------------- */
     /* Helpers                                                                */
     /* --------------------------------------------------------------------- */
+
+
+    private fun logCall(name: String, details: String = "") {
+        DiagLog.log(if (details.isBlank()) "call $name" else "call $name $details")
+    }
+
+    private fun rejectCall(call: PluginCall, message: String) {
+        DiagLog.log("reject: $message")
+        call.reject(message)
+    }
 
     private fun onService(call: PluginCall, block: (PlaybackService) -> Unit) {
         ServiceHub.withService(context) { service ->
             if (service == null) {
-                call.reject("Playback service is not running")
+                rejectCall(call, "Playback service is not running")
             } else {
                 try {
                     block(service)
                 } catch (e: Exception) {
-                    call.reject(e.message ?: "Playback error")
+                    rejectCall(call, e.message ?: "Playback error")
                 }
             }
         }
@@ -478,7 +569,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
         try {
             call.resolve(JSObject.fromJSONObject(json))
         } catch (e: Exception) {
-            call.reject(e.message ?: "JSON error")
+            rejectCall(call, e.message ?: "JSON error")
         }
     }
 

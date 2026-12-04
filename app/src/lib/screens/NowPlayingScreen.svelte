@@ -269,15 +269,20 @@
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
       return ratio * duration;
     };
+    const seek = (positionMs: number): void => {
+      void ReplayPlayer.seekTo({ positionMs: Math.round(positionMs) }).catch((err) =>
+        toast.error(friendlyError(err)),
+      );
+    };
     const move = (ev: PointerEvent): void => {
-      void ReplayPlayer.seekTo({ positionMs: target(ev.clientX) }).catch(() => undefined);
+      seek(target(ev.clientX));
     };
     const up = (): void => {
       document.removeEventListener('pointermove', move);
       document.removeEventListener('pointerup', up);
       document.removeEventListener('pointercancel', up);
     };
-    void ReplayPlayer.seekTo({ positionMs: target(event.clientX) }).catch(() => undefined);
+    seek(target(event.clientX));
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', up);
     document.addEventListener('pointercancel', up);
@@ -290,7 +295,9 @@
     if (event.key === 'Home') next = 0;
     else if (event.key === 'End') next = duration;
     else next = position + (event.key === 'ArrowRight' ? 5000 : -5000);
-    void ReplayPlayer.seekTo({ positionMs: Math.max(0, Math.min(duration, next)) }).catch(() => undefined);
+    void ReplayPlayer.seekTo({
+      positionMs: Math.round(Math.max(0, Math.min(duration, next))),
+    }).catch((err) => toast.error(friendlyError(err)));
   }
 
   async function toggleStar(): Promise<void> {
@@ -523,7 +530,7 @@
                       class:on={i === activeLine}
                       data-line={i}
                       onclick={() => {
-                        if (line.start !== undefined) void act(() => ReplayPlayer.seekTo({ positionMs: Math.max(0, line.start ?? 0) }));
+                        if (line.start !== undefined) void act(() => ReplayPlayer.seekTo({ positionMs: Math.max(0, Math.round(line.start ?? 0)) }));
                       }}
                     >
                       {line.value || '·'}

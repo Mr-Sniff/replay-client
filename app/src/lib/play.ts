@@ -29,7 +29,7 @@ export async function playSongs(
   try {
     await ReplayPlayer.setQueue({
       items: tracksOf(songs),
-      startIndex: Math.max(0, Math.min(songs.length - 1, startIndex)),
+      startIndex: Math.round(Math.max(0, Math.min(songs.length - 1, startIndex))),
       shuffle: opts.shuffle ?? false,
       reason: opts.reason ?? 'clickrow',
     });

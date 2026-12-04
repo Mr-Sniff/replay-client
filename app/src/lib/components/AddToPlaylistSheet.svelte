@@ -11,7 +11,14 @@
     open,
     songId,
     onclose,
-  }: { open: boolean; songId: string; onclose: () => void } = $props();
+    onadded,
+  }: {
+    open: boolean;
+    songId: string;
+    onclose: () => void;
+    /** Called after the song really joined a playlist, so the caller can dismiss its sheet too. */
+    onadded?: () => void;
+  } = $props();
 
   let playlists = $state<Playlist[]>([]);
   let loading = $state(false);
@@ -43,6 +50,7 @@
       await addSongToPlaylist(playlist.id, songId);
       toast.show(`Added to ${playlist.name}`);
       newName = '';
+      onadded?.();
       onclose();
     } catch (err) {
       toast.error(friendlyError(err));
@@ -59,6 +67,7 @@
       await auth.require().createPlaylist(name, [songId]);
       toast.show(`Created ${name}`);
       newName = '';
+      onadded?.();
       onclose();
     } catch (err) {
       toast.error(friendlyError(err));

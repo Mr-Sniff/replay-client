@@ -1,0 +1,12 @@
+{
+  "name": "replay-mock-subsonic",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "qa": "node qa.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.55.0"
+  }
+}

@@ -59,7 +59,7 @@
           run(async () => {
             const queue = await ReplayPlayer.getQueue();
             const at = queue.items.findIndex((t) => t.id === song.id);
-            if (at >= 0) await ReplayPlayer.skipTo({ index: at });
+            if (at >= 0) await ReplayPlayer.skipTo({ index: Math.round(at) });
             else
               await ReplayPlayer.setQueue({ items: tracksOf([song]), startIndex: 0, reason: 'clickrow' });
           })}
@@ -124,5 +124,6 @@
     open={showPlaylists}
     songId={song.id}
     onclose={() => (showPlaylists = false)}
+    onadded={close}
   />
 {/if}

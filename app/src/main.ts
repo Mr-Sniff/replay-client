@@ -5,7 +5,10 @@ import '@fontsource/manrope/600.css';
 import '@fontsource/manrope/700.css';
 import '@fontsource/manrope/800.css';
 import './app.css';
+import { installDiagnostics } from './lib/diag';
 import App from './App.svelte';
+
+installDiagnostics();
 
 const app = mount(App, {
   target: document.getElementById('app') as HTMLElement,

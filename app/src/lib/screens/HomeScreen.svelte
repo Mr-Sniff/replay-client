@@ -236,7 +236,7 @@
       }
       await ReplayPlayer.setQueue({
         items: songs.map((song) => auth.require().toTrackItem(song)),
-        startIndex,
+        startIndex: Math.round(startIndex),
         reason: 'clickrow',
       });
       ui.openNowPlaying();

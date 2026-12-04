@@ -2,6 +2,8 @@
   import { ReplayPlayer } from '../native/player';
   import { player } from '../stores/player.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { toast } from '../stores/toast.svelte';
+  import { friendlyError } from '../api/subsonic';
   import Cover from './Cover.svelte';
   import Icon from './Icon.svelte';
 
@@ -11,8 +13,8 @@
   async function toggle(): Promise<void> {
     try {
       await ReplayPlayer.toggle();
-    } catch {
-      // the player reports its own error state
+    } catch (err) {
+      toast.error(friendlyError(err));
     }
   }
 </script>

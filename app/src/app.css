@@ -520,6 +520,29 @@ code { font-family: var(--mono); }
 }
 .load-more { margin-top: 20px; }
 .mono { font-family: var(--mono); }
+.diag-list {
+  max-height: 58vh;
+  overflow: auto;
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: var(--r-cover);
+  background: var(--code-bg);
+  border: 1px solid var(--hairline);
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+  line-height: 1.55;
+}
+.diag-line { display: flex; gap: 10px; padding: 1px 0; overflow-wrap: anywhere; }
+.diag-time { flex: none; color: var(--text-2); opacity: .7; }
+.diag-fallback {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.text-actions { display: flex; gap: 16px; flex-wrap: wrap; }
 .as-button { text-align: left; }
 
 /* ---------- Home ---------- */

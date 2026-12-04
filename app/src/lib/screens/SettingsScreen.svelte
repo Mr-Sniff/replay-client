@@ -245,6 +245,15 @@
     </div>
   </section>
 
+  <section class="settings-card">
+    <h2 class="h2">Diagnostics</h2>
+    <p class="setting-note">
+      The last 300 native player events and browser errors, with URLs stripped of their tokens.
+      Open this when a button does nothing on the phone.
+    </p>
+    <button class="text-btn accent" onclick={() => ui.openDiagnostics()}>Open diagnostics</button>
+  </section>
+
   <section class="settings-card about-card">
     <h2 class="h2">About</h2>
     <p class="setting-note">

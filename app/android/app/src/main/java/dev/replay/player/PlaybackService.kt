@@ -145,6 +145,10 @@ class PlaybackService : MediaSessionService() {
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            DiagLog.log(
+                "mediaItemTransition index=${player.currentMediaItemIndex} " +
+                    "reason=${transitionName(reason)} item=${mediaItem?.mediaId ?: "null"}"
+            )
             if (mediaItem == null) {
                 lastMediaIndex = -1
                 return
@@ -240,6 +244,10 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            DiagLog.log(
+                "playbackState=${playbackStateName(playbackState)} " +
+                    "mediaItemCount=${player.mediaItemCount} index=${player.currentMediaItemIndex}"
+            )
             when (playbackState) {
                 Player.STATE_READY -> lastError = null
                 Player.STATE_ENDED -> tracker.close(ReasonEnd.TRACKDONE)
@@ -252,6 +260,11 @@ class PlaybackService : MediaSessionService() {
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            DiagLog.log(
+                "positionDiscontinuity reason=${discontinuityName(reason)} " +
+                    "old=${oldPosition.mediaItemIndex}@${oldPosition.positionMs} " +
+                    "new=${newPosition.mediaItemIndex}@${newPosition.positionMs}"
+            )
             // A seek or auto transition moves the media clock: re-anchor the level timestamps so
             // the ring does not keep matching frames from the old position.
             if (levelsEnabled) {
@@ -283,6 +296,11 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlayerError(error: PlaybackException) {
             lastError = error.message ?: "Playback error"
+            DiagLog.log(
+                "playerError code=${PlaybackException.getErrorCodeName(error.errorCode)} " +
+                    "message=${DiagLog.stripUrl(error.message ?: "")} " +
+                    "cause=${error.cause?.let { DiagLog.throwable(it) } ?: "none"}"
+            )
             emitState()
         }
     }
@@ -297,6 +315,7 @@ class PlaybackService : MediaSessionService() {
         emitState()
     }
 
+    @OptIn(UnstableApi::class)
     fun setQueue(
         items: List<TrackItem>,
         startIndex: Int,
@@ -322,6 +341,19 @@ class PlaybackService : MediaSessionService() {
                 suppressTransition = true
                 if (shuffle != null) player.shuffleModeEnabled = shuffle
                 player.setMediaItems(mediaItems, index, startPositionMs.coerceAtLeast(0L))
+                if (shuffle == true && mediaItems.size > 1) {
+                    // ExoPlayer's default shuffle order puts the chosen start item somewhere in the
+                    // middle, so with repeat off the tracks before it never play. Put the tapped
+                    // track first and shuffle the rest, matching the web fallback and expectations.
+                    val rest = (0 until mediaItems.size).filter { it != index }.shuffled()
+                    val order = (listOf(index) + rest).toIntArray()
+                    player.setShuffleOrder(
+                        androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(
+                            order,
+                            System.nanoTime()
+                        )
+                    )
+                }
                 tracker.start(
                     track = items[index],
                     startReason = reason,
@@ -370,11 +402,31 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun next() {
+        DiagLog.log(
+            "next() count=${player.mediaItemCount} index=${player.currentMediaItemIndex} " +
+                "hasNext=${player.hasNextMediaItem()} playing=${player.isPlaying} " +
+                "shuffle=${player.shuffleModeEnabled} repeat=${repeatName(player.repeatMode)}"
+        )
         if (player.mediaItemCount == 0) return
+        // Walk the play order ourselves. seekToNextMediaItem() returns the same item when
+        // repeat is ONE, so a manual "next" looked like it did nothing on a phone.
+        val order = playOrderIndices()
+        val position = order.indexOf(player.currentMediaItemIndex)
+        val nextPosition = when {
+            position < 0 -> -1
+            position + 1 < order.size -> position + 1
+            player.repeatMode == Player.REPEAT_MODE_ALL -> 0
+            else -> -1
+        }
+        if (nextPosition < 0) {
+            DiagLog.log("next() ignored: end of queue")
+            return
+        }
         pendingEndReason = ReasonEnd.FWDBTN
         pendingStartReason = ReasonStart.FWDBTN
-        player.seekToNextMediaItem()
+        if (position < 0) player.seekToNextMediaItem() else player.seekTo(order[nextPosition], 0L)
         if (pendingStartReason != null) {
+            // No transition happened (single item wrapping to itself).
             pendingStartReason = null
             pendingEndReason = null
         }
@@ -382,6 +434,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun previous() {
+        DiagLog.log(
+            "previous() count=${player.mediaItemCount} index=${player.currentMediaItemIndex} " +
+                "position=${player.currentPosition} hasNext=${player.hasNextMediaItem()} " +
+                "hasPrevious=${player.hasPreviousMediaItem()} shuffle=${player.shuffleModeEnabled}"
+        )
         if (player.mediaItemCount == 0) return
         if (player.currentPosition > 3000L) {
             // Restarting the song is a seek, not a new play record.
@@ -389,24 +446,46 @@ class PlaybackService : MediaSessionService() {
             emitState()
             return
         }
-        pendingEndReason = ReasonEnd.BACKBTN
-        pendingStartReason = ReasonStart.BACKBTN
-        player.seekToPreviousMediaItem()
-        if (pendingStartReason != null) {
-            // No previous item (start of a non-repeating queue): restart this one.
+        // As with next(), don't let repeat ONE turn "previous" into "restart this song".
+        val order = playOrderIndices()
+        val position = order.indexOf(player.currentMediaItemIndex)
+        val previousPosition = when {
+            position > 0 -> position - 1
+            position == 0 && player.repeatMode == Player.REPEAT_MODE_ALL -> order.lastIndex
+            else -> -1
+        }
+        if (previousPosition < 0) {
             pendingStartReason = null
             pendingEndReason = null
             player.seekTo(0L)
+            emitState()
+            return
+        }
+        pendingEndReason = ReasonEnd.BACKBTN
+        pendingStartReason = ReasonStart.BACKBTN
+        player.seekTo(order[previousPosition], 0L)
+        if (pendingStartReason != null) {
+            pendingStartReason = null
+            pendingEndReason = null
         }
         emitState()
     }
 
     fun seekTo(positionMs: Long) {
+        DiagLog.log(
+            "seekTo($positionMs) count=${player.mediaItemCount} " +
+                "index=${player.currentMediaItemIndex} hasNext=${player.hasNextMediaItem()} " +
+                "duration=${player.duration}"
+        )
         player.seekTo(positionMs.coerceAtLeast(0L))
         emitState()
     }
 
     fun skipTo(index: Int) {
+        DiagLog.log(
+            "skipTo($index) count=${player.mediaItemCount} " +
+                "mediaIndex=${player.currentMediaItemIndex} shuffle=${player.shuffleModeEnabled}"
+        )
         val order = playOrderIndices()
         if (index !in order.indices) return
         val mediaIndex = order[index]
@@ -429,23 +508,56 @@ class PlaybackService : MediaSessionService() {
         emitState()
     }
 
+    @OptIn(UnstableApi::class)
     fun addNext(items: List<TrackItem>) {
         if (items.isEmpty()) return
         val mediaItems = items.map { buildMediaItem(it) }
-        val index = if (player.mediaItemCount == 0) {
+        val count = player.mediaItemCount
+        val shuffled = player.shuffleModeEnabled
+        val oldOrder = playOrderIndices().toList()
+        val index = if (count == 0) {
             0
         } else {
-            (player.currentMediaItemIndex + 1).coerceAtMost(player.mediaItemCount)
+            (player.currentMediaItemIndex + 1).coerceAtMost(count)
         }
         player.addMediaItems(index, mediaItems)
+        if (shuffled && count > 0) {
+            // Appending to the timeline is not enough with shuffle on: ExoPlayer inserts the new
+            // items at random positions in the play order. Put them right after the current item.
+            val added = mediaItems.size
+            val order = oldOrder.map { if (it >= index) it + added else it }.toMutableList()
+            val currentPosition = order.indexOf(player.currentMediaItemIndex)
+            val insertAt = if (currentPosition >= 0) currentPosition + 1 else order.size
+            order.addAll(insertAt, (index until index + added).toList())
+            player.setShuffleOrder(
+                androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(
+                    order.toIntArray(),
+                    System.nanoTime()
+                )
+            )
+        }
         lastMediaIndex = player.currentMediaItemIndex
         emitQueue()
         emitState()
     }
 
+    @OptIn(UnstableApi::class)
     fun addToQueue(items: List<TrackItem>) {
         if (items.isEmpty()) return
+        val count = player.mediaItemCount
+        val shuffled = player.shuffleModeEnabled
+        val oldOrder = playOrderIndices().toList()
         player.addMediaItems(items.map { buildMediaItem(it) })
+        if (shuffled && count > 0) {
+            // Match the web fallback: appended tracks join the end of the play order.
+            val order = oldOrder + (count until count + items.size)
+            player.setShuffleOrder(
+                androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(
+                    order.toIntArray(),
+                    System.nanoTime()
+                )
+            )
+        }
         lastMediaIndex = player.currentMediaItemIndex
         emitQueue()
         emitState()
@@ -469,10 +581,25 @@ class PlaybackService : MediaSessionService() {
         emitState()
     }
 
+    @OptIn(UnstableApi::class)
     fun move(from: Int, to: Int) {
         val order = playOrderIndices()
         if (from !in order.indices || to !in order.indices || from == to) return
-        player.moveMediaItem(order[from], order[to])
+        if (player.shuffleModeEnabled) {
+            // The UI moves rows in play order. Moving timeline items would leave the shuffle order
+            // untouched, so rebuild the shuffle order exactly as the user sees it.
+            val next = order.toMutableList()
+            val item = next.removeAt(from)
+            next.add(to, item)
+            player.setShuffleOrder(
+                androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(
+                    next.toIntArray(),
+                    System.nanoTime()
+                )
+            )
+        } else {
+            player.moveMediaItem(order[from], order[to])
+        }
         lastMediaIndex = player.currentMediaItemIndex
         emitQueue()
         emitState()
@@ -736,6 +863,31 @@ class PlaybackService : MediaSessionService() {
         Player.REPEAT_MODE_ONE -> "one"
         Player.REPEAT_MODE_ALL -> "all"
         else -> "off"
+    }
+
+    private fun transitionName(reason: Int): String = when (reason) {
+        Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> "repeat"
+        Player.MEDIA_ITEM_TRANSITION_REASON_AUTO -> "auto"
+        Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> "seek"
+        Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED -> "playlist"
+        else -> "other($reason)"
+    }
+
+    private fun discontinuityName(reason: Int): String = when (reason) {
+        Player.DISCONTINUITY_REASON_AUTO_TRANSITION -> "auto"
+        Player.DISCONTINUITY_REASON_SEEK -> "seek"
+        Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT -> "seek-adjustment"
+        Player.DISCONTINUITY_REASON_SKIP -> "skip"
+        Player.DISCONTINUITY_REASON_INTERNAL -> "internal"
+        else -> "other($reason)"
+    }
+
+    private fun playbackStateName(state: Int): String = when (state) {
+        Player.STATE_IDLE -> "idle"
+        Player.STATE_BUFFERING -> "buffering"
+        Player.STATE_READY -> "ready"
+        Player.STATE_ENDED -> "ended"
+        else -> "other($state)"
     }
 
     private fun emitState() {

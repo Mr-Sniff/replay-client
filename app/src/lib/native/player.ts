@@ -10,6 +10,7 @@
  * Keep this file the single source of truth. Change it first, then both implementations.
  */
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { diagLog } from '../diag';
 
 /* ---------- tracking (format = ../../../../../replay-tracker/EVENTS.md) ---------- */
 
@@ -199,8 +200,53 @@ export interface ReplayPlayerPlugin {
   /** 'downloads': progress or status change of a download. */
   addListener(event: 'downloads', fn: (d: { track: DownloadedTrack }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'network', fn: (n: NetworkState) => void): Promise<PluginListenerHandle>;
+
+  /** Native diagnostics ring buffer (last 300 lines, newest last). */
+  getDiagnostics(): Promise<{ lines: string[] }>;
+  clearDiagnostics(): Promise<void>;
 }
 
-export const ReplayPlayer = registerPlugin<ReplayPlayerPlugin>('ReplayPlayer', {
+const plugin = registerPlugin<ReplayPlayerPlugin>('ReplayPlayer', {
   web: () => import('./player-web').then((m) => new m.ReplayPlayerWeb()),
+});
+
+/**
+ * Log rejected bridge calls into the JS diagnostics buffer. The native side logs every call it
+ * receives; this catches the ones that never get there (plugin not ready, bad argument, a web
+ * fallback rejection). Wrapping the proxy keeps every caller unwrapped.
+ */
+const LOGGED_METHODS = new Set<string>([
+  'configure', 'setQueue', 'play', 'pause', 'toggle', 'next', 'previous', 'seekTo', 'skipTo',
+  'addNext', 'addToQueue', 'removeAt', 'move', 'clearQueue', 'setShuffle', 'setRepeat',
+  'getState', 'getQueue', 'getPlays', 'deletePlay', 'clearPlays', 'getScrobbleQueue', 'download',
+  'getDownloads', 'deleteDownloads', 'deleteAllDownloads', 'setDownloadSettings',
+  'getDownloadSettings', 'getNetwork', 'getImageColors', 'setVisualizer', 'addListener',
+  'getDiagnostics', 'clearDiagnostics',
+]);
+
+export const ReplayPlayer: ReplayPlayerPlugin = new Proxy(plugin, {
+  get(target, property, receiver) {
+    const value = Reflect.get(target, property, receiver);
+    if (typeof value !== 'function' || typeof property !== 'string' || !LOGGED_METHODS.has(property)) {
+      return typeof value === 'function' ? value.bind(target) : value;
+    }
+    return (...args: unknown[]) => {
+      let result: unknown;
+      try {
+        result = (value as (...a: unknown[]) => unknown).apply(target, args);
+      } catch (err) {
+        diagLog(`ReplayPlayer.${property} threw: ${err instanceof Error ? err.message : String(err)}`);
+        throw err;
+      }
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        return (result as Promise<unknown>).catch((err: unknown) => {
+          diagLog(
+            `ReplayPlayer.${property} rejected: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          throw err;
+        });
+      }
+      return result;
+    };
+  },
 });
