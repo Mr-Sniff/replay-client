@@ -120,7 +120,7 @@ export class DotMatrix {
     this.ctx = this.canvas.getContext('2d');
     this.spacing = opts.spacing ?? 10;
     this.onVisibility = opts.onVisibility;
-    this.dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    this.dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
     try {
       this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     } catch {
@@ -336,9 +336,11 @@ export class DotMatrix {
   private frame = (ts: number): void => {
     this.raf = 0;
     if (this.destroyed || !this.visible || !this.docVisible || this.reduced || this.suspended) return;
-    if (ts - this.lastFrame >= 33) {
-      const delta = this.lastFrame ? ts - this.lastFrame : 16;
-      this.lastFrame = ts;
+    // ~30 fps with steady pacing on 60/90/120 Hz screens (a plain ">= 33 ms" check skips unevenly).
+    const since = ts - this.lastFrame;
+    if (since >= 30) {
+      const delta = this.lastFrame ? since : 16;
+      this.lastFrame = since > 100 ? ts : this.lastFrame + 33.3 * Math.floor(since / 33.3 || 1);
       this.draw(ts, delta);
     }
     this.raf = requestAnimationFrame(this.frame);
@@ -374,8 +376,10 @@ export class DotMatrix {
     const ringDist = this.beatPulse;
     const ringStrength = this.pulseActive ? (1 - this.beatPulse) * 0.9 : 0;
 
+    // One path and one fill per colour group: thousands of separate fill() calls made phones stutter.
     for (const group of this.groups) {
       ctx.fillStyle = group.css;
+      ctx.beginPath();
       for (const dot of group.dots) {
         const band = this.bands[dot.band];
         const wave =
@@ -391,10 +395,10 @@ export class DotMatrix {
         }
         const r = dot.r * scale;
         if (r < 0.28) continue;
-        ctx.beginPath();
+        ctx.moveTo(dot.x + r, dot.y);
         ctx.arc(dot.x, dot.y, r, 0, TAU);
-        ctx.fill();
       }
+      ctx.fill();
     }
     this.drawn = true;
   }
