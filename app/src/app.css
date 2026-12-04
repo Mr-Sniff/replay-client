@@ -1663,7 +1663,7 @@ code { font-family: var(--mono); }
   right: 0;
   display: block;
   width: 100%;
-  height: calc(100% - 290px);
+  height: calc(100% - 290px - var(--safe-bottom));
   z-index: 1;
 }
 .now::before {
@@ -1672,7 +1672,7 @@ code { font-family: var(--mono); }
   left: 0;
   right: 0;
   bottom: 0;
-  height: 290px;
+  height: calc(290px + var(--safe-bottom));
   z-index: 1;
   background: var(--tint-1);
 }
@@ -1709,7 +1709,7 @@ code { font-family: var(--mono); }
   position: absolute;
   left: 50%;
   /* centred between the top of the screen and the collapsed panel's top edge (100% - 312px) */
-  top: calc((100% - 312px) / 2 - var(--now-cover, 260px) / 2);
+  top: calc((100% - 312px - var(--safe-bottom)) / 2 - var(--now-cover, 260px) / 2);
   width: var(--now-cover, 260px);
   height: var(--now-cover, 260px);
   transform: translateX(-50%);
@@ -1730,7 +1730,7 @@ code { font-family: var(--mono); }
   left: 12px;
   right: 12px;
   top: calc(var(--safe-top) + 64px);
-  bottom: 12px;
+  bottom: calc(12px + var(--safe-bottom));
   z-index: 3;
   display: flex;
   flex-direction: column;

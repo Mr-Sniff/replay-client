@@ -6,7 +6,11 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   android: { allowMixedContent: true },
   server: { androidScheme: 'https', cleartext: true },
-  plugins: { CapacitorHttp: { enabled: true } },
+  plugins: {
+    CapacitorHttp: { enabled: true },
+    // Draw behind the system bars; the page handles them with env(safe-area-inset-*).
+    SystemBars: { initialViewportFitValueHint: 'cover', style: 'DARK' },
+  },
 };
 
 export default config;
