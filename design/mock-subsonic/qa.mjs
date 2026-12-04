@@ -476,6 +476,31 @@ try {
     assert((await page.locator('.q-row.q-past').count()) > 0, 'no previously played rows after skipping ahead');
   });
 
+  await check('queue drag across the current song (up next -> history)', async () => {
+    if ((await upNext().count()) < 2) return;
+    const name = await upNext().nth(0).locator('.lname').textContent();
+    const pastBefore = await page.locator('.q-row.q-past').count();
+    const current = await page.locator('.q-row.q-current .lname').textContent();
+    // Drag the first up-next row until the finger is above the current song's middle.
+    const grip = await upNext().nth(0).locator('.q-grip').boundingBox();
+    const cur = await page.locator('.q-row.q-current').boundingBox();
+    const x = grip.x + grip.width / 2;
+    const y = grip.y + grip.height / 2;
+    const target = cur.y + cur.height * 0.2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let yy = y; yy >= target; yy -= 8) {
+      await page.mouse.move(x, yy);
+      await page.waitForTimeout(16);
+    }
+    await page.mouse.up();
+    await settle(700);
+    const past = page.locator('.q-row.q-past');
+    assert((await past.count()) === pastBefore + 1, `history did not grow (${pastBefore} -> ${await past.count()})`);
+    assert((await past.locator('.lname').allTextContents()).includes(name), 'moved song is not in the history');
+    assert((await page.locator('.q-row.q-current .lname').textContent()) === current, 'current song changed');
+  });
+
   await check('queue row long press opens the song menu', async () => {
     const rows = page.locator('.q-main');
     if ((await rows.count()) === 0) return;

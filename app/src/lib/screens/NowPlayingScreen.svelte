@@ -563,9 +563,9 @@
       pointerId: event.pointerId,
       from,
       to: from,
-      // History and up-next keep their own order; the current song is the boundary.
-      minTo: from > queue.index ? queue.index + 1 : 0,
-      maxTo: from < queue.index ? queue.index - 1 : rows.length - 1,
+      // Rows can cross the current song: history ↔ up next.
+      minTo: 0,
+      maxTo: rows.length - 1,
       rows,
       centers,
       startY: event.clientY,
@@ -678,7 +678,11 @@
     if (!moved) return;
     items.splice(to, 0, moved);
     // Show the drop immediately; the queue event from native replaces this order.
-    optimisticQueue = { items, index: view.index };
+    // Crossing the current song shifts its index by one.
+    let index = view.index;
+    if (from < index && to >= index) index -= 1;
+    else if (from > index && to <= index) index += 1;
+    optimisticQueue = { items, index };
     movePending = true;
     void act(async () => {
       try {

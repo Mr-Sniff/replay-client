@@ -2061,7 +2061,10 @@ code { font-family: var(--mono); }
 .np-body::-webkit-scrollbar { display: none; }
 .np-body .fields { margin-top: 0; }
 .np-body .chart-head { margin-bottom: 8px; }
-.q-section { margin-top: 16px; }
+.q-section { margin-top: 16px; transition: opacity 150ms ease; }
+/* While a row is dragged the sections are in flux (rows can cross the current song): the headings
+   fade out so rows sliding over their space never overlap text. */
+.q-reordering .q-section { opacity: 0; }
 .q-section:first-child { margin-top: 0; }
 .info-foot {
   margin-top: 16px;
