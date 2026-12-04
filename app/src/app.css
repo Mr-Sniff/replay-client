@@ -1719,7 +1719,7 @@ code { font-family: var(--mono); }
   background: #141418;
   pointer-events: none;
   transition: opacity 260ms ease;
-  --now-cover: min(260px, 62vw);
+  --now-cover: min(320px, 80vw, 100vh - 480px);
 }
 .now-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .now.sheet-open .now-art,

@@ -19,6 +19,8 @@ await page.locator('.album-actions .pill').first().click();
 await page.locator('.mini-open').waitFor({ timeout: 10000 });
 await page.click('.mini-open');
 await page.locator('.now-panel').waitFor({ timeout: 10000 });
+if (process.env.COVER_SIZE) await page.addStyleTag({ content: `.now-art{--now-cover:${process.env.COVER_SIZE}px}` });
+if (process.env.HIDE_ART) await page.addStyleTag({ content: '.now-art{display:none!important}' });
 await page.waitForTimeout(2500);
 await page.screenshot({ path: out });
 await browser.close();
