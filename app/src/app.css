@@ -1708,8 +1708,8 @@ code { font-family: var(--mono); }
 .now-art {
   position: absolute;
   left: 50%;
-  /* centred between the header (safe-top + 64px) and the collapsed panel's top edge (100% - 312px) */
-  top: calc((var(--safe-top) + 64px + 100% - 312px) / 2 - var(--now-cover, 260px) / 2);
+  /* centred between the top of the screen and the collapsed panel's top edge (100% - 312px) */
+  top: calc((100% - 312px) / 2 - var(--now-cover, 260px) / 2);
   width: var(--now-cover, 260px);
   height: var(--now-cover, 260px);
   transform: translateX(-50%);
