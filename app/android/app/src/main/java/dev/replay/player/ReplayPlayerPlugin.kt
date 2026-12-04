@@ -92,7 +92,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
             return
         }
         val startIndex = call.getInt("startIndex") ?: 0
-        val startPositionMs = call.getLong("startPositionMs") ?: 0L
+        val startPositionMs = ((call.data.opt("startPositionMs") as? Number)?.toLong() ?: 0L)
         val shuffle = call.getBoolean("shuffle")
         val reason = call.getString("reason")?.let { ReasonStart.fromWire(it) }
             ?: ReasonStart.CLICKROW
@@ -147,7 +147,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     @PluginMethod
     fun seekTo(call: PluginCall) {
-        val positionMs = call.getLong("positionMs") ?: 0L
+        val positionMs = ((call.data.opt("positionMs") as? Number)?.toLong() ?: 0L)
         onService(call) { service ->
             service.seekTo(positionMs)
             call.resolve()

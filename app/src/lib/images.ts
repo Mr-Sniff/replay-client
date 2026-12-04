@@ -6,6 +6,7 @@
  * cached per URL; the cache is bounded so long listening sessions cannot grow forever.
  */
 
+import { viewUrl } from './api/art';
 import { applyPalette, extractPalette, fallbackPalette, type Palette } from './color';
 
 export interface LoadedCover {
@@ -40,8 +41,9 @@ async function decodeImage(src: string, crossOrigin?: 'anonymous'): Promise<HTML
 }
 
 /** Fetch + decode a cover once. Returns null when the image cannot be read at all. */
-export function loadCover(url: string): Promise<LoadedCover | null> {
-  if (!url) return Promise.resolve(null);
+export function loadCover(rawUrl: string): Promise<LoadedCover | null> {
+  if (!rawUrl) return Promise.resolve(null);
+  const url = viewUrl(rawUrl);
   const hit = images.get(url);
   if (hit) return hit;
 

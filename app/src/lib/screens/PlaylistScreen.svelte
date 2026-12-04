@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Playlist, Song } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
+  import { viewUrl } from '../api/art';
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
@@ -116,7 +117,7 @@
 <main class="screen active">
   <div class="album-head pl-head">
     {#if coverUrls[0]}
-      <img class="pl-bg" src={coverUrls[0]} alt="" />
+      <img class="pl-bg" src={viewUrl(coverUrls[0])} alt="" />
     {/if}
     <div class="album-scrim"></div>
     <button class="iconbtn album-back" aria-label="Back" onclick={() => ui.back()}>

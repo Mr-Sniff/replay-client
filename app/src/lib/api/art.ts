@@ -1,12 +1,25 @@
 /** Cover-art URL helpers. Everything is real Navidrome art. */
 
 import type { Album, Artist, Playlist, Song } from './subsonic';
+import { Capacitor } from '@capacitor/core';
 import { auth } from '../stores/auth.svelte';
+
+/**
+ * URL the WebView itself can load. On Android the WebView refuses requests from the app page to
+ * private-network hosts (a Tailscale or LAN Navidrome), while native networking is fine. Capacitor's
+ * built-in HTTP proxy route fetches the URL natively and serves it from the app's own origin, which
+ * also keeps canvases untainted. In a browser the URL is used as is.
+ */
+export function viewUrl(url: string): string {
+  if (!url || !Capacitor.isNativePlatform() || url.includes('/_capacitor_http_interceptor_')) return url;
+  if (!/^https?:/i.test(url)) return url;
+  return `${window.location.origin}/_capacitor_http_interceptor_?u=${encodeURIComponent(url)}`;
+}
 
 export function coverArt(id: string | undefined, size = 400): string {
   const client = auth.client;
   if (!id || !client) return '';
-  return client.getCoverArt(id, size);
+  return viewUrl(client.getCoverArt(id, size));
 }
 
 export function albumArt(album: Album | null | undefined, size = 400): string {

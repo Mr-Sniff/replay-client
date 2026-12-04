@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { viewUrl } from '../api/art';
   /** A square cover. Pass `urls` (2–4) for the playlist collage. */
   let {
     url = '',
@@ -29,8 +30,8 @@
 
   function srcFor(source: string): string {
     if (!source) return '';
-    if (retry === 0) return source;
-    return `${source}${source.includes('?') ? '&' : '?'}rp_retry=${retry}`;
+    if (retry === 0) return viewUrl(source);
+    return viewUrl(`${source}${source.includes('?') ? '&' : '?'}rp_retry=${retry}`);
   }
 
   function fail(): void {
