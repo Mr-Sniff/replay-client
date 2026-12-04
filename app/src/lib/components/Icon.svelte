@@ -22,6 +22,7 @@
     sort: '<path d="M8 4v16M5 17l3 3 3-3"/><path d="M16 20V4M13 7l3-3 3 3"/>',
     x: '<path d="m6 6 12 12M18 6 6 18"/>',
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
+    expand: '<path d="M9 4H4v5M15 4h5v5M20 15v5h-5M4 15v5h5"/>',
     check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     play: '<path d="M8.4 5.9c0-.8.9-1.3 1.6-.9l9.2 6.1c.6.4.6 1.3 0 1.7l-9.2 6.1c-.7.4-1.6-.1-1.6-.9z" fill="currentColor" stroke="none"/>',
     pause:

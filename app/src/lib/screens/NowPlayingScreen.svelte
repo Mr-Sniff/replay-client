@@ -19,6 +19,7 @@
   import { levels } from '../dots/levels.svelte';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
+  import LyricsFullscreen from '../components/LyricsFullscreen.svelte';
 
   type NowTab = 'info' | 'queue' | 'lyrics';
 
@@ -34,6 +35,7 @@
   let npBody = $state<HTMLDivElement | null>(null);
   let sheetOpen = $state(false);
   let tab = $state<NowTab>('info');
+  let lyricsFullscreen = $state(false);
   let heroWantsLevels = false;
 
   let infoPlays = $state<PlayEvent[]>([]);
@@ -441,6 +443,8 @@
 
   function escape(event: KeyboardEvent): void {
     if (event.key !== 'Escape') return;
+    // The full-screen lyrics overlay listens for Escape itself and closes first.
+    if (lyricsFullscreen) return;
     if (sheetOpen) setSheet(false);
     else ui.closeNow();
   }
@@ -662,6 +666,17 @@
               {:else if lyricsLoading}
                 <div class="loading-row"><span class="spinner"></span> Looking for lyrics…</div>
               {:else if activeLyrics}
+                {#if activeLyrics.synced}
+                  <div class="lyr-toolbar">
+                    <button
+                      class="iconbtn soft"
+                      aria-label="Full-screen lyrics"
+                      onclick={() => (lyricsFullscreen = true)}
+                    >
+                      <Icon name="expand" size={18} />
+                    </button>
+                  </div>
+                {/if}
                 <div class="lyrics">
                   {#each activeLyrics.line as line, i (i)}
                     <button
@@ -688,4 +703,12 @@
       {/if}
     </div>
   </div>
+
+  {#if lyricsFullscreen}
+    <LyricsFullscreen
+      lyrics={activeLyrics}
+      loading={lyricsLoading}
+      onclose={() => (lyricsFullscreen = false)}
+    />
+  {/if}
 </div>
