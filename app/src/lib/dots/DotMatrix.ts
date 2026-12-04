@@ -149,6 +149,7 @@ export class DotMatrix {
   private bands = [...ZERO_BANDS];
   /** Smoothed loudness (time constant ~300 ms) so the base motion never twitches. */
   private rmsS = 0;
+  private rmsPeak = 0.02;
   private bassS = 0;
   /** Beat waves in flight: progress 0..1 and strength. */
   private rings: { p: number; s: number }[] = [];
@@ -452,12 +453,15 @@ export class DotMatrix {
     const ease = (tau: number): number => 1 - Math.exp(-dt / tau);
     this.amp += (target - this.amp) * ease(450);
     if (Math.abs(target - this.amp) < 0.002) this.amp = target;
-    this.rmsS += (this.rms - this.rmsS) * ease(300);
-    this.bassS += ((this.bands[0] + this.bands[1]) / 2 - this.bassS) * ease(220);
+    // Raw RMS of real music is small (≈0.05–0.3), so normalise it against a slowly decaying peak:
+    // loud parts reach ~1 whatever the mastering level.
+    this.rmsPeak = Math.max(this.rms, this.rmsPeak * (1 - ease(4000)), 0.02);
+    this.rmsS += (this.rms / this.rmsPeak - this.rmsS) * ease(160);
+    this.bassS += ((this.bands[0] + this.bands[1]) / 2 - this.bassS) * ease(90);
 
-    // Quiet passages with no detected beats still get an occasional soft wave.
-    if (this.playing && ts > 0 && performance.now() - this.lastRingTs > 2600 && this.rmsS > 0.08) {
-      this.spawnRing(0.35 + 0.4 * this.rmsS);
+    // Passages where no beat is detected still get a regular soft wave.
+    if (this.playing && ts > 0 && performance.now() - this.lastRingTs > 1600 && this.rmsS > 0.15) {
+      this.spawnRing(0.4 + 0.4 * this.rmsS);
     }
     for (const ring of this.rings) ring.p += dt / 1250;
     while (this.rings.length && this.rings[0].p >= 1) this.rings.shift();
@@ -466,7 +470,7 @@ export class DotMatrix {
     const amp = this.amp;
     const idle = 1 - amp;
     // Uniform, smooth breathing from loudness: every dot moves together, nothing jitters.
-    const breathe = 1 + amp * (0.1 * this.rmsS + 0.06 * this.bassS);
+    const breathe = 1 + amp * (0.1 * this.rmsS + 0.22 * this.bassS);
     const rings = this.rings;
 
     if (this.blend < 1) this.blend = Math.min(1, this.blend + dt / 600);
