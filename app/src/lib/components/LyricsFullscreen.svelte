@@ -130,6 +130,7 @@
   }));
 
   onMount(() => {
+    // 20 updates a second is plenty for word timing and lets the display idle between words.
     const tick = (): void => {
       const base = player.state.playing
         ? anchorMs + performance.now() - anchorAt
@@ -138,16 +139,16 @@
       // so the view never rewinds. Real seeks (> 1.5 s) still jump.
       const back = posMs - base;
       if (!player.state.playing || back <= 0 || back > 1500) posMs = Math.max(0, base);
-      raf = requestAnimationFrame(tick);
+      raf = window.setTimeout(tick, 50);
     };
-    raf = requestAnimationFrame(tick);
+    raf = window.setTimeout(tick, 50);
 
     // Back from the background: take a fresh position from the player (events may have been held
     // while the WebView was paused), restart the loop and redraw the text block.
     const onVisible = (): void => {
       if (document.visibilityState !== 'visible' || closing) return;
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(tick);
+      window.clearTimeout(raf);
+      raf = window.setTimeout(tick, 50);
       paintKey += 1;
       void ReplayPlayer.getState()
         .then((state) => {
@@ -165,7 +166,7 @@
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
       if (native) void SystemBars.setStyle({ style: SystemBarsStyle.Dark }).catch(() => {});
-      cancelAnimationFrame(raf);
+      window.clearTimeout(raf);
       if (hideTimer) clearTimeout(hideTimer);
       if (closeTimer) clearTimeout(closeTimer);
     };
@@ -213,7 +214,7 @@
   function requestClose(): void {
     if (closing) return;
     closing = true;
-    cancelAnimationFrame(raf);
+    window.clearTimeout(raf);
     if (hideTimer) {
       clearTimeout(hideTimer);
       hideTimer = null;

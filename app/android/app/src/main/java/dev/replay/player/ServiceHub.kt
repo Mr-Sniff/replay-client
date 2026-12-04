@@ -27,6 +27,9 @@ object ServiceHub {
         if (service === playbackService) service = null
     }
 
+    /** The running service, without starting one. */
+    fun current(): PlaybackService? = service
+
     fun ensure(context: Context) {
         if (service != null) return
         try {

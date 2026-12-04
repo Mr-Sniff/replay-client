@@ -463,9 +463,11 @@ export class DotMatrix {
   private frame = (ts: number): void => {
     this.raf = 0;
     if (this.destroyed || !this.visible || !this.docVisible || this.reduced || this.suspended) return;
-    // Up to 60 fps with steady pacing on 60/90/120 Hz screens.
+    // Up to 60 fps with steady pacing on 60/90/120 Hz screens. Once paused and settled only the
+    // very slow idle swell moves, so ~10 fps looks the same and costs a fraction of the battery.
+    const settled = !this.playing && this.amp === 0 && this.blend >= 1 && this.rings.length === 0;
     const since = ts - this.lastFrame;
-    if (since >= 14) {
+    if (since >= (settled ? 100 : 14)) {
       const delta = this.lastFrame ? since : 16;
       this.lastFrame = since > 100 ? ts : this.lastFrame + 16.67 * Math.max(1, Math.floor(since / 16.67));
       this.draw(ts, delta);

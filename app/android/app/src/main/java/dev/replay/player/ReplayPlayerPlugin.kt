@@ -43,6 +43,31 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
         ServiceHub.ensure(appContext)
     }
 
+    /*
+     * Background: the WebView is hidden, so the per-second 'state' and the ~30 Hz 'levels' events
+     * would only wake its renderer for nothing, and the PCM analysis would burn CPU for a screen
+     * nobody sees. Both stop on pause; on resume the visualizer is restored to what the page asked
+     * for and the page gets one fresh state + queue snapshot. Playback and tracking are unaffected.
+     */
+    @Volatile
+    private var foreground = true
+    private var visualizerWanted = false
+
+    override fun handleOnPause() {
+        foreground = false
+        // Never start the service from here: the app is going to the background.
+        ServiceHub.current()?.setVisualizer(false)
+    }
+
+    override fun handleOnResume() {
+        foreground = true
+        ServiceHub.current()?.let { service ->
+            if (visualizerWanted) service.setVisualizer(true)
+            send("state", service.stateJson())
+            send("queue", service.queueJson())
+        }
+    }
+
     override fun handleOnDestroy() {
         EventBus.removeListener(this)
         scope.cancel()
@@ -60,6 +85,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun onLevels(json: JSONObject) = send("levels", json)
 
     private fun send(eventName: String, json: JSONObject) {
+        if (!foreground && (eventName == "state" || eventName == "levels")) return
         runCatching {
             notifyListeners(eventName, JSObject.fromJSONObject(json), false)
         }
@@ -512,8 +538,9 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
         logCall("setVisualizer", "enabled=${DiagLog.safe(call.data.opt("enabled"))}")
 
         val enabled = call.getBoolean("enabled") ?: false
+        visualizerWanted = enabled
         onService(call) { service ->
-            service.setVisualizer(enabled)
+            service.setVisualizer(enabled && foreground)
             call.resolve()
         }
     }
