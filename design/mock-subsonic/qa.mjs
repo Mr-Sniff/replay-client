@@ -354,6 +354,24 @@ try {
     await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
   });
 
+  await check('now playing artist and album names open their pages', async () => {
+    const links = page.locator('.np-meta-current .np-link');
+    const artist = ((await links.nth(0).textContent()) ?? '').trim();
+    await links.nth(0).click();
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+    assertIncludes(await page.locator('main.screen.active').textContent(), artist);
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    await settle(500);
+    const album = ((await page.locator('.np-meta-current .np-link').nth(1).textContent()) ?? '').trim();
+    await page.locator('.np-meta-current .np-link').nth(1).click();
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+    assertIncludes(await page.locator('.album-title').textContent(), album);
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    await settle(400);
+  });
+
   /* ---------------- now playing ---------------- */
   await check('next advances to the next track', async () => {
     const before = await npTitle();

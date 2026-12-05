@@ -91,6 +91,9 @@
     key: string;
     title: string;
     artist: string;
+    album: string;
+    artistId?: string;
+    albumId?: string;
     leaving: boolean;
   }
 
@@ -253,7 +256,15 @@
     ];
     metaLayers = [
       ...oldMeta,
-      { key, title: track.title, artist: `${track.artist} · ${track.album}`, leaving: false },
+      {
+        key,
+        title: track.title,
+        artist: track.artist ?? '',
+        album: track.album ?? '',
+        artistId: track.artistId,
+        albumId: track.albumId,
+        leaving: false,
+      },
     ];
     lastTrackId = track.id;
     if (artCleanup) clearTimeout(artCleanup);
@@ -784,7 +795,17 @@
             {#each metaLayers as layer (layer.key)}
               <div class="np-meta-layer" class:np-meta-leaving={layer.leaving} class:np-meta-current={!layer.leaving} aria-hidden={layer.leaving || undefined}>
                 <h2 class="np-title">{layer.title}</h2>
-                <p class="np-artist">{layer.artist}</p>
+                <p class="np-artist">
+                  {#if layer.artistId}
+                    <button class="np-link" onclick={() => ui.openArtist(layer.artistId ?? '')}>{layer.artist}</button>
+                  {:else}{layer.artist}{/if}
+                  {#if layer.album}
+                    ·
+                    {#if layer.albumId}
+                      <button class="np-link" onclick={() => ui.openAlbum(layer.albumId ?? '')}>{layer.album}</button>
+                    {:else}{layer.album}{/if}
+                  {/if}
+                </p>
               </div>
             {/each}
           </div>

@@ -1970,6 +1970,15 @@ code { font-family: var(--mono); }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.np-link {
+  display: inline;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+.np-link:active { color: var(--text); transform: none; }
+.np-meta-leaving .np-link { pointer-events: none; }
 .np-artist {
   margin-top: 4px;
   font-size: var(--fs-15);
