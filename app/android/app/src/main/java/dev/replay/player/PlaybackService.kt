@@ -299,7 +299,7 @@ class PlaybackService : MediaSessionService() {
 
             emitQueue()
             emitState()
-            SessionSync.requestPublish(this@PlaybackService)
+            SessionSync.requestPublish()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -331,7 +331,7 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             emitState()
-            SessionSync.requestPublish(this@PlaybackService)
+            SessionSync.requestPublish()
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -388,7 +388,7 @@ class PlaybackService : MediaSessionService() {
             tracker.onSeek(oldPosition.positionMs, newPosition.positionMs)
             scheduleSessionSave()
             emitState()
-            SessionSync.requestPublish(this@PlaybackService)
+            SessionSync.requestPublish()
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -399,7 +399,7 @@ class PlaybackService : MediaSessionService() {
         override fun onRepeatModeChanged(repeatMode: Int) {
             scheduleSessionSave()
             emitState()
-            SessionSync.requestPublish(this@PlaybackService)
+            SessionSync.requestPublish()
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -429,7 +429,7 @@ class PlaybackService : MediaSessionService() {
         refreshRestoredUrls()
         applyReplayGain(lastTrack ?: currentTrack())
         emitState()
-        SessionSync.requestPublish(this)
+        SessionSync.requestPublish()
     }
 
     @OptIn(UnstableApi::class)
@@ -840,7 +840,7 @@ class PlaybackService : MediaSessionService() {
     fun setSpeed(speed: Float) {
         applySpeed(speed.toDouble())
         emitState()
-        SessionSync.requestPublish(this)
+        SessionSync.requestPublish()
     }
 
     private fun applySpeed(speed: Double) {
@@ -1706,7 +1706,7 @@ class PlaybackService : MediaSessionService() {
         if (!::player.isInitialized) return
         EventBus.emitQueue(queueJson())
         scheduleSessionSave()
-        SessionSync.requestPublish(this)
+        SessionSync.requestPublish()
     }
 
     private fun positionMs(): Long =
