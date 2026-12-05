@@ -187,7 +187,7 @@ class CastRelay(
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream())
             val requestLine = readLine(input) ?: return
-            val headers = LinkedHashMap<String, String>(String.CASE_INSENSITIVE_ORDER)
+            val headers = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
             while (true) {
                 val line = readLine(input) ?: break
                 if (line.isEmpty()) break

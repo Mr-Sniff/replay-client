@@ -408,3 +408,23 @@ class CastDiscovery(
         multicastLock = null
     }
 }
+
+/**
+ * The renderer's sink protocolInfo list (ConnectionManager GetProtocolInfo), e.g.
+ * "http-get:*:audio/flac:*,http-get:*:audio/mpeg:*". Used to pick a format it can play.
+ */
+private fun fetchProtocolInfo(controlUrl: String): String? {
+    val serviceType = "urn:schemas-upnp-org:service:ConnectionManager:1"
+    val xml = soapRequest(
+        controlUrl,
+        serviceType,
+        "GetProtocolInfo",
+        "<u:GetProtocolInfo xmlns:u=\"$serviceType\"/>",
+    )
+    return xmlText(xml, "Sink")
+        ?.replace("&lt;", "<")
+        ?.replace("&gt;", ">")
+        ?.replace("&quot;", "\"")
+        ?.replace("&apos;", "'")
+        ?.replace("&amp;", "&")
+}

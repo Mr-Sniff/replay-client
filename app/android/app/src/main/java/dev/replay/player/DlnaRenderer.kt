@@ -32,7 +32,7 @@ private fun soapEnvelope(inner: String): String =
         "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
         "<s:Body>$inner</s:Body></s:Envelope>"
 
-private fun soapRequest(
+internal fun soapRequest(
     controlUrl: String,
     serviceType: String,
     action: String,
@@ -63,7 +63,7 @@ private fun soapRequest(
     }
 }
 
-private fun xmlText(xml: String?, tag: String): String? {
+internal fun xmlText(xml: String?, tag: String): String? {
     if (xml.isNullOrBlank()) return null
     val pattern = Regex(
         "<(?:[A-Za-z0-9]+:)?${Regex.escape(tag)}[^>]*>(.*?)" +
