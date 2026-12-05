@@ -2412,6 +2412,11 @@ code { font-family: var(--mono); }
   to { transform: translateY(calc(100% + 32px)); }
 }
 .sheet-panel .np-handle { cursor: default; touch-action: auto; }
+/* Drag the handle/title down to close. `translate` composes with the in/out `transform` animations. */
+.sheet-panel { translate: 0 var(--sheet-drag, 0px); transition: translate 220ms cubic-bezier(.22, .8, .2, 1); }
+.sheet-panel.dragging { transition: none; }
+.sheet-grab { touch-action: none; cursor: grab; margin: -8px -20px 0; padding: 8px 20px 0; flex: none; }
+.sheet-panel.dragging .sheet-grab { cursor: grabbing; }
 .sheet-body {
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -2758,6 +2763,14 @@ code { font-family: var(--mono); }
 }
 .dl-more { padding: 4px 0 2px; }
 .dl-failed-block .text-actions { padding-bottom: 4px; }
+.sheet-done {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 12px;
+  background: var(--panel);
+}
 .dl-empty { margin-top: 8px; padding: 18px 16px; }
 .dl-follow .setting-name { flex: 1; min-width: 0; }
 .dl-follow .setting-inline { gap: 2px; }

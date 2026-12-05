@@ -717,4 +717,7 @@
       {/each}
     </div>
   {/if}
+  <div class="sheet-done">
+    <button class="btn small" onclick={() => (adding = false)}>Done</button>
+  </div>
 </Sheet>
