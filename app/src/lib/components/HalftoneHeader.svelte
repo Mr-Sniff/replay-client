@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { DotMatrix } from '../dots/DotMatrix';
+  import { settings } from '../stores/settings.svelte';
 
   let {
     url = '',
@@ -13,7 +14,7 @@
 
   onMount(() => {
     if (!canvas) return;
-    matrix = new DotMatrix({ canvas, spacing });
+    matrix = new DotMatrix({ canvas, spacing, motion: settings.s.backgroundMotion });
     matrix.setPlaying(false);
     if (url) void matrix.setCover(url, seed);
     return () => {
@@ -24,6 +25,10 @@
 
   $effect(() => {
     if (matrix && url) void matrix.setCover(url, seed);
+  });
+
+  $effect(() => {
+    matrix?.setMotion(settings.s.backgroundMotion);
   });
 </script>
 

@@ -1,132 +1,126 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import Sheet from './Sheet.svelte';
-  import Icon from './Icon.svelte';
+  import SongMenuActions from './SongMenuActions.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
-  import { playlistManager } from '../stores/playlist-manager.svelte';
-  import { library } from '../stores/library.svelte';
-  import { downloads } from '../stores/downloads.svelte';
-  import { ui } from '../stores/ui.svelte';
-  import { toast } from '../stores/toast.svelte';
-  import { friendlyError } from '../api/subsonic';
-  import { addToQueue, downloadTrack, playNext, rateSong, removeDownloads, setSongStar, tracksOf } from '../play';
-  import { ReplayPlayer } from '../native/player';
-  import { player } from '../stores/player.svelte';
+  import { isDesktop } from '../desktop';
 
   const song = $derived(songMenu.song);
-  const starred = $derived(song ? library.isStarred(song.id, Boolean(song.starred)) : false);
-  const downloaded = $derived(song ? Boolean(downloads.byId(song.id)) : false);
-  const downloadState = $derived(song ? downloads.statusOf(song.id) : undefined);
-  const downloading = $derived(downloadState === 'queued' || downloadState === 'downloading');
 
-  function close(): void {
-    songMenu.close();
+  let panel = $state<HTMLDivElement | null>(null);
+  let left = $state(0);
+  let top = $state(0);
+  let placed = $state(false);
+
+  /** Keep the popover inside the window, flipping above/left of the anchor when needed. */
+  function place(): void {
+    if (!panel) return;
+    const anchor = songMenu.anchor;
+    const rect = panel.getBoundingClientRect();
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const ax = anchor?.x ?? vw / 2;
+    const ay = anchor?.y ?? vh / 3;
+    let x = ax;
+    let y = ay;
+    if (x + rect.width > vw - margin) x = ax - rect.width;
+    if (y + rect.height > vh - margin) y = ay - rect.height;
+    x = Math.max(margin, Math.min(x, vw - rect.width - margin));
+    y = Math.max(margin, Math.min(y, vh - rect.height - margin));
+    left = Math.round(x);
+    top = Math.round(y);
+    placed = true;
   }
 
-  function openPlaylists(): void {
-    const current = song;
-    if (!current) return;
-    songMenu.close();
-    playlistManager.open(current);
-  }
-
-  async function run(action: () => Promise<void>, message?: string): Promise<void> {
-    try {
-      await action();
-      if (message) toast.show(message);
-    } catch (err) {
-      toast.error(friendlyError(err));
-    } finally {
-      close();
+  $effect(() => {
+    if (!isDesktop || !song) {
+      placed = false;
+      return;
     }
+    // Track the anchor too, so re-opening at a new pointer position moves the menu.
+    void songMenu.anchor;
+    // Runs after the panel is in the DOM: measure, then place. Focusing the first row keeps the
+    // menu keyboard-navigable straight from a right-click or Shift+F10.
+    const frame = requestAnimationFrame(() => {
+      place();
+      // Wait for the ready class, or a hidden element cannot take focus.
+      void tick().then(() => {
+        if (!songMenu.song) return;
+        panel
+          ?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')
+          ?.focus({ preventScroll: true });
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
+  $effect(() => {
+    if (!isDesktop || !song) return;
+    const outside = (event: PointerEvent): void => {
+      if (panel?.contains(event.target as Node)) return;
+      songMenu.close();
+    };
+    const away = (): void => songMenu.close();
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('scroll', away, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('scroll', away, true);
+    };
+  });
+
+  function keydown(event: KeyboardEvent): void {
+    if (!isDesktop || !song) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      songMenu.close();
+      return;
+    }
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    const items = Array.from(panel?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? []);
+    if (!items.length) return;
+    event.preventDefault();
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    let next = 0;
+    if (event.key === 'ArrowDown') next = at < 0 ? 0 : (at + 1) % items.length;
+    else if (event.key === 'ArrowUp') next = at <= 0 ? items.length - 1 : at - 1;
+    else if (event.key === 'End') next = items.length - 1;
+    items[next]?.focus({ preventScroll: true });
+  }
+
+  function resized(): void {
+    if (isDesktop && song && panel) place();
   }
 </script>
 
-<Sheet open={Boolean(song)} title={song?.title ?? ''} onclose={close}>
+<svelte:window onkeydown={keydown} onblur={() => isDesktop && songMenu.close()} onresize={resized} />
+
+{#if isDesktop}
   {#if song}
-    <p class="menu-sub">{song.artist ?? ''}{song.album ? ` · ${song.album}` : ''}</p>
-
-    <div class="menu-actions">
-      <button onclick={() => run(() => playNext([song]))}>
-        <Icon name="queued" /> Play next
-      </button>
-      <button onclick={() => run(() => addToQueue([song]))}>
-        <Icon name="queue" /> Add to queue
-      </button>
-      <button onclick={openPlaylists}>
-        <Icon name="plus" /> Playlists
-      </button>
-      <button
-        onclick={() =>
-          run(() => setSongStar(song, !starred), starred ? 'Removed from starred' : 'Starred')}
-      >
-        <Icon name={starred ? 'heartFilled' : 'heart'} /> {starred ? 'Unstar' : 'Star'}
-      </button>
-      <button
-        onclick={() =>
-          run(async () => {
-            const queue = await ReplayPlayer.getQueue();
-            const at = queue.items.findIndex((t) => t.id === song.id);
-            if (at >= 0) await player.skipTo(Math.round(at));
-            else
-              await ReplayPlayer.setQueue({ items: tracksOf([song]), startIndex: 0, reason: 'clickrow' });
-          })}
-      >
-        <Icon name="play" /> Play now
-      </button>
-      <button
-        onclick={() =>
-          run(() =>
-            downloaded
-              ? removeDownloads([song.id])
-              : downloadTrack(song),
-          )}
-      >
-        <Icon name={downloaded ? 'trash' : 'download'} />
-        {downloaded ? 'Remove download' : downloading ? 'Downloading…' : 'Download'}
-      </button>
-    </div>
-
-    <div class="rating-row">
-      <span>Rate</span>
-      {#each [1, 2, 3, 4, 5] as value (value)}
-        <button
-          class="rating-star"
-          class:on={(song.userRating ?? 0) >= value}
-          aria-label={`${value} star${value === 1 ? '' : 's'}`}
-          onclick={() =>
-            run(
-              () => rateSong(song, song.userRating === value ? 0 : value),
-              value === song.userRating ? 'Rating cleared' : `Rated ${value}`,
-            )}
-        >
-          ★
-        </button>
-      {/each}
-    </div>
-
-    <div class="menu-links">
-      {#if song.albumId}
-        <button
-          onclick={() => {
-            const albumId = song.albumId;
-            close();
-            ui.openAlbum(albumId ?? '');
-          }}
-        >
-          Go to album <Icon name="chevronRight" size={14} />
-        </button>
-      {/if}
-      {#if song.artistId}
-        <button
-          onclick={() => {
-            const artistId = song.artistId;
-            close();
-            ui.openArtist(artistId ?? '');
-          }}
-        >
-          Go to artist <Icon name="chevronRight" size={14} />
-        </button>
-      {/if}
+    <div
+      class="song-menu"
+      class:ready={placed}
+      role="menu"
+      aria-label="Song actions"
+      bind:this={panel}
+      style:left={`${left}px`}
+      style:top={`${top}px`}
+    >
+      <SongMenuActions {song} variant="popover" />
     </div>
   {/if}
-</Sheet>
+{:else}
+  <Sheet open={Boolean(song)} title={song?.title ?? ''} onclose={() => songMenu.close()}>
+    {#if song}
+      <SongMenuActions {song} variant="sheet" />
+    {/if}
+  </Sheet>
+{/if}

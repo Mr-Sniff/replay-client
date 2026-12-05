@@ -60,7 +60,7 @@
   <button
     class="track-hit"
     aria-label={`Play ${song.title} by ${song.artist ?? ''}`}
-    use:longpress={{ onLongPress: () => songMenu.open(song) }}
+    use:longpress={{ onLongPress: (_source, point) => songMenu.open(song, point) }}
     onclick={activate}
   >
     {#if art}

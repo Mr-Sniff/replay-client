@@ -246,7 +246,7 @@
       <button
         class="topcard"
         aria-label={`Top result: play ${top.song.title}`}
-        use:longpress={{ onLongPress: () => songMenu.open(top.song) }}
+        use:longpress={{ onLongPress: (_source, point) => songMenu.open(top.song, point) }}
         use:swipe={{
           onRight: () => void playNext([top.song], { type: 'search', name: query }),
           onLeft: () => playlistManager.open(top.song),
@@ -270,7 +270,7 @@
             class="sres stagger-item"
             style:--stagger={i < 12 ? i : 0}
             aria-label={`Play ${song.title}`}
-            use:longpress={{ onLongPress: () => songMenu.open(song) }}
+            use:longpress={{ onLongPress: (_source, point) => songMenu.open(song, point) }}
             use:swipe={{
               onRight: () => void playNext([song], { type: 'search', name: query }),
               onLeft: () => playlistManager.open(song),

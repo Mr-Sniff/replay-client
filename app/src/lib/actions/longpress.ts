@@ -9,8 +9,14 @@
 
 export type LongpressSource = 'pointer' | 'contextmenu' | 'keyboard';
 
+/** Where the menu should appear: the pointer, or the focused row's box for keyboard opens. */
+export interface LongpressPoint {
+  x: number;
+  y: number;
+}
+
 export interface LongpressParams {
-  onLongPress: (source: LongpressSource) => void;
+  onLongPress: (source: LongpressSource, point?: LongpressPoint) => void;
   /** Time to hold before the menu opens. */
   delay?: number;
   /** Movement in px that cancels the press. */
@@ -22,7 +28,7 @@ export interface LongpressParams {
 }
 
 interface ResolvedOptions {
-  onLongPress: (source: LongpressSource) => void;
+  onLongPress: (source: LongpressSource, point?: LongpressPoint) => void;
   delay: number;
   tolerance: number;
   holdDelay: number;
@@ -100,7 +106,7 @@ export function longpress(node: HTMLElement, params: LongpressParams) {
     document.removeEventListener('scroll', scroll, true);
   }
 
-  function fire(source: LongpressSource): void {
+  function fire(source: LongpressSource, point?: LongpressPoint): void {
     lastFire = performance.now();
     fired = true;
     // Keep listening for the pointerup: that is where the follow-up click gets suppressed.
@@ -113,7 +119,7 @@ export function longpress(node: HTMLElement, params: LongpressParams) {
         // vibration is best effort
       }
     }
-    options.onLongPress(source);
+    options.onLongPress(source, point);
   }
 
   function down(event: PointerEvent): void {
@@ -130,7 +136,7 @@ export function longpress(node: HTMLElement, params: LongpressParams) {
     }, options.holdDelay);
     timer = setTimeout(() => {
       timer = undefined;
-      fire('pointer');
+      fire('pointer', { x: startX, y: startY });
     }, options.delay);
     startTracking();
   }
@@ -174,7 +180,7 @@ export function longpress(node: HTMLElement, params: LongpressParams) {
     event.preventDefault();
     if (performance.now() - lastFire < 400) return;
     suppressClickUntil = performance.now() + 300;
-    fire('contextmenu');
+    fire('contextmenu', { x: event.clientX, y: event.clientY });
   }
 
   function keydown(event: KeyboardEvent): void {
@@ -183,7 +189,8 @@ export function longpress(node: HTMLElement, params: LongpressParams) {
     if (!isMenuKey) return;
     event.preventDefault();
     if (performance.now() - lastFire < 300) return;
-    fire('keyboard');
+    const rect = node.getBoundingClientRect();
+    fire('keyboard', { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
   }
 
   function scroll(): void {

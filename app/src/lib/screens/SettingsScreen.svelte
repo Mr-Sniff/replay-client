@@ -147,6 +147,10 @@
     void settings.patch({ limitBytes: Number(value) || 0 });
   }
 
+  function setBackgroundMotion(value: string): void {
+    void settings.patch({ backgroundMotion: value as 'system' | 'always' | 'off' });
+  }
+
   async function deleteAll(): Promise<void> {
     if (!confirm('Delete every downloaded track? They can be downloaded again later.')) return;
     try {
@@ -298,6 +302,28 @@
     </div>
     <p class="setting-note">
       “Original” streams the file untouched. Opus and MP3 are converted by Navidrome on the fly.
+    </p>
+  </section>
+
+  <section class="settings-card">
+    <h2 class="h2">Background</h2>
+    <div class="setting-row">
+      <label class="setting-name" for="bg-motion">Animation</label>
+      <select
+        id="bg-motion"
+        class="select"
+        value={settings.s.backgroundMotion}
+        onchange={(e) => setBackgroundMotion(e.currentTarget.value)}
+      >
+        <option value="system">Follow system</option>
+        <option value="always">Always</option>
+        <option value="off">Off</option>
+      </select>
+    </div>
+    <p class="setting-note">
+      The halftone dots behind Home and Now playing. “Follow system” honours the reduced-motion
+      preference; “Always” animates even on desktops that ask for less motion. Desktop starts on
+      Always, phones on Follow system.
     </p>
   </section>
 

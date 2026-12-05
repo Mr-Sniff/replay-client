@@ -6,6 +6,7 @@
   import { auth } from '../stores/auth.svelte';
   import { player } from '../stores/player.svelte';
   import { plays } from '../stores/plays.svelte';
+  import { settings } from '../stores/settings.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
   import { downloadCover, downloads } from '../stores/downloads.svelte';
@@ -128,6 +129,7 @@
       matrix = new DotMatrix({
         canvas: heroCanvas,
         spacing: 8,
+        motion: settings.s.backgroundMotion,
         onVisibility: (visible) => {
           heroWantsLevels = visible;
           if (visible) levels.request();
@@ -151,8 +153,16 @@
     if (heroUrl) void matrix.setCover(heroUrl, heroKey);
   });
 
+  // Now playing is an overlay: the Home canvas stays in the DOM beneath it, so the
+  // IntersectionObserver still calls it visible. Suspend it explicitly while the overlay is up or
+  // while Home is transitioning out to another screen. DotMatrix handles document visibility
+  // (window hidden) and the IntersectionObserver handles being scrolled away.
   $effect(() => {
-    matrix?.setSuspended(ui.nowOpen);
+    matrix?.setSuspended(ui.nowOpen || !ui.isHomeTab);
+  });
+
+  $effect(() => {
+    matrix?.setMotion(settings.s.backgroundMotion);
   });
 
   $effect(() => {

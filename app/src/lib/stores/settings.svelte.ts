@@ -3,6 +3,7 @@
 import { Preferences } from '@capacitor/preferences';
 import type { NetworkState } from '../native/player';
 import type { TranscodeFormat } from '../api/subsonic';
+import type { DotMotion } from '../dots/DotMatrix';
 import { desktopApi, isDesktop } from '../desktop';
 
 const SETTINGS_KEY = 'rp.settings.v1';
@@ -44,6 +45,8 @@ export interface Settings {
   closeToTray: boolean;
   /** Desktop: HTML audio volume, 0..1 (also applied on the web build). */
   volume: number;
+  /** Dot background animation: follow the OS, always animate, or keep it still. */
+  backgroundMotion: DotMotion;
 }
 
 export function defaultSettings(): Settings {
@@ -70,6 +73,8 @@ export function defaultSettings(): Settings {
     replaySendModel: true,
     closeToTray: false,
     volume: 1,
+    // Linux desktops often report reduced motion; animate by default in the desktop app.
+    backgroundMotion: isDesktop ? 'always' : 'system',
   };
 }
 

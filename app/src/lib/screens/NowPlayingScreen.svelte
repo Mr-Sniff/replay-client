@@ -225,6 +225,7 @@
       matrix = new DotMatrix({
         canvas,
         spacing: 10,
+        motion: settings.s.backgroundMotion,
         // Beat waves start at the cover. Canvas and cover share the sliding sheet, so the
         // relative position is right even mid-animation.
         origin: () => {
@@ -296,6 +297,10 @@
   $effect(() => {
     if (!matrix) return;
     if (coverUrl) void matrix.setCover(coverUrl, current?.albumId ?? current?.id ?? 'now');
+  });
+
+  $effect(() => {
+    matrix?.setMotion(settings.s.backgroundMotion);
   });
 
   // Cover and title crossfade on every track change; direction comes from the action that made
@@ -897,7 +902,15 @@
         </button>
         <span class="now-eyebrow">Now playing</span>
         {#if current}
-          <button class="iconbtn soft" aria-label="Song options" onclick={() => current && songMenu.open(songFromTrack(current))}>
+          <button
+            class="iconbtn soft"
+            aria-label="Song options"
+            onclick={(event) => {
+              if (!current) return;
+              const rect = event.currentTarget.getBoundingClientRect();
+              songMenu.open(songFromTrack(current), { x: rect.left, y: rect.bottom + 6 });
+            }}
+          >
             <Icon name="more" size={20} />
           </button>
         {:else}
@@ -1091,7 +1104,10 @@
                       <button
                         class="q-main"
                         aria-label={`Play ${row.item.title}`}
-                        use:longpress={{ onLongPress: () => songMenu.open(songFromTrack(row.item)) }}
+                        use:longpress={{
+                          onLongPress: (_source, point) =>
+                            songMenu.open(songFromTrack(row.item), point),
+                        }}
                         onclick={() => act(() => player.skipTo(row.index))}
                       >
                         <Cover url={row.item.coverUrl ?? coverArt(row.item.albumId ?? row.item.id, 120)} alt="" className="s40" />

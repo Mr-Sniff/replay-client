@@ -122,6 +122,10 @@ async function openSongMenu(index = 0, selector = '.track-hit') {
 }
 
 async function closeSheets() {
+  if ((await page.locator('.song-menu[role="menu"]').count()) > 0) {
+    await page.keyboard.press('Escape');
+    await page.locator('.song-menu[role="menu"]').waitFor({ state: 'detached', timeout: 3000 }).catch(() => undefined);
+  }
   for (let i = 0; i < 4; i++) {
     const open = page.locator('.sheet-wrap.open');
     if ((await open.count()) === 0) {
@@ -1237,6 +1241,7 @@ try {
   });
 
   await check('stats skip section shows the recorded skip', async () => {
+    await page.locator('.st-group-chip', { hasText: 'Skips' }).click();
     await page.locator('.st-skips').waitFor({ state: 'visible', timeout: 10000 });
     const rate = ((await page.locator('.st-skip-rate').first().textContent()) ?? '').trim();
     assertIncludes(rate, '%');
@@ -1252,6 +1257,29 @@ try {
       (await page.locator('.st-skips .st-row').count()) >= 1,
       'no most-skipped song row',
     );
+  });
+
+  await check('stats group switches and persists', async () => {
+    await page.locator('.st-group-chip', { hasText: 'Habits' }).click();
+    await settle(250);
+    const stored = await page.evaluate(() => localStorage.getItem('rp.statsGroup.v1'));
+    assert(stored === 'habits', `group is "${stored}" in localStorage`);
+    const active = ((await page.locator('.st-group-chip.on').textContent()) ?? '').trim();
+    assertIncludes(active, 'Habits');
+    assert(
+      (await page.locator('.st-groups .h2', { hasText: 'Attention' }).count()) === 1,
+      'Habits group did not render the attention card',
+    );
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('nav.tabbar').waitFor({ state: 'visible', timeout: 15000 });
+    if ((await page.locator('.stats-panel').count()) === 0) {
+      await page.click(tab('Activity'));
+      await page.click('.seg[aria-label="Activity view"] .segbtn:has-text("Stats")');
+    }
+    await page.locator('.stats-panel').waitFor({ state: 'visible', timeout: 10000 });
+    const restored = ((await page.locator('.st-group-chip.on').textContent()) ?? '').trim();
+    assertIncludes(restored, 'Habits');
+    await page.locator('.st-group-chip', { hasText: 'Overview' }).click();
   });
 
   // Back to Settings for the download-manager checks below.
@@ -1767,12 +1795,49 @@ try {
     assert(await page.locator('.desktop-player').isVisible(), 'player bar disappeared after closing Now playing');
   });
 
+  await check('desktop layout: right-click opens a context menu at the pointer', async () => {
+    await closeSheets();
+    const row = page.locator('.track-hit').first();
+    await row.scrollIntoViewIfNeeded();
+    const box = await row.boundingBox();
+    assert(box, 'track row has no box');
+    const x = Math.round(box.x + Math.min(140, box.width / 2));
+    const y = Math.round(box.y + box.height / 2);
+    await page.mouse.click(x, y, { button: 'right' });
+    const menu = page.locator('.song-menu[role="menu"]');
+    await menu.waitFor({ state: 'visible', timeout: 5000 });
+    const menuBox = await menu.boundingBox();
+    assert(menuBox, 'context menu has no box');
+    const dx =
+      x < menuBox.x ? menuBox.x - x : x > menuBox.x + menuBox.width ? x - (menuBox.x + menuBox.width) : 0;
+    const dy =
+      y < menuBox.y ? menuBox.y - y : y > menuBox.y + menuBox.height ? y - (menuBox.y + menuBox.height) : 0;
+    assert(
+      dx <= 40 && dy <= 40,
+      `context menu sits ${Math.round(dx)}×${Math.round(dy)} px from the click`,
+    );
+    assert(
+      (await menu.locator('[role="menuitem"]').count()) >= 5,
+      'context menu has no menu items',
+    );
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached', timeout: 3000 });
+  });
+
   await check('desktop layout: download through the bridge appears in Downloads', async () => {
     await closeSheets();
     const row = page.locator('.track-hit').first();
+    const menu = page.locator('.song-menu[role="menu"]');
     await row.click({ button: 'right' });
-    await page.locator('.sheet-wrap.open .sheet-panel').waitFor({ state: 'visible', timeout: 5000 });
-    await page.click('.menu-actions button:has-text("Download")');
+    if (!(await menu.isVisible().catch(() => false))) {
+      await settle(400); // a sheet may still have been closing; right-click again
+      await row.click({ button: 'right' });
+    }
+    await menu.waitFor({ state: 'visible', timeout: 5000 });
+    const download = menu.locator('button:text-is("Download")');
+    if (await download.count()) await download.click();
+    else await page.keyboard.press('Escape'); // already downloaded earlier in the run
+    await menu.waitFor({ state: 'detached', timeout: 5000 });
     await settle(400);
     await page.click('nav.desktop-sidebar .side-item:has-text("Downloads")');
     await page.locator('.dl-summary').waitFor({ state: 'visible', timeout: 10000 });

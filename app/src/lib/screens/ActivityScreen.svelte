@@ -331,7 +331,9 @@
           class="rec-main"
           aria-expanded={openExpanded}
           aria-label={`Now playing record for ${current.track.title}`}
-          use:longpress={{ onLongPress: () => songMenu.open(songFor(current.track)) }}
+          use:longpress={{
+            onLongPress: (_source, point) => songMenu.open(songFor(current.track), point),
+          }}
           onclick={() => (expanded = openExpanded ? null : current.id)}
         >
           <span class="rec-top">
@@ -386,7 +388,9 @@
                 class="rec-main"
                 aria-expanded={active}
                 aria-label={`${play.track.title} by ${play.track.artist} at ${timeLabel(play.start)}`}
-                use:longpress={{ onLongPress: () => songMenu.open(songFor(play.track)) }}
+                use:longpress={{
+                  onLongPress: (_source, point) => songMenu.open(songFor(play.track), point),
+                }}
                 onclick={() => (expanded = active ? null : play.id)}
               >
                 <span class="rec-top">

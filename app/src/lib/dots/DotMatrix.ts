@@ -12,10 +12,18 @@ import { fallbackPalette, type Palette } from '../color';
 import { loadCover } from '../images';
 import { energy } from '../energy';
 
+/** How the dots treat the OS reduced-motion preference. */
+export type DotMotion = 'system' | 'always' | 'off';
+
 export interface DotMatrixOptions {
   canvas: HTMLCanvasElement;
   /** Distance between dots in CSS pixels. */
   spacing?: number;
+  /**
+   * 'system' follows prefers-reduced-motion, 'always' animates even when the OS asks for less
+   * motion (the desktop default), 'off' keeps the field still.
+   */
+  motion?: DotMotion;
   /** Called when the canvas enters or leaves the viewport. */
   onVisibility?: (visible: boolean) => void;
   /**
@@ -189,6 +197,8 @@ export class DotMatrix {
   private docVisible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
   private destroyed = false;
   private reduced = false;
+  private motion: DotMotion = 'system';
+  private systemReduced = false;
 
   private playing = false;
   private amp = 0;
@@ -232,11 +242,13 @@ export class DotMatrix {
     this.coverMap = opts.coverMap;
     this.ramp = opts.ramp ? { ...opts.ramp, inset: opts.ramp.inset ?? 0 } : undefined;
     this.dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
+    this.motion = opts.motion ?? 'system';
     try {
-      this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      this.systemReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     } catch {
-      this.reduced = false;
+      this.systemReduced = false;
     }
+    this.reduced = this.computeReduced();
 
     if (typeof IntersectionObserver !== 'undefined') {
       this.observer = new IntersectionObserver(
@@ -281,6 +293,30 @@ export class DotMatrix {
 
   setPlaying(playing: boolean): void {
     this.playing = playing;
+    this.syncLoop();
+  }
+
+  private computeReduced(): boolean {
+    if (this.motion === 'off') return true;
+    if (this.motion === 'always') return false;
+    return this.systemReduced;
+  }
+
+  /** Change the reduced-motion policy live (Settings → Background animation). */
+  setMotion(motion: DotMotion): void {
+    if (this.motion === motion) return;
+    this.motion = motion;
+    const reduced = this.computeReduced();
+    if (reduced === this.reduced) return;
+    this.reduced = reduced;
+    if (reduced) {
+      // Settle the field instead of freezing whatever frame happened to be on screen.
+      this.rings = [];
+      this.amp = 0;
+      this.blend = 1;
+      this.lastFrame = 0;
+      this.drawn = false;
+    }
     this.syncLoop();
   }
 
