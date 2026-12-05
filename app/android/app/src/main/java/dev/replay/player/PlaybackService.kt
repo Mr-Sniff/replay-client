@@ -42,6 +42,10 @@ class PlaybackService : MediaSessionService() {
 
         /** Sleep timer fades the volume out over its final seconds. */
         private const val SLEEP_FADE_MS = 10_000L
+        /** Prepare the crossfade tail this long before the fade starts, so it is buffered. */
+        private const val TAIL_PREPARE_MS = 6_000L
+        /** How long the fade may wait for a slow tail before falling back to a normal transition. */
+        private const val TAIL_MAX_WAIT_MS = 2_000L
 
         /**
          * When the tap starts mid-stream the frames it sees now will reach the speaker a sink
@@ -106,6 +110,13 @@ class PlaybackService : MediaSessionService() {
     private var crossfadeStartedRt = 0L
     private var crossfadeDurationMs = 0L
     private var crossfadeTailVolume = 1f
+    /** The tail is prepared (buffered, paused, muted) ahead of the fade for this media index. */
+    private var tailForIndex = -1
+    /** The tail was told to play; the handoff waits until it really is playing. */
+    private var tailStarting = false
+    private var tailNextIndex = -1
+    private var tailRemainingWallMs = 0L
+    private var tailStartRt = 0L
 
     /* Sleep timer. Timers use elapsedRealtime; endsAtMs reported to the UI is wall-clock. */
     private var sleepEndRt = 0L
@@ -1067,25 +1078,59 @@ class PlaybackService : MediaSessionService() {
             return
         }
         val seconds = config.crossfadeSeconds
+        // A tail prepared for a song that is no longer current (or with crossfade switched off).
+        if (tailPlayer != null && !tailStarting &&
+            (seconds <= 0.0 || tailForIndex != player.currentMediaItemIndex)
+        ) {
+            releaseTail()
+        }
+        if (tailStarting && SystemClock.elapsedRealtime() - tailStartRt > 1_500L) {
+            // The tail never started playing: give up, the normal transition takes over.
+            releaseTail()
+        }
         if (seconds <= 0.0 || !player.isPlaying || sleepFading) return
+        if (tailStarting) return
         val duration = player.duration
         if (duration == C.TIME_UNSET || duration <= 0L) return
         val speed = player.playbackParameters.speed.coerceAtLeast(0.5f)
         val remainingMedia = duration - player.currentPosition
         val remainingWall = remainingMedia / speed.toDouble()
         val crossMs = seconds * 1000.0
-        if (remainingWall > crossMs || remainingMedia <= 250L) return
+        // Prepare the tail early so it is buffered at the fade point when the fade starts:
+        // creating it at that moment meant a short gap while it loaded (the "hitch").
+        if (remainingWall > crossMs + TAIL_PREPARE_MS || remainingMedia <= 250L) return
 
         val nextIndex = nextMediaIndexForCrossfade()
         if (nextIndex < 0) return
         val outgoing = currentTrack()
         val incoming = trackOf(player.getMediaItemAt(nextIndex))
         if (config.crossfadeSkipAlbums && sameAlbum(outgoing, incoming)) return
-        startCrossfade(nextIndex, remainingWall.toLong())
+
+        val index = player.currentMediaItemIndex
+        if (tailPlayer == null || tailForIndex != index) {
+            releaseTail()
+            val fadeAt = (duration - (crossMs * speed).toLong()).coerceAtLeast(player.currentPosition)
+            prepareTail(fadeAt, index)
+        }
+        if (remainingWall > crossMs) return
+        val tail = tailPlayer ?: return
+        if (tail.playbackState != Player.STATE_READY) {
+            // Not buffered in time: wait a little, then give up and let the normal (gapless)
+            // transition happen rather than fading from silence.
+            if (remainingWall < crossMs - TAIL_MAX_WAIT_MS) releaseTail()
+            return
+        }
+        // Start the tail muted at the main player's position; hand off once it is really playing.
+        tailStarting = true
+        tailStartRt = SystemClock.elapsedRealtime()
+        tailNextIndex = nextIndex
+        tailRemainingWallMs = remainingWall.toLong()
+        tail.seekTo(player.currentPosition)
+        tail.playWhenReady = true
     }
 
     @OptIn(UnstableApi::class)
-    private fun startCrossfade(nextIndex: Int, remainingWallMs: Long) {
+    private fun prepareTail(positionMs: Long, index: Int) {
         val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
         val tail = try {
             ExoPlayer.Builder(this)
@@ -1097,41 +1142,70 @@ class PlaybackService : MediaSessionService() {
         }
         tail.repeatMode = Player.REPEAT_MODE_OFF
         tail.playbackParameters = player.playbackParameters
-        tail.setMediaItem(MediaItem.fromUri(uri))
+        tail.volume = 0f
+        tail.playWhenReady = false
+        tail.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying && tailStarting && tailPlayer === tail) {
+                    main.post { if (tailStarting && tailPlayer === tail) startCrossfade() }
+                }
+            }
+        })
+        tail.setMediaItem(MediaItem.fromUri(uri), positionMs)
         tail.prepare()
-        tail.seekTo(player.currentPosition)
-        tail.volume = baseVolume
-        crossfadeTailVolume = baseVolume
-        tail.playWhenReady = true
         tailPlayer = tail
+        tailForIndex = index
+    }
+
+    private fun releaseTail() {
+        tailPlayer?.let { tail ->
+            tailPlayer = null
+            tail.release()
+        }
+        tailForIndex = -1
+        tailStarting = false
+    }
+
+    /** The tail is playing the outgoing song: switch the main player to the next one and fade. */
+    private fun startCrossfade() {
+        val tail = tailPlayer ?: return
+        tailStarting = false
+        val nextIndex = tailNextIndex
+        // Time spent waiting for the tail to start already played on the main player.
+        val remainingWallMs = tailRemainingWallMs
+        if (nextIndex < 0 || nextIndex >= player.mediaItemCount) {
+            releaseTail()
+            return
+        }
+        val baseVolumeNow = baseVolume
+        tail.volume = baseVolumeNow
+        crossfadeTailVolume = baseVolumeNow
 
         // The outgoing play ends because the song finished (the tail plays the rest).
         tracker.creditExtra(remainingWallMs)
         pendingEndReason = ReasonEnd.TRACKDONE
         pendingStartReason = ReasonStart.TRACKDONE
+        crossfading = true
+        player.volume = 0f
         player.seekTo(nextIndex, 0L)
         if (pendingStartReason != null) {
             // No transition happened (the next item was already current).
             pendingStartReason = null
             pendingEndReason = null
-            tail.release()
-            tailPlayer = null
+            crossfading = false
+            player.volume = baseVolumeNow
+            releaseTail()
             return
         }
-        player.volume = 0f
         crossfadeDurationMs = remainingWallMs
             .coerceAtMost((config.crossfadeSeconds * 1000.0).toLong())
             .coerceAtLeast(1L)
         crossfadeStartedRt = SystemClock.elapsedRealtime()
-        crossfading = true
         emitState()
     }
 
     private fun endCrossfade() {
-        tailPlayer?.let { tail ->
-            tailPlayer = null
-            tail.release()
-        }
+        releaseTail()
         crossfading = false
         if (::player.isInitialized) player.volume = baseVolume
     }
@@ -1151,7 +1225,7 @@ class PlaybackService : MediaSessionService() {
             // Fast only while a fade runs or one may start soon; otherwise a slow idle check.
             val busy = ::player.isInitialized && player.isPlaying &&
                 (config.crossfadeSeconds > 0.0 || sleepWaitingForSongEnd)
-            main.postDelayed(this, if (crossfading) 50L else if (busy) 250L else 1000L)
+            main.postDelayed(this, if (crossfading || tailStarting) 50L else if (busy) 250L else 1000L)
         }
     }
 

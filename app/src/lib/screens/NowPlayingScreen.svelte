@@ -25,9 +25,9 @@
 
   const TABS: { id: NowTab; label: string }[] = [
     { id: 'info', label: 'Info' },
-    { id: 'queue', label: 'Queue' },
-    { id: 'lyrics', label: 'Lyrics' },
     { id: 'playback', label: 'Playback' },
+    { id: 'lyrics', label: 'Lyrics' },
+    { id: 'queue', label: 'Queue' },
   ];
 
   const SLEEP_PRESETS = [5, 15, 30, 45, 60];

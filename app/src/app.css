@@ -2247,6 +2247,12 @@ code { font-family: var(--mono); }
   border: 1px solid var(--hairline);
 }
 .pb-custom { border-top: 0; padding-top: 4px; }
+/* No divider lines inside the Playback cards: chips and rows are spaced instead. */
+.pb .setting-row { border-top: 0; }
+.pb-chips + .setting-row,
+.pb-actions + .setting-row,
+.pb-chips + *,
+.pb-actions + * { margin-top: 8px; }
 .pb-slider-row { gap: 10px; }
 .range {
   flex: 1;
