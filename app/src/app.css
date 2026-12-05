@@ -2247,7 +2247,9 @@ code { font-family: var(--mono); }
   background: #141418;
   pointer-events: none;
   transition: opacity 260ms ease;
-  --now-cover: min(320px, 80vw, 100vh - 480px);
+  /* A dark halo lifts the cover off the dot field, which otherwise runs into its edges. */
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .35), 0 0 46px 26px rgba(11, 11, 14, .92);
+  --now-cover: min(288px, 72vw, 100vh - 480px);
 }
 .art-layer {
   position: absolute;
