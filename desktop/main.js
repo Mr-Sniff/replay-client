@@ -312,6 +312,12 @@ function createWindow() {
       nodeIntegration: false,
       nodeIntegrationInWorker: false,
       webSecurity: true,
+      // The app runs on a secure scheme (app://) while a Navidrome on the LAN/Tailscale is plain
+      // http. Without this Chromium auto-upgrades http <audio>/<img> to https and they fail, so
+      // nothing plays. The window only ever loads our own bundled app (navigation is locked).
+      allowRunningInsecureContent: true,
+      // A desktop player may start playback from media keys, the tray or session restore.
+      autoplayPolicy: 'no-user-gesture-required',
       backgroundThrottling: false, // playback tracking, crossfade and sleep timers keep ticking
       spellcheck: false,
     },

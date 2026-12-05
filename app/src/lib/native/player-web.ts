@@ -422,6 +422,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private getAudio(): HTMLAudioElement {
     if (!this.audio) {
       const audio = new Audio();
+      // CORS mode, so routing it through Web Audio (the dot analyser) doesn't taint it: a
+      // cross-origin element without this plays as silence once connected to an AudioContext.
+      // Navidrome and the desktop media:// scheme both send Access-Control-Allow-Origin.
+      audio.crossOrigin = 'anonymous';
       audio.preload = 'auto';
       audio.volume = this.volume;
       this.applyPlaybackRate(audio);
@@ -493,7 +497,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     const Ctor =
       window.AudioContext ??
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor || !this.audio) return;
+    // Never connect an element that isn't in CORS mode: its output would be silenced.
+    if (!Ctor || !this.audio || this.audio.crossOrigin !== 'anonymous') return;
     const ctx = new Ctor();
     try {
       if (ctx.state === 'suspended') await ctx.resume();
@@ -1388,7 +1393,9 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (this.currentPlay) {
       this.currentPlay.crossfadeMs = Math.min(remainingWallMs, this.crossfadeSeconds * 1000);
     }
-    const tail = new Audio(audio.src);
+    const tail = new Audio();
+    tail.crossOrigin = 'anonymous';
+    tail.src = audio.src;
     this.applyPlaybackRate(tail);
     tail.volume = this.volume;
     try {
