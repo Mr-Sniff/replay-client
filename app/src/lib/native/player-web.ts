@@ -149,6 +149,11 @@ function cloneEnergy(stats: EnergyStats): EnergyStats {
   };
 }
 
+/** Beat = bass power this far above its ~1 s average. Power ≈ amplitude², so this matches the
+ *  phone's amplitude ratio (1.18² ≈ 1.4) minus a little for the analyser's own smoothing. */
+const WEB_BEAT_RATIO = 1.35;
+const BEAT_MIN_GAP_MS = 260;
+
 export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private audio: HTMLAudioElement | null = null;
   private queue: TrackItem[] = [];
@@ -236,6 +241,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
      otherwise, so `npm run dev` shows the audio-reactive dots without a native bridge. */
   private visualizer = false;
   private levelsTimer: ReturnType<typeof setInterval> | null = null;
+  private bassAverage = 0;
+  private lastLevelsAt = 0;
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private analyserTried = false;
@@ -516,6 +523,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
       analyser.smoothingTimeConstant = 0.72;
+      // The default range (-100..-30 dB) clips mastered music: the bass bins sat at 255 all the
+      // time, so every frame looked like a beat. -90..-10 dB leaves headroom for onsets.
+      analyser.minDecibels = -90;
+      analyser.maxDecibels = -10;
       const source = ctx.createMediaElementSource(this.audio);
       source.connect(analyser);
       analyser.connect(ctx.destination);
@@ -577,11 +588,28 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
           total += freqData[i];
           count++;
         }
-        bands.push(Math.min(1, (count ? total / count : 0) / 190));
+        bands.push(Math.min(1, (count ? total / count : 0) / 210));
       }
       const bass = (bands[0] + bands[1]) / 2;
+      // Onsets need linear energy: the analyser's bytes are decibels, where "louder than average"
+      // barely moves. Convert the bass bins (40–220 Hz) back to power and compare that.
+      const minDb = analyser.minDecibels;
+      const spanDb = analyser.maxDecibels - analyser.minDecibels;
+      let power = 0;
+      let bins = 0;
+      for (let i = Math.max(1, Math.floor(40 / binHz)); i <= Math.ceil(220 / binHz); i++) {
+        power += 10 ** ((minDb + (freqData[i] / 255) * spanDb) / 10);
+        bins++;
+      }
+      power = bins ? power / bins : 0;
       const now = performance.now();
-      const beat = bass > 0.48 && now - this.lastBeatAt > 240;
+      // Onset, like the phone's LevelAnalyzer: a beat is bass jumping clearly above its ~1 s
+      // average, not bass merely being loud (that fired several times a second on bassy music).
+      const dt = this.lastLevelsAt ? Math.min(0.25, (now - this.lastLevelsAt) / 1000) : 0.016;
+      this.lastLevelsAt = now;
+      this.bassAverage += (power - this.bassAverage) * (1 - Math.exp(-dt / 1.0));
+      const beat =
+        bass > 0.12 && power > this.bassAverage * WEB_BEAT_RATIO && now - this.lastBeatAt > BEAT_MIN_GAP_MS;
       if (beat) this.lastBeatAt = now;
       this.notifyListeners('levels', { rms, peak, bands, beat });
       return;

@@ -44,9 +44,9 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
         private const val BAND_RELEASE_S = 0.180f
         private const val BAND_AGC_DECAY_S = 5.0f
         private const val BEAT_AVERAGE_S = 1.0f
-        private const val BEAT_RATIO = 1.25f
+        private const val BEAT_RATIO = 1.18f
         private const val BEAT_MIN_AMPLITUDE = 0.004f
-        private const val BEAT_MIN_INTERVAL_S = 0.22f
+        private const val BEAT_MIN_INTERVAL_S = 0.26f
     }
 
     /** Frames (for all channels) written since the last flush. Read by the UI thread. */

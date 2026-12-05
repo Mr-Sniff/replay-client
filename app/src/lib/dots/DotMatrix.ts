@@ -167,6 +167,21 @@ export class DotMatrix {
   private coverMap?: () => { x: number; y: number; size: number } | null;
   /** Occluded box in canvas coordinates (already inset), or null. */
   private occ: { l: number; t: number; r: number; b: number } | null = null;
+  /** The occluder's real box in canvas coordinates (not inset), for the halo around it. */
+  private coverBox: { l: number; t: number; r: number; b: number } | null = null;
+  /**
+   * Halo around the cover: no dots within `clear` px of its edge, then dots grow back over `fade`
+   * px. Off by default; prototyped via localStorage 'rp.debug.halo' = '{"clear":8,"fade":40}'.
+   */
+  private halo: { clear: number; fade: number } | null = (() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('rp.debug.halo') : null;
+      const v = raw ? (JSON.parse(raw) as { clear?: number; fade?: number }) : null;
+      return v ? { clear: Number(v.clear) || 0, fade: Math.max(1, Number(v.fade) || 1) } : null;
+    } catch {
+      return null;
+    }
+  })();
   private occTs = 0;
   private rampColorTs = 0;
   /** Until this time the accent may be fading, so the ramp re-reads it every frame. */
@@ -704,11 +719,20 @@ export class DotMatrix {
   /** The occluder's box in canvas coordinates, inset so no dot that peeks out is skipped. */
   private readOccluder(): { l: number; t: number; r: number; b: number } | null {
     const box = this.occluder?.();
-    if (!box || box.width < 40 || box.height < 40) return null;
+    if (!box || box.width < 40 || box.height < 40) {
+      this.coverBox = null;
+      return null;
+    }
     const c = this.canvas.getBoundingClientRect();
     // Largest dot radius (~spacing·0.52·1.9 with breathing and a wave) plus the rounded corner's
     // diagonal cut-in.
     const inset = this.spacing * 1.1 + 8;
+    this.coverBox = {
+      l: box.left - c.left,
+      t: box.top - c.top,
+      r: box.right - c.left,
+      b: box.bottom - c.top,
+    };
     const l = box.left - c.left + inset;
     const t = box.top - c.top + inset;
     const r = box.right - c.left - inset;
@@ -731,6 +755,8 @@ export class DotMatrix {
     const ctx = this.ctx;
     if (!ctx) return;
     const occ = this.occ;
+    const halo = this.halo;
+    const cb0 = halo ? this.coverBox : null;
     // sin(a - b) = sin a·cos b − cos a·sin b, with sin a / cos a stored per dot.
     const swell = 0.025 * amp + 0.015 * idle;
     const sb = Math.sin(t * 0.7) * swell;
@@ -742,6 +768,13 @@ export class DotMatrix {
         if (occ && dot.x > occ.l && dot.x < occ.r && dot.y > occ.t && dot.y < occ.b) continue;
         // A slow swell travelling outward, spatially smooth (depends only on distance).
         let scale = breathe + dot.sw * cb - dot.cw * sb;
+        if (halo && cb0) {
+          const dx = Math.max(cb0.l - dot.x, 0, dot.x - cb0.r);
+          const dy = Math.max(cb0.t - dot.y, 0, dot.y - cb0.b);
+          const d = Math.hypot(dx, dy) - halo.clear;
+          if (d <= 0) continue;
+          if (d < halo.fade) scale *= d / halo.fade;
+        }
         for (let i = 0; i < rings.length; i++) {
           const ring = rings[i];
           const d = dot.dist - ring.p * 1.1;
