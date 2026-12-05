@@ -1,0 +1,66 @@
+{
+  "name": "replay-player-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Replay Player for Windows and Linux (Electron shell around the Svelte app in ../app)",
+  "author": "Replay Player",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "start": "electron .",
+    "icon": "node scripts/make-icon.mjs",
+    "postinstall": "node scripts/make-icon.mjs",
+    "build:web": "npm --prefix ../app run build && node scripts/copy-web.mjs",
+    "pack": "npm run build:web && electron-builder --dir",
+    "dist:linux": "npm run icon && npm run build:web && electron-builder --linux AppImage",
+    "dist:win": "npm run icon && npm run build:web && electron-builder --win zip --x64"
+  },
+  "devDependencies": {
+    "electron": "33.2.1",
+    "electron-builder": "25.1.8"
+  },
+  "build": {
+    "appId": "dev.replay.player.desktop",
+    "productName": "Replay Player",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      "web/**/*"
+    ],
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "AudioVideo",
+      "executableName": "replay-player",
+      "icon": "build/icon.png",
+      "synopsis": "Navidrome music player",
+      "description": "Replay Player — a Navidrome music player for your desktop."
+    },
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "signAndEditExecutable": false
+    }
+  }
+}
