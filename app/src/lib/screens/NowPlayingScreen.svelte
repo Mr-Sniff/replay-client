@@ -11,6 +11,7 @@
   import { settings } from '../stores/settings.svelte';
   import { downloads, downloadCover } from '../stores/downloads.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
+  import { devicesSheet } from '../stores/devices-sheet.svelte';
   import { playlistManager } from '../stores/playlist-manager.svelte';
   import { toast } from '../stores/toast.svelte';
   import { registerBack } from '../stores/back.svelte';
@@ -907,6 +908,16 @@
         </button>
         <span class="now-eyebrow">Now playing</span>
         {#if current}
+          {#if !isDesktop}
+            <button
+              class="iconbtn soft"
+              aria-label="Devices"
+              title="Devices"
+              onclick={() => devicesSheet.show()}
+            >
+              <Icon name="devices" size={20} />
+            </button>
+          {/if}
           <button
             class="iconbtn soft"
             aria-label="Song options"

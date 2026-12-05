@@ -178,6 +178,101 @@ const replayEvents = [];
 const replayIds = new Set();
 
 /* ------------------------------------------------------------------------- */
+/* Replay sessions (handoff / remote control)                                 */
+/* ------------------------------------------------------------------------- */
+
+const MOCK_DEVICE = { id: 'mock-self', name: 'QA Browser', kind: 'browser' };
+const mockSessions = new Map();
+const mockCommands = new Map();
+const mockWaiters = new Map();
+const COMMAND_TTL_MS = 60_000;
+const COMMAND_LIMIT = 20;
+
+function mockTakeCommands(deviceId) {
+  const now = Date.now();
+  const list = (mockCommands.get(deviceId) || []).filter(
+    (command) => Date.parse(command.expiresAt || '') > now,
+  );
+  mockCommands.delete(deviceId);
+  return list;
+}
+
+function mockFlushWaiter(deviceId) {
+  const waiter = mockWaiters.get(deviceId);
+  if (!waiter) return;
+  const commands = mockTakeCommands(deviceId);
+  if (!commands.length) return;
+  mockWaiters.delete(deviceId);
+  clearTimeout(waiter.timer);
+  json(waiter.res, { commands });
+}
+
+function mockSessionSummary(session, now = Date.now()) {
+  const age = now - Date.parse(session.updatedAt || '');
+  let position = Number(session.positionMs) || 0;
+  if (session.playing) position += Math.max(0, now - (session.positionAt || now));
+  const duration = session.current && Number(session.current.durationMs);
+  if (duration > 0) position = Math.min(position, duration);
+  return {
+    ...session,
+    positionMs: Math.max(0, Math.round(position)),
+    positionAt: now,
+    stale: !Number.isFinite(age) || age > 2 * 60_000,
+  };
+}
+
+function mockStoreSession(raw, fallbackId) {
+  const body = raw && typeof raw === 'object' ? raw : {};
+  const deviceId = String(body.deviceId || fallbackId || `mock-${Date.now()}`).slice(0, 200);
+  const now = Date.now();
+  const queue = Array.isArray(body.queue) ? body.queue.slice(0, 1000) : [];
+  const index = Number.isFinite(Number(body.index)) ? Math.round(Number(body.index)) : (queue.length ? 0 : -1);
+  const session = {
+    deviceId,
+    deviceName: String(body.deviceName || body.name || deviceId).slice(0, 200),
+    kind: String(body.kind || 'other').slice(0, 40),
+    updatedAt: new Date(now).toISOString(),
+    playing: Boolean(body.playing),
+    current: body.current && typeof body.current === 'object'
+      ? body.current
+      : (index >= 0 ? queue[index] || null : null),
+    positionMs: Math.max(0, Math.round(Number(body.positionMs) || 0)),
+    positionAt: now,
+    queue,
+    index: queue.length ? Math.max(0, Math.min(queue.length - 1, index)) : -1,
+    shuffle: Boolean(body.shuffle),
+    repeat: ['off', 'all', 'one'].includes(String(body.repeat)) ? String(body.repeat) : 'off',
+    speed: Math.min(2, Math.max(0.5, Number(body.speed) || 1)),
+    context: body.context && typeof body.context === 'object' ? body.context : null,
+  };
+  mockSessions.set(deviceId, session);
+  return session;
+}
+
+function readJsonAsync(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 5_000_000) {
+        req.destroy();
+        reject(new Error('body too large'));
+      }
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new Error('invalid JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+
+/* ------------------------------------------------------------------------- */
 /* Audio                                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -229,7 +324,7 @@ function wavFor(song) {
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Range, Content-Type, Accept, Origin, Authorization',
   'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length',
 };
@@ -385,7 +480,7 @@ function lyricsFor(id) {
 /* Router                                                                     */
 /* ------------------------------------------------------------------------- */
 
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, CORS);
     res.end();
@@ -397,6 +492,140 @@ const server = createServer((req, res) => {
 
   if (url.pathname === '/healthz') {
     json(res, { ok: true });
+    return;
+  }
+
+  /* ---- Replay sessions (bearer test-token) + test-only injection ---- */
+
+  if (url.pathname === '/__mock/sessions') {
+    if (req.method === 'GET') {
+      json(res, {
+        sessions: [...mockSessions.values()].map((session) => mockSessionSummary(session)),
+      });
+      return;
+    }
+    if (req.method !== 'POST') {
+      json(res, { error: 'method not allowed' }, 405);
+      return;
+    }
+    try {
+      const body = await readJsonAsync(req);
+      const session = mockStoreSession(body.session || body, body.deviceId || 'fake-device');
+      json(res, { ok: true, session: mockSessionSummary(session) }, 201);
+    } catch (error) {
+      json(res, { error: error instanceof Error ? error.message : 'bad request' }, 400);
+    }
+    return;
+  }
+
+  if (url.pathname.startsWith('/api/sessions')) {
+    const auth = req.headers.authorization || '';
+    if (auth !== `Bearer ${REPLAY_TOKEN}`) {
+      json(res, { error: 'unauthorized' }, 401);
+      return;
+    }
+    const now = Date.now();
+
+    if (url.pathname === '/api/sessions' && req.method === 'GET') {
+      const sessions = [...mockSessions.values()]
+        .filter((session) => session.deviceId !== MOCK_DEVICE.id)
+        .filter((session) => now - Date.parse(session.updatedAt || '') <= 12 * 60 * 60_000)
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+        .map((session) => mockSessionSummary(session, now));
+      json(res, { sessions });
+      return;
+    }
+
+    if (url.pathname === '/api/sessions/me' && req.method === 'PUT') {
+      try {
+        const body = await readJsonAsync(req);
+        const session = mockStoreSession(body, MOCK_DEVICE.id);
+        json(res, { ok: true, session: mockSessionSummary(session) });
+      } catch (error) {
+        json(res, { error: error instanceof Error ? error.message : 'bad request' }, 400);
+      }
+      return;
+    }
+
+    if (url.pathname === '/api/sessions/me' && req.method === 'DELETE') {
+      mockSessions.delete(MOCK_DEVICE.id);
+      mockCommands.delete(MOCK_DEVICE.id);
+      const waiter = mockWaiters.get(MOCK_DEVICE.id);
+      if (waiter) {
+        mockWaiters.delete(MOCK_DEVICE.id);
+        clearTimeout(waiter.timer);
+        json(waiter.res, { commands: [] });
+      }
+      json(res, { ok: true });
+      return;
+    }
+
+    if (url.pathname === '/api/sessions/me/commands' && req.method === 'GET') {
+      const pending = mockTakeCommands(MOCK_DEVICE.id);
+      if (pending.length) {
+        json(res, { commands: pending });
+        return;
+      }
+      // Hold the long-poll at most 2 s here: the real server holds 25 s, but in the browser QA the
+      // held request eats one of Chrome's 6 connections to this host and starves downloads.
+      const wait = Math.min(2, Math.max(0, Math.floor(Number(params.get('wait')) || 0)));
+      if (wait <= 0 || mockWaiters.has(MOCK_DEVICE.id)) {
+        json(res, { commands: [] });
+        return;
+      }
+      const waiter = { res, timer: null };
+      waiter.timer = setTimeout(() => {
+        const current = mockWaiters.get(MOCK_DEVICE.id);
+        if (current !== waiter) return;
+        mockWaiters.delete(MOCK_DEVICE.id);
+        json(res, { commands: mockTakeCommands(MOCK_DEVICE.id) });
+      }, wait * 1000);
+      mockWaiters.set(MOCK_DEVICE.id, waiter);
+      res.on('close', () => {
+        const current = mockWaiters.get(MOCK_DEVICE.id);
+        if (current !== waiter) return;
+        mockWaiters.delete(MOCK_DEVICE.id);
+        clearTimeout(waiter.timer);
+      });
+      return;
+    }
+
+    const commandMatch = /^\/api\/sessions\/([A-Za-z0-9_-]+)\/commands$/.exec(url.pathname);
+    if (commandMatch && req.method === 'POST') {
+      const targetId = commandMatch[1] === 'me' ? MOCK_DEVICE.id : commandMatch[1];
+      if (!mockSessions.has(targetId)) {
+        json(res, { error: 'unknown session' }, 404);
+        return;
+      }
+      try {
+        const body = await readJsonAsync(req);
+        const type = String(body.type || '').toLowerCase();
+        if (!['play', 'pause', 'toggle', 'next', 'previous', 'seek', 'takeover'].includes(type)) {
+          json(res, { error: 'invalid command' }, 400);
+          return;
+        }
+        const command = {
+          id: `cmd-${now}-${Math.random().toString(36).slice(2, 8)}`,
+          type,
+          createdAt: new Date(now).toISOString(),
+          expiresAt: new Date(now + COMMAND_TTL_MS).toISOString(),
+          byDeviceId: MOCK_DEVICE.id,
+          byDeviceName: MOCK_DEVICE.name,
+        };
+        if (type === 'seek') command.positionMs = Math.max(0, Math.round(Number(body.positionMs) || 0));
+        const list = mockCommands.get(targetId) || [];
+        list.push(command);
+        while (list.length > COMMAND_LIMIT) list.shift();
+        mockCommands.set(targetId, list);
+        mockFlushWaiter(targetId);
+        json(res, { ok: true, command });
+      } catch (error) {
+        json(res, { error: error instanceof Error ? error.message : 'bad request' }, 400);
+      }
+      return;
+    }
+
+    json(res, { error: 'not found' }, 404);
     return;
   }
 

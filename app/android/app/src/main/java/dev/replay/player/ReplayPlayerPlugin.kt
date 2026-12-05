@@ -100,6 +100,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun onLevels(json: JSONObject) = send("levels", json)
     override fun onSync(json: JSONObject) = send("sync", json)
     override fun onUpdate(json: JSONObject) = send("update", json)
+    override fun onToast(json: JSONObject) = send("toast", json)
 
     private fun send(eventName: String, json: JSONObject) {
         if (!foreground && (eventName == "state" || eventName == "levels")) return
@@ -496,16 +497,19 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
             token = (call.getString("token") ?: "").trim(),
             sendOutputNames = call.getBoolean("sendOutputNames") ?: true,
             sendModel = call.getBoolean("sendModel") ?: true,
+            allowRemoteControl = call.getBoolean("allowRemoteControl") ?: true,
         )
         // Never log the token itself, only whether one is set.
         logCall(
             "setReplayConfig",
             "server=${DiagLog.stripUrl(config.server)} " +
                 "token=${if (config.token.isBlank()) "missing" else "set"} " +
-                "sendOutputNames=${config.sendOutputNames} sendModel=${config.sendModel}"
+                "sendOutputNames=${config.sendOutputNames} sendModel=${config.sendModel} " +
+                "allowRemoteControl=${config.allowRemoteControl}"
         )
         try {
             ReplaySyncStore.save(context, config)
+            SessionSync.configChanged()
             EventUploader.requestSync(force = true)
             call.resolve()
         } catch (e: Exception) {
@@ -537,6 +541,113 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
         EventUploader.retryRejected(onDone = { status ->
             resolveJson(call, status.toJson())
         })
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Handoff / remote control                                               */
+    /* --------------------------------------------------------------------- */
+
+    @PluginMethod
+    fun getSessions(call: PluginCall) {
+        logCall("getSessions")
+        val config = ReplaySyncStore.load(context)
+        if (!config.configured) {
+            call.resolve(JSObject().put("sessions", JSArray()))
+            return
+        }
+        scope.launch {
+            try {
+                val sessions = withContext(Dispatchers.IO) { SessionSync.fetchSessions(config) }
+                val array = JSArray()
+                sessions.forEach { array.put(JSObject.fromJSONObject(it)) }
+                call.resolve(JSObject().put("sessions", array))
+            } catch (e: Exception) {
+                rejectCall(call, e.message ?: "Could not load devices")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun takeover(call: PluginCall) {
+        logCall("takeover", "deviceId=${DiagLog.safe(call.getString("deviceId"))}")
+        val deviceId = call.getString("deviceId")
+        if (deviceId.isNullOrBlank()) {
+            rejectCall(call, "deviceId missing")
+            return
+        }
+        val config = ReplaySyncStore.load(context)
+        if (!config.configured) {
+            rejectCall(call, "Replay is not configured")
+            return
+        }
+        scope.launch {
+            try {
+                val session = withContext(Dispatchers.IO) {
+                    SessionSync.fetchSessions(config)
+                        .firstOrNull { it.optString("deviceId") == deviceId }
+                }
+                if (session == null) {
+                    rejectCall(call, "That device is no longer sharing a session")
+                    return@launch
+                }
+                val service = ServiceHub.current()
+                if (service == null) {
+                    rejectCall(call, "Playback service is not running")
+                    return@launch
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    service.takeover(session)
+                }
+                withContext(Dispatchers.IO) {
+                    runCatching { SessionSync.sendCommand(config, deviceId, JSONObject().put("type", "takeover")) }
+                }
+                call.resolve()
+            } catch (e: Exception) {
+                rejectCall(call, e.message ?: "Could not continue on this device")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun sendCommand(call: PluginCall) {
+        val deviceId = call.getString("deviceId")
+        if (deviceId.isNullOrBlank()) {
+            rejectCall(call, "deviceId missing")
+            return
+        }
+        val command = call.getObject("command")
+        if (command == null) {
+            rejectCall(call, "command missing")
+            return
+        }
+        logCall("sendCommand", "deviceId=${DiagLog.safe(deviceId)} type=${DiagLog.safe(command.optString("type"))}")
+        val config = ReplaySyncStore.load(context)
+        if (!config.configured) {
+            rejectCall(call, "Replay is not configured")
+            return
+        }
+        val body = try {
+            JSONObject(command.toString())
+        } catch (e: Exception) {
+            rejectCall(call, e.message ?: "Invalid command")
+            return
+        }
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { SessionSync.sendCommand(config, deviceId, body) }
+                call.resolve()
+            } catch (e: Exception) {
+                rejectCall(call, e.message ?: "Could not send the command")
+            }
+        }
+    }
+
+    /** Logout/app close: DELETE /api/sessions/me. */
+    @PluginMethod
+    fun deleteSession(call: PluginCall) {
+        logCall("deleteSession")
+        SessionSync.deleteSession()
+        call.resolve()
     }
 
     /* --------------------------------------------------------------------- */

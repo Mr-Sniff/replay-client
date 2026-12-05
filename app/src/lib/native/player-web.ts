@@ -35,6 +35,9 @@ import type {
   ReplayPlayerPlugin,
   SyncStatus,
   AppUpdateProgress,
+  RemoteCommand,
+  RemoteSession,
+  SessionTrack,
   TrackItem,
 } from './player';
 
@@ -52,6 +55,7 @@ interface WebReplayConfig {
   token: string;
   sendOutputNames: boolean;
   sendModel: boolean;
+  allowRemoteControl: boolean;
 }
 
 interface StoredSession {
@@ -199,11 +203,18 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     token: '',
     sendOutputNames: true,
     sendModel: true,
+    allowRemoteControl: true,
   };
   private lastSyncAt: string | null = null;
   private lastSyncError: string | null = null;
   private syncPromise: Promise<SyncStatus> | null = null;
   private syncDebounce: ReturnType<typeof setTimeout> | null = null;
+
+  /* Handoff / remote control (same rules as the native SessionSync). */
+  private sessionPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private sessionTicker: ReturnType<typeof setInterval> | null = null;
+  private commandLoop: Promise<void> | null = null;
+  private sessionStateKey = '';
 
   /* Playback rate (pitch preserved) and crossfade/gapless configuration. */
   private playbackSpeed = 1;
@@ -289,6 +300,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       window.addEventListener('pagehide', () => {
         this.saveSession();
         if (this.currentPlay) this.closePlay('appclose');
+        void this.deleteSession();
       });
       window.addEventListener('online', () => {
         this.emitNetwork();
@@ -299,7 +311,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.crossfadeTickTimer = setInterval(() => this.tickCrossfade(), 250);
       // The native service uploads every 15 minutes while it lives; mirror that here.
       setInterval(() => void this.syncNow(), 15 * 60 * 1000);
-      if (!isDesktop && this.replayConfig.server) void this.syncNow();
+      if (!isDesktop && this.replayConfig.server) {
+        void this.syncNow();
+        this.restartSessionSync();
+      }
     }
   }
 
@@ -332,6 +347,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         token: String(token ?? '').trim(),
         sendOutputNames: config.sendOutputNames !== false,
         sendModel: config.sendModel !== false,
+        allowRemoteControl: config.allowRemoteControl !== false,
       };
     } catch {
       // defaults are fine; configure() will arrive from the app
@@ -343,7 +359,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }
     this.refreshDesktopOutput();
     this.updateDesktopTitle(this.state.current);
-    if (this.replayConfig.server && this.replayConfig.token) void this.syncNow();
+    if (this.replayConfig.server && this.replayConfig.token) {
+      void this.syncNow();
+      this.restartSessionSync();
+    }
   }
 
   private async desktopDeviceInfo(platform: DesktopPlatformInfo): Promise<DeviceInfo> {
@@ -1264,6 +1283,18 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       waitingForSongEnd: this.sleepWaitingForSongEnd,
     };
     this.state = { ...this.state };
+    const key = [
+      this.state.playing,
+      this.state.current?.id ?? '',
+      this.index,
+      this.state.shuffle,
+      this.state.repeat,
+      this.state.speed,
+    ].join('|');
+    if (key !== this.sessionStateKey) {
+      this.sessionStateKey = key;
+      this.scheduleSessionPublish();
+    }
     if (isDesktop && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       try {
         navigator.mediaSession.playbackState = this.state.playing
@@ -1281,6 +1312,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private emitQueue(): void {
     this.notifyListeners('queue', { items: [...this.queue], index: this.index });
     this.scheduleSessionSave();
+    this.scheduleSessionPublish();
   }
 
   private emitNetwork(): void {
@@ -1583,6 +1615,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (this.audio) this.applyPlaybackRate(this.audio);
     this.emitNetwork();
     this.emitState();
+    this.scheduleSessionPublish();
   }
 
   async setQueue(opts: {
@@ -1703,6 +1736,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (seconds >= from) seekMs.fwd += distance;
     else seekMs.back += distance;
     this.scheduleSessionSave();
+    this.scheduleSessionPublish();
     this.emitState();
     this.updatePositionState();
   }
@@ -1976,6 +2010,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         token: String(parsed.token ?? '').trim(),
         sendOutputNames: parsed.sendOutputNames !== false,
         sendModel: parsed.sendModel !== false,
+        allowRemoteControl: parsed.allowRemoteControl !== false,
       };
     } catch {
       // keep defaults
@@ -1987,18 +2022,20 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     token: string;
     sendOutputNames: boolean;
     sendModel: boolean;
+    allowRemoteControl?: boolean;
   }): Promise<void> {
     this.replayConfig = {
       server: String(opts.server ?? '').trim().replace(/\/+$/, ''),
       token: String(opts.token ?? '').trim(),
       sendOutputNames: opts.sendOutputNames !== false,
       sendModel: opts.sendModel !== false,
+      allowRemoteControl: opts.allowRemoteControl !== false,
     };
     if (this.desktop) {
       const d = this.desktop;
-      const { server, sendOutputNames, sendModel } = this.replayConfig;
+      const { server, sendOutputNames, sendModel, allowRemoteControl } = this.replayConfig;
       try {
-        await d.kvSet(REPLAY_CONFIG_KEY, { server, sendOutputNames, sendModel });
+        await d.kvSet(REPLAY_CONFIG_KEY, { server, sendOutputNames, sendModel, allowRemoteControl });
         await d.secretSet(REPLAY_TOKEN_SECRET, this.replayConfig.token);
       } catch {
         // best effort
@@ -2011,7 +2048,12 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       }
     }
     this.emitSync();
-    if (this.replayConfig.server && this.replayConfig.token) void this.syncNow();
+    if (this.replayConfig.server && this.replayConfig.token) {
+      void this.syncNow();
+      this.restartSessionSync();
+    } else {
+      this.stopSessionSync();
+    }
   }
 
   async getSyncStatus(): Promise<SyncStatus> {
@@ -2046,6 +2088,290 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.writeStored(plays);
     this.lastSyncError = null;
     return this.syncNow();
+  }
+
+  /* ---------- handoff / remote control ---------- */
+
+  private async replayRequest(
+    method: 'GET' | 'PUT' | 'POST' | 'DELETE',
+    path: string,
+    body?: unknown,
+  ): Promise<{ status: number; json: unknown }> {
+    const config = this.replayConfig;
+    if (!config.server || !config.token) throw new Error('Replay is not configured');
+    if (this.desktop) {
+      if (this.desktopReady) await this.desktopReady;
+      return this.desktop!.replayRequest({
+        server: config.server,
+        token: config.token,
+        method,
+        path,
+        body,
+      });
+    }
+    const response = await fetch(`${config.server}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    let json: unknown = null;
+    try {
+      json = await response.json();
+    } catch {
+      json = null;
+    }
+    return { status: response.status, json };
+  }
+
+  private sessionTrack(track: TrackItem): SessionTrack {
+    return {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      albumId: track.albumId,
+      artistId: track.artistId,
+      trackNumber: track.trackNumber,
+      durationMs: track.durationMs,
+      coverArt: track.albumId || track.id,
+      coverUrl: track.coverUrl,
+      streamUrl: track.streamUrl,
+      downloadUrl: track.downloadUrl,
+      suffix: track.suffix,
+      bitrateKbps: track.bitrateKbps,
+      transcoded: track.transcoded,
+      replayGainTrack: track.replayGainTrack,
+      replayGainAlbum: track.replayGainAlbum,
+      starred: track.starred,
+      context: track.context,
+    };
+  }
+
+  private sessionBody(): Record<string, unknown> {
+    const current = this.state.current;
+    const fallbackName = this.desktopDevice?.model || (isDesktop ? 'Replay Player' : 'Replay Player (web)');
+    return {
+      deviceName: (this.config?.deviceName || '').trim() || fallbackName,
+      kind: this.desktopDevice?.kind ?? (isDesktop ? 'desktop' : 'other'),
+      playing: this.state.playing,
+      positionMs: this.state.positionMs,
+      positionAt: Date.now(),
+      shuffle: this.state.shuffle,
+      repeat: this.state.repeat,
+      speed: this.state.speed || this.playbackSpeed,
+      index: this.index,
+      current: current ? this.sessionTrack(current) : null,
+      queue: this.queue.map((track) => this.sessionTrack(track)),
+      context: current?.context ?? null,
+    };
+  }
+
+  /** Queue/seek/track changes call this; bursts collapse into one PUT 2 s later. */
+  private scheduleSessionPublish(): void {
+    if (!this.replayConfig.server || !this.replayConfig.token) return;
+    if (this.sessionPublishTimer) clearTimeout(this.sessionPublishTimer);
+    this.sessionPublishTimer = setTimeout(() => {
+      this.sessionPublishTimer = null;
+      void this.publishSession();
+    }, 2000);
+  }
+
+  private async publishSession(): Promise<void> {
+    if (!this.replayConfig.server || !this.replayConfig.token) return;
+    try {
+      await this.replayRequest('PUT', '/api/sessions/me', this.sessionBody());
+    } catch {
+      // best effort; the next change or the 30 s ticker retries
+    }
+  }
+
+  private restartSessionSync(): void {
+    this.stopSessionSync();
+    if (!this.replayConfig.server || !this.replayConfig.token) return;
+    this.sessionTicker = setInterval(() => {
+      if (this.state.playing) void this.publishSession();
+    }, 30_000);
+    this.scheduleSessionPublish();
+    this.startCommandLoop();
+  }
+
+  private stopSessionSync(): void {
+    if (this.sessionPublishTimer) {
+      clearTimeout(this.sessionPublishTimer);
+      this.sessionPublishTimer = null;
+    }
+    if (this.sessionTicker) {
+      clearInterval(this.sessionTicker);
+      this.sessionTicker = null;
+    }
+  }
+
+  private startCommandLoop(): void {
+    if (!this.replayConfig.server || !this.replayConfig.token) return;
+    if (!this.replayConfig.allowRemoteControl) return;
+    if (this.commandLoop) return;
+    this.commandLoop = this.commandLoopRun().finally(() => {
+      this.commandLoop = null;
+      if (
+        this.replayConfig.server &&
+        this.replayConfig.token &&
+        this.replayConfig.allowRemoteControl
+      ) {
+        this.startCommandLoop();
+      }
+    });
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  private async commandLoopRun(): Promise<void> {
+    let backoff = 0;
+    while (
+      this.replayConfig.server &&
+      this.replayConfig.token &&
+      this.replayConfig.allowRemoteControl
+    ) {
+      try {
+        const result = await this.replayRequest('GET', '/api/sessions/me/commands?wait=25');
+        if (result.status === 401) {
+          await this.sleep(15_000);
+          continue;
+        }
+        if (result.status < 200 || result.status >= 300) {
+          throw new Error(`Command poll failed (HTTP ${result.status})`);
+        }
+        backoff = 0;
+        const commands = ((result.json as { commands?: RemoteCommand[] })?.commands ?? []);
+        for (const command of commands) await this.runRemoteCommand(command);
+      } catch {
+        backoff = backoff ? Math.min(60_000, backoff * 2) : 5_000;
+        await this.sleep(backoff);
+      }
+    }
+  }
+
+  private async runRemoteCommand(command: RemoteCommand): Promise<void> {
+    switch (command.type) {
+      case 'play':
+        await this.play();
+        break;
+      case 'pause':
+        await this.pause();
+        break;
+      case 'toggle':
+        await this.toggle();
+        break;
+      case 'next':
+        await this.next();
+        break;
+      case 'previous':
+        await this.previous();
+        break;
+      case 'seek':
+        await this.seekTo({ positionMs: command.positionMs });
+        break;
+      case 'takeover':
+        await this.pause();
+        this.notifyListeners('toast', {
+          text: `Continued on ${command.byDeviceName || 'another device'}`,
+        });
+        break;
+    }
+  }
+
+  async getSessions(): Promise<{ sessions: RemoteSession[] }> {
+    if (!this.replayConfig.server || !this.replayConfig.token) return { sessions: [] };
+    const result = await this.replayRequest('GET', '/api/sessions');
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(`Could not load devices (HTTP ${result.status})`);
+    }
+    return { sessions: (result.json as { sessions?: RemoteSession[] })?.sessions ?? [] };
+  }
+
+  async sendCommand(opts: { deviceId: string; command: RemoteCommand }): Promise<void> {
+    const result = await this.replayRequest(
+      'POST',
+      `/api/sessions/${encodeURIComponent(opts.deviceId)}/commands`,
+      opts.command,
+    );
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(`Command failed (HTTP ${result.status})`);
+    }
+  }
+
+  private toTrackItem(track: SessionTrack): TrackItem {
+    return {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      albumId: track.albumId,
+      artistId: track.artistId,
+      trackNumber: track.trackNumber,
+      durationMs: track.durationMs,
+      coverUrl: track.coverUrl,
+      streamUrl: track.streamUrl ?? '',
+      downloadUrl: track.downloadUrl,
+      suffix: track.suffix,
+      bitrateKbps: track.bitrateKbps,
+      transcoded: track.transcoded,
+      replayGainTrack: track.replayGainTrack,
+      replayGainAlbum: track.replayGainAlbum,
+      starred: track.starred,
+      context: track.context,
+    };
+  }
+
+  async takeover(opts: { deviceId: string }): Promise<void> {
+    const { sessions } = await this.getSessions();
+    const session = sessions.find((entry) => entry.deviceId === opts.deviceId);
+    if (!session) throw new Error('That device is no longer sharing a session');
+    const queue = session.queue.length
+      ? session.queue
+      : session.current
+        ? [session.current]
+        : [];
+    if (!queue.length) throw new Error('That session has no queue to continue');
+    const items = queue.map((track) => this.toTrackItem(track));
+    const index = Math.max(0, Math.min(items.length - 1, session.index));
+    const duration = session.current?.durationMs ?? items[index].durationMs ?? 0;
+    let position = session.positionMs;
+    if (session.playing) position += Math.max(0, Date.now() - session.positionAt);
+    if (duration > 0) position = Math.min(position, duration);
+    await this.setQueue({
+      items,
+      startIndex: index,
+      startPositionMs: Math.max(0, Math.round(position)),
+      shuffle: session.shuffle,
+      reason: 'remote',
+      context: session.context,
+    });
+    if (session.repeat) await this.setRepeat({ mode: session.repeat });
+    if (session.speed) await this.setSpeed({ speed: session.speed });
+    try {
+      await this.sendCommand({ deviceId: opts.deviceId, command: { type: 'takeover' } });
+    } catch {
+      // local playback already continues; the other device may have gone away
+    }
+  }
+
+  async deleteSession(): Promise<void> {
+    if (!this.replayConfig.server || !this.replayConfig.token) return;
+    if (this.sessionPublishTimer) {
+      clearTimeout(this.sessionPublishTimer);
+      this.sessionPublishTimer = null;
+    }
+    try {
+      await this.replayRequest('DELETE', '/api/sessions/me');
+    } catch {
+      // best effort
+    }
   }
 
   /**
@@ -2730,6 +3056,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async addListener(
     event: 'update',
     fn: (u: AppUpdateProgress) => void,
+  ): Promise<PluginListenerHandle>;
+  async addListener(
+    event: 'toast',
+    fn: (t: { text: string }) => void,
   ): Promise<PluginListenerHandle>;
   async addListener(
     event: string,

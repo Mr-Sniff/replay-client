@@ -101,6 +101,14 @@ export interface ReplayDesktopApi {
     token: string;
     body: unknown;
   }): Promise<DesktopPostEventsResult>;
+  /** Generic Replay API call (sessions, commands) from the main process, so no CORS. */
+  replayRequest(options: {
+    server: string;
+    token: string;
+    method: 'GET' | 'PUT' | 'POST' | 'DELETE';
+    path: string;
+    body?: unknown;
+  }): Promise<DesktopPostEventsResult>;
   healthz(server: string): Promise<{ status: number; ok: boolean; error?: string }>;
 
   onMediaKey(callback: (action: DesktopMediaKey) => void): () => void;

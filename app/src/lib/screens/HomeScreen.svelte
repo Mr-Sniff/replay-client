@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { Album } from '../api/subsonic';
   import { ReplayPlayer } from '../native/player';
+  import type { RemoteSession } from '../native/player';
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
   import { player } from '../stores/player.svelte';
@@ -24,6 +25,7 @@
   let random = $state<Album[]>([]);
   let loading = $state(true);
   let error = $state('');
+  let remoteSession = $state<RemoteSession | null>(null);
 
   let heroCanvas = $state<HTMLCanvasElement | null>(null);
   let matrix: DotMatrix | null = null;
@@ -46,6 +48,8 @@
   });
 
   const lastPlay = $derived(all.find((play) => play.end !== null) ?? null);
+  const remoteNow = $derived(remoteSession?.current ?? null);
+  const remoteDevice = $derived(remoteSession?.deviceName ?? '');
   const heroAlbum = $derived(
     current
       ? null
@@ -140,6 +144,7 @@
       if (heroUrl) void matrix.setCover(heroUrl, heroKey);
     }
     void load();
+    void checkRemote();
     return () => {
       matrix?.destroy();
       matrix = null;
@@ -179,6 +184,50 @@
     const online = player.network.online;
     if (online && !lastOnline) void load();
     lastOnline = online;
+  });
+
+  /* Another device playing in the last 10 minutes while this one is idle: offer a takeover. */
+  async function checkRemote(): Promise<void> {
+    if (player.state.playing) {
+      remoteSession = null;
+      return;
+    }
+    try {
+      const { sessions } = await ReplayPlayer.getSessions();
+      const cutoff = Date.now() - 10 * 60 * 1000;
+      remoteSession =
+        sessions.find(
+          (session) =>
+            session.playing &&
+            session.current &&
+            Date.parse(session.updatedAt || '') >= cutoff,
+        ) ?? null;
+    } catch {
+      remoteSession = null;
+    }
+  }
+
+  async function continueRemote(): Promise<void> {
+    const session = remoteSession;
+    if (!session) return;
+    try {
+      await ReplayPlayer.takeover({ deviceId: session.deviceId });
+      remoteSession = null;
+      ui.openNowPlaying();
+    } catch (err) {
+      toast.error(friendlyError(err));
+    }
+  }
+
+  let wasPlaying = false;
+  $effect(() => {
+    const playing = player.state.playing;
+    const stopped = wasPlaying && !playing;
+    wasPlaying = playing;
+    if (playing) remoteSession = null;
+    if (!stopped) return () => undefined;
+    const timer = setTimeout(() => void checkRemote(), 1500);
+    return () => clearTimeout(timer);
   });
 
   async function load(): Promise<void> {
@@ -289,6 +338,24 @@
       <span>Offline — playing from downloads</span>
       <button class="text-btn" onclick={playOffline}>Play</button>
     </div>
+  {/if}
+
+  {#if remoteNow}
+    <button
+      class="remote-card"
+      aria-label={`Continue ${remoteNow.title} from ${remoteDevice}`}
+      onclick={continueRemote}
+    >
+      <span class="remote-icon"><Icon name="devices" size={16} /></span>
+      <span class="remote-text">
+        <span class="eyebrow">Playing on {remoteDevice}</span>
+        <span class="remote-title">
+          {remoteNow.title}
+          {#if remoteNow.artist} · {remoteNow.artist}{/if}
+        </span>
+      </span>
+      <span class="remote-action">Continue here</span>
+    </button>
   {/if}
 
   {#if current || lastPlay || heroAlbum}

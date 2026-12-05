@@ -185,6 +185,11 @@
       // player may not be ready
     }
     try {
+      await ReplayPlayer.deleteSession();
+    } catch {
+      // best effort; Replay may not be configured
+    }
+    try {
       await auth.logout();
     } catch (err) {
       toast.error(friendlyError(err));
@@ -484,6 +489,20 @@
         aria-checked={settings.s.replaySendModel}
         aria-label="Send device model"
         onclick={() => settings.patch({ replaySendModel: !settings.s.replaySendModel })}
+      >
+        <span></span>
+      </button>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Allow remote control</span>
+      <button
+        class="switch"
+        class:on={settings.s.replayAllowRemoteControl}
+        role="switch"
+        aria-checked={settings.s.replayAllowRemoteControl}
+        aria-label="Allow remote control"
+        onclick={() =>
+          settings.patch({ replayAllowRemoteControl: !settings.s.replayAllowRemoteControl })}
       >
         <span></span>
       </button>

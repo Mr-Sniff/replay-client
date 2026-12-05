@@ -202,6 +202,55 @@ export interface QueueState {
   index: number;
 }
 
+/* ---------- handoff / remote control between the user's own devices ---------- */
+
+/** A track as published in a session; TrackItem fields needed to play it may also be present. */
+export interface SessionTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumId?: string;
+  artistId?: string;
+  trackNumber?: number;
+  durationMs: number;
+  coverArt?: string;
+  coverUrl?: string;
+  streamUrl?: string;
+  downloadUrl?: string;
+  suffix?: string;
+  bitrateKbps?: number;
+  transcoded?: boolean;
+  replayGainTrack?: number;
+  replayGainAlbum?: number;
+  starred?: boolean;
+  context?: PlayContext;
+}
+
+/** Another device's published playback session (GET /api/sessions). */
+export interface RemoteSession {
+  deviceId: string;
+  deviceName: string;
+  kind: DeviceInfo['kind'] | string;
+  updatedAt: string;          // ISO UTC, server time of the last publish
+  playing: boolean;
+  current: SessionTrack | null;
+  positionMs: number;         // estimated live position when the server answered
+  positionAt: number;         // epoch ms of that estimate
+  queue: SessionTrack[];
+  index: number;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  speed: number;
+  context?: PlayContext;
+  stale?: boolean;            // last publish was more than 2 minutes ago
+}
+
+export type RemoteCommand =
+  | { type: 'play' | 'pause' | 'toggle' | 'next' | 'previous' }
+  | { type: 'seek'; positionMs: number }
+  | { type: 'takeover'; byDeviceId?: string; byDeviceName?: string };
+
 export interface PlayerConfig {
   server: string;             // e.g. "https://music.example.com" (no trailing slash)
   user: string;
@@ -376,12 +425,24 @@ export interface ReplayPlayerPlugin {
     token: string;
     sendOutputNames: boolean;
     sendModel: boolean;
+    /** Poll for remote commands while the app/service is alive (default on). */
+    allowRemoteControl?: boolean;
   }): Promise<void>;
   /** Upload waiting records now; resolves with the status after the attempt. */
   syncNow(): Promise<SyncStatus>;
   getSyncStatus(): Promise<SyncStatus>;
   /** Clear rejection marks and upload those records again. */
   retryRejected(): Promise<SyncStatus>;
+
+  /* ---------- handoff / remote control ---------- */
+  /** Other devices' sessions from the last 12 h, newest first. */
+  getSessions(): Promise<{ sessions: RemoteSession[] }>;
+  /** Copy this device's session queue/position here, start playing, and tell it to pause. */
+  takeover(opts: { deviceId: string }): Promise<void>;
+  /** One-shot transport command for another device. */
+  sendCommand(opts: { deviceId: string; command: RemoteCommand }): Promise<void>;
+  /** DELETE this device's published session (logout, app close). */
+  deleteSession(): Promise<void>;
 
   /**
    * Compare the installed Android app with the build published by the Replay server
@@ -433,6 +494,8 @@ export interface ReplayPlayerPlugin {
   addListener(event: 'sync', fn: (s: SyncStatus) => void): Promise<PluginListenerHandle>;
   /** 'update': download/verify/install progress of the self-update. */
   addListener(event: 'update', fn: (u: AppUpdateProgress) => void): Promise<PluginListenerHandle>;
+  /** 'toast': a short message from the native side (e.g. "Continued on <device>"). */
+  addListener(event: 'toast', fn: (t: { text: string }) => void): Promise<PluginListenerHandle>;
 
   /** Native diagnostics ring buffer (last 300 lines, newest last). */
   getDiagnostics(): Promise<{ lines: string[] }>;
@@ -465,6 +528,7 @@ const LOGGED_METHODS = new Set<string>([
   'setSpeed', 'setSleepTimer', 'extendSleepTimer', 'cancelSleepTimer',
   'getState', 'getQueue', 'getPlays', 'deletePlay', 'clearPlays', 'getScrobbleQueue',
   'setLyricsVisible', 'noteRating', 'setReplayConfig', 'syncNow', 'getSyncStatus', 'retryRejected',
+  'getSessions', 'takeover', 'sendCommand', 'deleteSession',
   'checkForUpdate', 'downloadUpdate', 'installUpdate',
   'download',
   'getDownloads', 'deleteDownloads', 'deleteAllDownloads', 'setDownloadSettings',

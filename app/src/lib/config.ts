@@ -33,7 +33,7 @@ export async function applyPlayerConfig(): Promise<void> {
     wifiOnly: s.wifiOnly,
     limitBytes: s.limitBytes,
   });
-  const replayKey = [s.replayServer, s.replayToken, s.replaySendOutputNames, s.replaySendModel].join('\n');
+  const replayKey = [s.replayServer, s.replayToken, s.replaySendOutputNames, s.replaySendModel, s.replayAllowRemoteControl].join('\n');
   if (replayKey !== pushedReplayConfig) {
     pushedReplayConfig = replayKey;
     await ReplayPlayer.setReplayConfig({
@@ -41,6 +41,7 @@ export async function applyPlayerConfig(): Promise<void> {
       token: s.replayToken,
       sendOutputNames: s.replaySendOutputNames,
       sendModel: s.replaySendModel,
+      allowRemoteControl: s.replayAllowRemoteControl,
     });
   }
 }

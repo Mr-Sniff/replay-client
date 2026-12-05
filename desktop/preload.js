@@ -139,6 +139,9 @@ const api = {
   /** @returns {Promise<PostEventsResult>} */
   postEvents: (options) => invoke('replay:post-events', options),
 
+  /** Generic Replay API call in the main process (no CORS). @returns {Promise<PostEventsResult>} */
+  replayRequest: (options) => invoke('replay:request', options),
+
   /** @returns {Promise<{status: number, ok: boolean, error?: string}>} */
   healthz: (server) => invoke('replay:healthz', server),
 

@@ -41,6 +41,8 @@ export interface Settings {
   replaySendOutputNames: boolean;
   /** Send the device model with play records. */
   replaySendModel: boolean;
+  /** Poll for remote commands from the user's other devices (default on). */
+  replayAllowRemoteControl: boolean;
   /** Desktop: close the window to the tray instead of quitting. */
   closeToTray: boolean;
   /** Desktop: HTML audio volume, 0..1 (also applied on the web build). */
@@ -73,6 +75,7 @@ export function defaultSettings(): Settings {
     replayToken: '',
     replaySendOutputNames: true,
     replaySendModel: true,
+    replayAllowRemoteControl: true,
     closeToTray: false,
     volume: 1,
     // Linux desktops often report reduced motion; animate by default in the desktop app.

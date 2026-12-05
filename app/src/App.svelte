@@ -40,6 +40,7 @@
   import DesktopShortcuts from './lib/components/DesktopShortcuts.svelte';
   import SongMenu from './lib/components/SongMenu.svelte';
   import PlaylistMembershipSheet from './lib/components/PlaylistMembershipSheet.svelte';
+  import DevicesSheet from './lib/components/DevicesSheet.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import AppUpdateBanner from './lib/components/AppUpdateBanner.svelte';
 
@@ -293,6 +294,7 @@
 
     <SongMenu />
     <PlaylistMembershipSheet />
+    <DevicesSheet />
   </div>
   <Toasts />
   <AppUpdateBanner />

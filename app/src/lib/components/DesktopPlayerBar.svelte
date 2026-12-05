@@ -5,6 +5,7 @@
   import { volumePercent, setVolumePercent } from '../volume';
   import { downloads, downloadCover } from '../stores/downloads.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { devicesSheet } from '../stores/devices-sheet.svelte';
   import { friendlyError } from '../api/subsonic';
   import { coverArt } from '../api/art';
   import { clock } from '../format';
@@ -155,6 +156,9 @@
         {sleep.waitingForSongEnd ? 'after song' : clock(sleepLeft)}
       </span>
     {/if}
+    <button class="iconbtn dp-btn" aria-label="Devices" title="Devices" onclick={() => devicesSheet.show()}>
+      <Icon name="devices" size={18} />
+    </button>
     <button class="iconbtn dp-btn" aria-label="Show lyrics" title="Lyrics" onclick={() => openNow('lyrics')}>
       <Icon name="lyrics" size={18} />
     </button>

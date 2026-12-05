@@ -27,6 +27,7 @@ data class ReplaySyncConfig(
     val token: String = "",
     val sendOutputNames: Boolean = true,
     val sendModel: Boolean = true,
+    val allowRemoteControl: Boolean = true,
 ) {
     val configured: Boolean get() = server.isNotBlank() && token.isNotBlank()
 }
@@ -56,6 +57,7 @@ object ReplaySyncStore {
     private const val KEY_TOKEN = "token"
     private const val KEY_SEND_OUTPUT_NAMES = "send_output_names"
     private const val KEY_SEND_MODEL = "send_model"
+    private const val KEY_ALLOW_REMOTE = "allow_remote_control"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_LAST_SYNC = "last_sync_at"
     private const val KEY_LAST_ERROR = "last_error"
@@ -70,6 +72,7 @@ object ReplaySyncStore {
             token = p.getString(KEY_TOKEN, "") ?: "",
             sendOutputNames = p.getBoolean(KEY_SEND_OUTPUT_NAMES, true),
             sendModel = p.getBoolean(KEY_SEND_MODEL, true),
+            allowRemoteControl = p.getBoolean(KEY_ALLOW_REMOTE, true),
         )
     }
 
@@ -79,6 +82,7 @@ object ReplaySyncStore {
             .putString(KEY_TOKEN, config.token.trim())
             .putBoolean(KEY_SEND_OUTPUT_NAMES, config.sendOutputNames)
             .putBoolean(KEY_SEND_MODEL, config.sendModel)
+            .putBoolean(KEY_ALLOW_REMOTE, config.allowRemoteControl)
             .apply()
     }
 
@@ -359,4 +363,8 @@ object EventUploader {
         connection.setRequestProperty("Accept", "application/json")
         return connection
     }
+
+    /** Shared by SessionSync so remote-control traffic uses the same connection rules. */
+    internal fun connection(url: String, method: String, timeoutMs: Int): HttpURLConnection =
+        open(url, method, timeoutMs)
 }

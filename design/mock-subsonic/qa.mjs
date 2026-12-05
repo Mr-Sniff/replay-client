@@ -1279,6 +1279,111 @@ try {
     );
   });
 
+  /* ---------------- handoff / remote control ---------------- */
+  await check('devices sheet lists another session', async () => {
+    const track = (id, title, artist, album, albumId, durationMs) => ({
+      id,
+      title,
+      artist,
+      album,
+      albumId,
+      coverArt: albumId,
+      durationMs,
+      streamUrl: `${SERVER}/rest/stream?u=demo&t=qa&s=qa&v=1.16.1&c=replay-player&f=json&id=${id}`,
+      coverUrl: `${SERVER}/rest/getCoverArt?u=demo&t=qa&s=qa&v=1.16.1&c=replay-player&f=json&id=${albumId}`,
+    });
+    const undertow = track('s-5', 'Undertow', 'Helen Sun', 'Low Tide', 'al-2', 24000);
+    const paperRooms = track('s-6', 'Paper Rooms', 'The Quiet Hours', 'Paper Rooms', 'al-3', 33000);
+
+    // Wait until this browser has published its own session (2 s debounce + request).
+    const deadline = Date.now() + 15000;
+    let selfReady = false;
+    while (Date.now() < deadline) {
+      const body = await (await fetch(`${SERVER}/__mock/sessions`)).json();
+      if ((body.sessions || []).some((session) => session.deviceId === 'mock-self')) {
+        selfReady = true;
+        break;
+      }
+      await page.waitForTimeout(250);
+    }
+    assert(selfReady, 'this browser never published a session to the mock');
+
+    // A fake computer playing Undertow, 8 s in.
+    const injected = await fetch(`${SERVER}/__mock/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'fake-pc',
+        deviceName: 'QA Desktop',
+        kind: 'desktop',
+        playing: true,
+        positionMs: 8000,
+        positionAt: Date.now(),
+        shuffle: false,
+        repeat: 'off',
+        speed: 1,
+        index: 0,
+        current: undertow,
+        queue: [undertow, paperRooms],
+      }),
+    });
+    assert(injected.ok, `mock session injection returned ${injected.status}`);
+
+    // Get some local playback going so the Now playing header is available.
+    await page.click('button[aria-label="Back"]');
+    await settle(300);
+    await page.click(tab('Library'));
+    await page.click(segment('Tracks'));
+    await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.track-hit').first().click();
+    await settle(900);
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+
+    await page.click('button[aria-label="Devices"]');
+    const sheet = page.locator('.sheet-panel[aria-label="Devices"]');
+    await sheet.waitFor({ state: 'visible', timeout: 10000 });
+    const row = sheet.locator('.device-session', { hasText: 'QA Desktop' }).first();
+    await row.waitFor({ state: 'visible', timeout: 10000 });
+    assertIncludes(await row.textContent(), 'Undertow', 'Devices sheet does not show the fake track');
+  });
+
+  await check('continue here takes over the other session', async () => {
+    const sheet = page.locator('.sheet-panel[aria-label="Devices"]');
+    const row = sheet.locator('.device-session', { hasText: 'QA Desktop' }).first();
+    await row.locator('button:has-text("Continue here")').click();
+    await settle(2000);
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    assertIncludes(await npTitle(), 'Undertow', 'takeover did not start the other session track');
+    const position = await seekValue();
+    assert(position >= 3000, `takeover position is ${position} ms, expected the remote position`);
+  });
+
+  await check('remote pause command pauses this device', async () => {
+    const response = await fetch(`${SERVER}/api/sessions/mock-self/commands`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ type: 'pause' }),
+    });
+    assert(response.ok, `queueing the pause command returned ${response.status}`);
+    await page.waitForFunction(
+      () => document.querySelector('button.playbtn')?.getAttribute('aria-label') === 'Play',
+      null,
+      { timeout: 25000 },
+    );
+
+    // Back to Settings for the checks that follow.
+    await page.click('button[aria-label="Close now playing"]');
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+    await page.click(tab('Home'));
+    await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Settings"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
   /* ---------------- stats ---------------- */
   await check('stats overview shows listening time and coverage', async () => {
     await page.click('button[aria-label="Back"]');
@@ -1470,9 +1575,11 @@ try {
     await checkNow.click();
     await settle(1200);
     await page.click(segment('Songs'));
+    // Generous: in the browser the download shares the 6-connections-per-host limit with the
+    // audio stream and the session long-poll on the same mock server.
     await page.locator('.dl-row', { hasText: 'Late Ferry' }).first().waitFor({
       state: 'visible',
-      timeout: 15000,
+      timeout: 40000,
     });
     await page.click('button[aria-label="Back"]');
     await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });

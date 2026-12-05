@@ -191,6 +191,7 @@ class PlaybackService : MediaSessionService() {
 
         restoreSession()
 
+        SessionSync.init(this, this)
         NetworkMonitor.addListener(networkListener)
         ServiceHub.attach(this)
         startTickers()
@@ -298,6 +299,7 @@ class PlaybackService : MediaSessionService() {
 
             emitQueue()
             emitState()
+            SessionSync.requestPublish(this@PlaybackService)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -329,6 +331,7 @@ class PlaybackService : MediaSessionService() {
                 }
             }
             emitState()
+            SessionSync.requestPublish(this@PlaybackService)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -385,6 +388,7 @@ class PlaybackService : MediaSessionService() {
             tracker.onSeek(oldPosition.positionMs, newPosition.positionMs)
             scheduleSessionSave()
             emitState()
+            SessionSync.requestPublish(this@PlaybackService)
         }
 
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -395,6 +399,7 @@ class PlaybackService : MediaSessionService() {
         override fun onRepeatModeChanged(repeatMode: Int) {
             scheduleSessionSave()
             emitState()
+            SessionSync.requestPublish(this@PlaybackService)
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -424,6 +429,7 @@ class PlaybackService : MediaSessionService() {
         refreshRestoredUrls()
         applyReplayGain(lastTrack ?: currentTrack())
         emitState()
+        SessionSync.requestPublish(this)
     }
 
     @OptIn(UnstableApi::class)
@@ -529,6 +535,51 @@ class PlaybackService : MediaSessionService() {
 
     fun toggle() {
         if (player.playWhenReady) pause() else play()
+    }
+
+    /** Execute a one-shot command received over the long-poll (same paths as the UI). */
+    fun handleRemoteCommand(command: JSONObject) {
+        when (command.optString("type", "")) {
+            "play" -> play()
+            "pause" -> pause()
+            "toggle" -> toggle()
+            "next" -> next()
+            "previous" -> previous(false)
+            "seek" -> seekTo(command.optLong("positionMs", 0L))
+            "takeover" -> {
+                // A takeover is recorded as a normal pause, not a special reason.
+                pause()
+                val name = command.optString("byDeviceName", "").ifBlank { "another device" }
+                EventBus.emitToast(JSONObject().put("text", "Continued on $name"))
+            }
+        }
+    }
+
+    /** Copy another device's session here: same queue/index/position, then play as 'remote'. */
+    fun takeover(session: JSONObject) {
+        val array = session.optJSONArray("queue") ?: JSONArray()
+        val items = ArrayList<TrackItem>()
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val item = TrackItem.fromJson(obj)
+            if (item.id.isNotBlank() && item.streamUrl.isNotBlank()) items.add(item)
+        }
+        if (items.isEmpty()) throw IllegalArgumentException("That session has no queue to continue")
+        val index = session.optInt("index", 0).coerceIn(0, items.lastIndex)
+        var position = session.optLong("positionMs", 0L).coerceAtLeast(0L)
+        val duration = session.optJSONObject("current")?.optLong("durationMs", 0L) ?: 0L
+        if (duration > 0L) position = position.coerceAtMost(duration)
+        setQueue(
+            items = items,
+            startIndex = index,
+            startPositionMs = position,
+            shuffle = session.optBoolean("shuffle", false),
+            reason = ReasonStart.REMOTE,
+            context = PlayContext.fromJson(session.optJSONObject("context")),
+        )
+        setRepeat(session.optString("repeat", "off"))
+        val speed = session.optDouble("speed", 1.0)
+        if (!speed.isNaN()) setSpeed(speed.toFloat())
     }
 
     fun next() {
@@ -789,6 +840,7 @@ class PlaybackService : MediaSessionService() {
     fun setSpeed(speed: Float) {
         applySpeed(speed.toDouble())
         emitState()
+        SessionSync.requestPublish(this)
     }
 
     private fun applySpeed(speed: Double) {
@@ -1036,8 +1088,36 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    fun getPlays(limit: Int, beforeStart: String?, sinceStart: String?): List<PlayEvent> {
-        val before = parseIsoUtc(beforeStart)
+    /** Handoff snapshot: what another device needs to continue this queue. */
+    fun sessionJson(): JSONObject {
+        val track = currentTrack()
+        val info = DeviceInfoProvider.get()
+        val order = playOrderIndices()
+        val queue = JSONArray()
+        for (mediaIndex in order) {
+            trackOf(player.getMediaItemAt(mediaIndex))?.let { queue.put(sessionTrackJson(it)) }
+        }
+        return JSONObject().apply {
+            put("deviceName", config.effectiveDeviceName)
+            put("kind", info?.kind ?: "phone")
+            put("playing", player.isPlaying)
+            put("positionMs", positionMs())
+            put("positionAt", System.currentTimeMillis())
+            put("current", track?.let { sessionTrackJson(it) } ?: JSONObject.NULL)
+            put("queue", queue)
+            put("index", if (order.isEmpty()) -1 else playOrderPosition(player.currentMediaItemIndex))
+            put("shuffle", player.shuffleModeEnabled)
+            put("repeat", repeatName(player.repeatMode))
+            put("speed", player.playbackParameters.speed)
+            track?.context?.let { put("context", it.toJson()) }
+        }
+    }
+
+    private fun sessionTrackJson(track: TrackItem): JSONObject = track.toJson().apply {
+        put("coverArt", track.albumId ?: track.id)
+    }
+
+    fun getPlays(limit: Int, beforeStart: String?, sinceStart: String?): List<PlayEvent> {        val before = parseIsoUtc(beforeStart)
         val since = parseIsoUtc(sinceStart)
         val rows = db.getPlays(limit, before, since).toMutableList()
         val live = tracker.snapshot()
@@ -1626,6 +1706,7 @@ class PlaybackService : MediaSessionService() {
         if (!::player.isInitialized) return
         EventBus.emitQueue(queueJson())
         scheduleSessionSave()
+        SessionSync.requestPublish(this)
     }
 
     private fun positionMs(): Long =
@@ -1815,6 +1896,7 @@ class PlaybackService : MediaSessionService() {
         levelsPolling = false
         levelTap.setEnabled(false)
         if (::tracker.isInitialized) tracker.close(ReasonEnd.APPCLOSE)
+        SessionSync.stop()
         NetworkMonitor.removeListener(networkListener)
         if (::session.isInitialized) session.release()
         if (::player.isInitialized) player.release()

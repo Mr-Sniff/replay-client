@@ -1510,6 +1510,47 @@ async function postEvents(options) {
   return { status: response.status, json };
 }
 
+/** Generic Replay API call for sessions/commands; the main process owns the HTTP, so no CORS. */
+async function replayRequest(options) {
+  if (!options || typeof options !== 'object') throw new Error('replayRequest options missing');
+  const server = asHttpUrl(options.server).replace(/\/+$/, '');
+  const token = String(options.token || '').trim();
+  if (!token || token.length > 4096) throw new Error('invalid token');
+  const method = String(options.method || 'GET').toUpperCase();
+  if (!['GET', 'PUT', 'POST', 'DELETE'].includes(method)) throw new Error('invalid method');
+  const path = String(options.path || '');
+  if (!path.startsWith('/api/') || path.includes('//')) throw new Error('invalid path');
+
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/json',
+  };
+  let body;
+  if (method !== 'GET' && method !== 'DELETE' && options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = stringifyJson(options.body, MAX_POST_BYTES, 'request body');
+  }
+
+  const response = await net.fetch(`${server}${path}`, {
+    method,
+    headers,
+    body,
+    // The command long-poll is held for 25 s; leave room for a slow network.
+    signal: AbortSignal.timeout(45_000),
+  });
+
+  const text = await response.text();
+  let json = null;
+  if (text) {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+  }
+  return { status: response.status, json };
+}
+
 async function replayHealthz(rawServer) {
   let server;
   try {
@@ -1582,6 +1623,7 @@ function registerIpc() {
   handle('secrets:info', () => secretsInfo());
 
   handle('replay:post-events', (options) => postEvents(options));
+  handle('replay:request', (options) => replayRequest(options));
   handle('replay:healthz', (server) => replayHealthz(server));
 }
 

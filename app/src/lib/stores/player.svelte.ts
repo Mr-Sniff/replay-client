@@ -8,6 +8,7 @@ import type {
   QueueState,
 } from '../native/player';
 import { downloads } from './downloads.svelte';
+import { toast } from './toast.svelte';
 
 const EMPTY_STATE: PlayerState = {
   playing: false,
@@ -92,6 +93,10 @@ class PlayerStore {
 
     ReplayPlayer.addListener('downloads', ({ track }) => {
       downloads.applyEvent(track);
+    }).catch(() => undefined);
+
+    ReplayPlayer.addListener('toast', ({ text }) => {
+      toast.show(text);
     }).catch(() => undefined);
 
     const syncOnline = () => {
