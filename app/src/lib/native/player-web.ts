@@ -13,6 +13,7 @@ import { clearDiagLines, diagLines, diagLog, stripQuery } from '../diag';
 import { desktopApi, isDesktop } from '../desktop';
 import type { DesktopDownloadedTrack, DesktopPlatformInfo } from '../desktop';
 import type {
+  AppUpdateCheck,
   AudioLevels,
   DeviceInfo,
   DownloadGroup,
@@ -33,6 +34,7 @@ import type {
   RepeatMode,
   ReplayPlayerPlugin,
   SyncStatus,
+  AppUpdateProgress,
   TrackItem,
 } from './player';
 
@@ -2046,6 +2048,26 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     return this.syncNow();
   }
 
+  /**
+   * Browser/desktop fallback: there is nothing to install. Android returns the real check. The page
+   * still shows the current version and a working Check button (QA exercises this).
+   */
+  async checkForUpdate(): Promise<AppUpdateCheck> {
+    return {
+      available: false,
+      current: { versionCode: 0, versionName: '' },
+      reason: 'web',
+    };
+  }
+
+  async downloadUpdate(): Promise<{ state: string }> {
+    throw new Error('App updates are only available in the Android app');
+  }
+
+  async installUpdate(): Promise<{ state: string }> {
+    throw new Error('App updates are only available in the Android app');
+  }
+
   private scheduleSyncAfterClose(): void {
     if (this.syncDebounce) clearTimeout(this.syncDebounce);
     this.syncDebounce = setTimeout(() => {
@@ -2704,6 +2726,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async addListener(
     event: 'sync',
     fn: (s: SyncStatus) => void,
+  ): Promise<PluginListenerHandle>;
+  async addListener(
+    event: 'update',
+    fn: (u: AppUpdateProgress) => void,
   ): Promise<PluginListenerHandle>;
   async addListener(
     event: string,

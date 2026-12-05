@@ -20,6 +20,7 @@ object EventBus {
         fun onNetwork(json: JSONObject) {}
         fun onLevels(json: JSONObject) {}
         fun onSync(json: JSONObject) {}
+        fun onUpdate(json: JSONObject) {}
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -40,6 +41,7 @@ object EventBus {
     fun emitNetwork(json: JSONObject) = dispatch { it.onNetwork(json) }
     fun emitLevels(json: JSONObject) = dispatch { it.onLevels(json) }
     fun emitSync(json: JSONObject) = dispatch { it.onSync(json) }
+    fun emitUpdate(json: JSONObject) = dispatch { it.onUpdate(json) }
 
     private fun dispatch(block: (Listener) -> Unit) {
         if (listeners.isEmpty()) return

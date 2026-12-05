@@ -1507,6 +1507,19 @@ try {
     await settle(400);
   });
 
+  await check('app updates card shows version and checks', async () => {
+    // The web fallback never offers an update, but the card and the Check button must work.
+    const card = page.locator('.settings-card').filter({ hasText: 'App updates' }).first();
+    await card.waitFor({ state: 'visible', timeout: 10000 });
+    const version = ((await card.locator('.app-update-version').textContent()) ?? '').trim();
+    assert(/\d+\.\d+/.test(version), `app updates card has no version: "${version}"`);
+    await card.locator('.app-update-check').click();
+    await settle(800);
+    const status = ((await card.locator('.app-update-status').textContent()) ?? '').trim();
+    assert(status.length > 0, 'app update check left no status text');
+    assert(!/could not check|error/i.test(status), `app update check failed: ${status}`);
+  });
+
   await check('device name saves', async () => {
     await page.fill('#device-name', 'QA phone');
     await page.locator('#device-name').blur();
@@ -1515,7 +1528,7 @@ try {
   });
 
   await check('pending scrobbles check', async () => {
-    await page.click('button:has-text("Check")');
+    await page.getByRole('button', { name: 'Check', exact: true }).click();
     await settle(400);
   });
 

@@ -77,6 +77,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
             send("state", service.stateJson())
             send("queue", service.queueJson())
         }
+        // Finish an install that was waiting for the "install unknown apps" permission screen.
+        AppUpdater.resumePending(context.applicationContext) { json -> send("update", json) }
     }
 
     override fun handleOnDestroy() {
@@ -97,6 +99,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun onNetwork(json: JSONObject) = send("network", json)
     override fun onLevels(json: JSONObject) = send("levels", json)
     override fun onSync(json: JSONObject) = send("sync", json)
+    override fun onUpdate(json: JSONObject) = send("update", json)
 
     private fun send(eventName: String, json: JSONObject) {
         if (!foreground && (eventName == "state" || eventName == "levels")) return
@@ -534,6 +537,78 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
         EventUploader.retryRejected(onDone = { status ->
             resolveJson(call, status.toJson())
         })
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* App updates                                                            */
+    /* --------------------------------------------------------------------- */
+
+    @PluginMethod
+    fun checkForUpdate(call: PluginCall) {
+        logCall("checkForUpdate")
+        val server = ReplaySyncStore.load(context).server
+        if (server.isBlank()) {
+            try {
+                val current = AppUpdater.current(context)
+                resolveJson(
+                    call,
+                    JSONObject()
+                        .put("available", false)
+                        .put("reason", "no-server")
+                        .put(
+                            "current",
+                            JSONObject()
+                                .put("versionCode", current.versionCode)
+                                .put("versionName", current.versionName),
+                        )
+                )
+            } catch (e: Exception) {
+                rejectCall(call, e.message ?: "Could not read the app version")
+            }
+            return
+        }
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { AppUpdater.check(context, server) }
+                resolveJson(call, result)
+            } catch (e: Exception) {
+                rejectCall(call, e.message ?: "Could not check for updates")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun downloadUpdate(call: PluginCall) {
+        logCall("downloadUpdate")
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    AppUpdater.download(context.applicationContext) { state ->
+                        EventBus.emitUpdate(state)
+                    }
+                }
+                resolveJson(call, JSONObject().put("state", "ready"))
+            } catch (e: Exception) {
+                rejectCall(call, e.message ?: "Could not download the update")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun installUpdate(call: PluginCall) {
+        logCall("installUpdate")
+        try {
+            val state = AppUpdater.install(context.applicationContext)
+            EventBus.emitUpdate(JSONObject().put("state", state))
+            resolveJson(call, JSONObject().put("state", state))
+        } catch (e: Exception) {
+            EventBus.emitUpdate(
+                JSONObject()
+                    .put("state", "error")
+                    .put("error", e.message ?: "Could not install the update")
+            )
+            rejectCall(call, e.message ?: "Could not install the update")
+        }
     }
 
     /* --------------------------------------------------------------------- */

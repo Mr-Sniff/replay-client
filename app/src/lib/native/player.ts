@@ -108,6 +108,44 @@ export interface SyncStatus {
   lastError: string | null;   // last upload/health error, null after a successful sync
 }
 
+/* ---------- app updates (Android self-update through the Replay server) ---------- */
+
+export interface AppVersion {
+  versionCode: number;
+  versionName: string;
+}
+
+export interface AppUpdateInfo {
+  versionCode: number;
+  versionName: string;
+  size?: number;              // APK bytes
+  notes?: string;             // optional release note from the build script
+}
+
+export interface AppUpdateCheck {
+  available: boolean;
+  current: AppVersion;        // installed version (Android: PackageManager)
+  latest?: AppUpdateInfo;     // present when available
+  reason?: 'no-server' | 'unpublished' | 'web' | 'invalid' | string;
+}
+
+export type AppUpdateState =
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'needsPermission'
+  | 'error';
+
+/** Progress of downloadUpdate(), from the 'update' event stream. */
+export interface AppUpdateProgress {
+  state: AppUpdateState;
+  progress?: number;          // 0..1
+  bytes?: number;
+  total?: number;
+  error?: string;
+}
+
 /* ---------- queue and playback ---------- */
 
 export interface TrackItem {
@@ -345,6 +383,24 @@ export interface ReplayPlayerPlugin {
   /** Clear rejection marks and upload those records again. */
   retryRejected(): Promise<SyncStatus>;
 
+  /**
+   * Compare the installed Android app with the build published by the Replay server
+   * (GET /api/app/android). {available:false, reason:'no-server'} when Settings → Replay has no
+   * server. Never installs anything.
+   */
+  checkForUpdate(): Promise<AppUpdateCheck>;
+  /**
+   * Download the release found by checkForUpdate() into the app cache, verify its SHA-256 and
+   * resolve once it is ready. Progress arrives as 'update' events.
+   */
+  downloadUpdate(): Promise<{ state: string }>;
+  /**
+   * Open the system installer. On Android 8+ without the "install unknown apps" permission this
+   * opens the per-app Settings screen and resolves {state:'needsPermission'}; the install resumes
+   * on the next app resume.
+   */
+  installUpdate(): Promise<{ state: string }>;
+
   download(opts: { items: TrackItem[]; group: DownloadGroup }): Promise<void>;
   getDownloads(): Promise<{ tracks: DownloadedTrack[]; usedBytes: number; freeBytes: number }>;
   deleteDownloads(opts: { ids: string[] }): Promise<void>;
@@ -375,6 +431,8 @@ export interface ReplayPlayerPlugin {
   addListener(event: 'network', fn: (n: NetworkState) => void): Promise<PluginListenerHandle>;
   /** 'sync': Replay upload status changed (counts, last error, last sync). */
   addListener(event: 'sync', fn: (s: SyncStatus) => void): Promise<PluginListenerHandle>;
+  /** 'update': download/verify/install progress of the self-update. */
+  addListener(event: 'update', fn: (u: AppUpdateProgress) => void): Promise<PluginListenerHandle>;
 
   /** Native diagnostics ring buffer (last 300 lines, newest last). */
   getDiagnostics(): Promise<{ lines: string[] }>;
@@ -407,6 +465,7 @@ const LOGGED_METHODS = new Set<string>([
   'setSpeed', 'setSleepTimer', 'extendSleepTimer', 'cancelSleepTimer',
   'getState', 'getQueue', 'getPlays', 'deletePlay', 'clearPlays', 'getScrobbleQueue',
   'setLyricsVisible', 'noteRating', 'setReplayConfig', 'syncNow', 'getSyncStatus', 'retryRejected',
+  'checkForUpdate', 'downloadUpdate', 'installUpdate',
   'download',
   'getDownloads', 'deleteDownloads', 'deleteAllDownloads', 'setDownloadSettings',
   'getDownloadSettings', 'getNetwork', 'getImageColors', 'setVisualizer', 'addListener',

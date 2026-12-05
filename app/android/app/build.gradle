@@ -7,14 +7,19 @@ def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
+// Set by scripts/build-apk.sh (-PreplayVersionCode / -PreplayVersionName). The fallbacks keep a
+// plain ./gradlew assembleDebug working.
+def replayVersionCode = (project.findProperty('replayVersionCode') ?: '1').toString().toInteger()
+def replayVersionName = (project.findProperty('replayVersionName') ?: '1.0').toString()
+
 android {
     namespace = "dev.replay.player"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "dev.replay.player"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode replayVersionCode
+        versionName replayVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

@@ -8,6 +8,7 @@
   import { player } from './lib/stores/player.svelte';
   import { downloads } from './lib/stores/downloads.svelte';
   import { autoDownload } from './lib/stores/auto-download.svelte';
+  import { updates } from './lib/stores/updates.svelte';
   import { plays } from './lib/stores/plays.svelte';
   import { libraryData } from './lib/stores/library-data.svelte';
   import { ui, type NavDirection } from './lib/stores/ui.svelte';
@@ -40,6 +41,7 @@
   import SongMenu from './lib/components/SongMenu.svelte';
   import PlaylistMembershipSheet from './lib/components/PlaylistMembershipSheet.svelte';
   import Toasts from './lib/components/Toasts.svelte';
+  import AppUpdateBanner from './lib/components/AppUpdateBanner.svelte';
 
   let booted = $state(false);
 
@@ -146,6 +148,8 @@
       await downloads.init();
       await autoDownload.init();
       await player.init();
+      await updates.init();
+      void updates.checkOnStart();
     } finally {
       booted = true;
     }
@@ -165,7 +169,9 @@
     const session = auth.session;
     if (!booted || !ready || !session) return;
     void revision;
-    void applyPlayerConfig().catch((err) => toast.error(friendlyError(err)));
+    void applyPlayerConfig()
+      .then(() => updates.checkOnStart())
+      .catch((err) => toast.error(friendlyError(err)));
   });
 
   // Switching accounts must not show the previous server's library.
@@ -289,4 +295,5 @@
     <PlaylistMembershipSheet />
   </div>
   <Toasts />
+  <AppUpdateBanner />
 {/if}
