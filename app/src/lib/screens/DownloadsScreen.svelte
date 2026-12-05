@@ -567,28 +567,30 @@
     </div>
   {/if}
 
-  <Sheet open={adding} title="Follow playlists" onclose={() => (adding = false)}>
-    {#if loadingPlaylists}
-      <div class="loading-row"><span class="spinner"></span> Reading playlists…</div>
-    {:else if playlists.length === 0}
-      <div class="empty"><Icon name="queue" size={22} /><p>No playlists on the server.</p></div>
-    {:else}
-      <div class="menu-actions">
-        {#each playlists as playlist (playlist.id)}
-          {@const following = autoDownload.isFollowing('playlist', playlist.id)}
-          <button
-            class="pl-row"
-            disabled={following}
-            onclick={() => pickPlaylist(playlist)}
-          >
-            <span class="grow">{playlist.name}</span>
-            <span class="count">
-              {playlist.songCount ?? 0} {plural(playlist.songCount ?? 0, 'song')}
-            </span>
-            <Icon name={following ? 'check' : 'plus'} size={16} />
-          </button>
-        {/each}
-      </div>
-    {/if}
-  </Sheet>
 </main>
+
+<!-- Outside <main>: the screen scrolls, and a sheet inside it would scroll out of view. -->
+<Sheet open={adding} title="Follow playlists" onclose={() => (adding = false)}>
+  {#if loadingPlaylists}
+    <div class="loading-row"><span class="spinner"></span> Reading playlists…</div>
+  {:else if playlists.length === 0}
+    <div class="empty"><Icon name="queue" size={22} /><p>No playlists on the server.</p></div>
+  {:else}
+    <div class="menu-actions">
+      {#each playlists as playlist (playlist.id)}
+        {@const following = autoDownload.isFollowing('playlist', playlist.id)}
+        <button
+          class="pl-row"
+          disabled={following}
+          onclick={() => pickPlaylist(playlist)}
+        >
+          <span class="grow">{playlist.name}</span>
+          <span class="count">
+            {playlist.songCount ?? 0} {plural(playlist.songCount ?? 0, 'song')}
+          </span>
+          <Icon name={following ? 'check' : 'plus'} size={16} />
+        </button>
+      {/each}
+    </div>
+  {/if}
+</Sheet>
