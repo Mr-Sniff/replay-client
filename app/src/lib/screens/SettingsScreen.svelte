@@ -11,6 +11,8 @@
   import { toast } from '../stores/toast.svelte';
   import { friendlyError } from '../api/subsonic';
   import { formatBytes, plural } from '../format';
+  import { desktopApi, isDesktop } from '../desktop';
+  import type { DesktopPlatformInfo } from '../desktop';
   import Icon from '../components/Icon.svelte';
 
   let pending = $state(0);
@@ -19,14 +21,30 @@
   let replayToken = $state(settings.s.replayToken);
   let sync = $state<SyncStatus | null>(null);
   let syncing = $state(false);
+  let desktopInfo = $state<DesktopPlatformInfo | null>(null);
   let removeSyncListener: (() => void) | undefined;
 
   const session = $derived(auth.session);
+  const dataPath = $derived(
+    !desktopInfo
+      ? 'the app data folder'
+      : desktopInfo.platform === 'win32'
+        ? '%APPDATA%\\Replay Player\\'
+        : desktopInfo.platform === 'darwin'
+          ? '~/Library/Application Support/Replay Player/'
+          : '~/.config/Replay Player/',
+  );
 
   onMount(() => {
     void loadPending();
     void downloads.refresh();
     void loadSync();
+    if (isDesktop && desktopApi) {
+      void desktopApi
+        .platformInfo()
+        .then((info) => (desktopInfo = info))
+        .catch(() => undefined);
+    }
     ReplayPlayer.addListener('sync', (status) => {
       sync = status;
     })
@@ -140,6 +158,16 @@
     }
   }
 
+  async function toggleCloseToTray(): Promise<void> {
+    const next = !settings.s.closeToTray;
+    await settings.patch({ closeToTray: next });
+    try {
+      await desktopApi?.setCloseToTray(next);
+    } catch {
+      // the switch still drives this session
+    }
+  }
+
   async function logout(): Promise<void> {
     if (!confirm('Log out? The listening log stays on this device.')) return;
     try {
@@ -197,6 +225,46 @@
     </p>
     <button class="text-btn danger" onclick={logout}>Log out</button>
   </section>
+
+  {#if isDesktop}
+    <section class="settings-card">
+      <h2 class="h2">Desktop</h2>
+      <div class="setting-row">
+        <span class="setting-name">Close to tray</span>
+        <button
+          class="switch"
+          class:on={settings.s.closeToTray}
+          role="switch"
+          aria-checked={settings.s.closeToTray}
+          aria-label="Close to tray"
+          onclick={toggleCloseToTray}
+        >
+          <span></span>
+        </button>
+      </div>
+      <p class="setting-note">
+        Closing the window keeps playback running in the tray. Turn this off to quit with the
+        window.
+      </p>
+      {#if desktopInfo}
+        <div class="setting-row">
+          <span class="setting-name">This machine</span>
+          <span class="setting-value">
+            {desktopInfo.kind === 'laptop' ? 'Laptop' : 'Desktop'} · {desktopInfo.model || 'PC'}
+            {#if desktopInfo.osRelease}· {desktopInfo.osRelease}{/if}
+          </span>
+        </div>
+      {/if}
+      <div class="setting-row">
+        <span class="setting-name">Data location</span>
+        <span class="setting-value mono">{dataPath}</span>
+      </div>
+      <p class="setting-note">
+        Play records, settings, downloads (<code>library/</code>) and the encrypted Replay token
+        live there. The Replay token is never written to localStorage.
+      </p>
+    </section>
+  {/if}
 
   <section class="settings-card">
     <h2 class="h2">Playback</h2>

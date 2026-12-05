@@ -18,6 +18,10 @@ export type Route =
   | { kind: 'downloads' };
 
 export type LibrarySegment = 'playlists' | 'albums' | 'artists' | 'tracks';
+export type NowTab = 'info' | 'playback' | 'lyrics' | 'queue';
+export type ActivityView = 'stats' | 'log';
+
+const SIDEBAR_KEY = 'rp.desktopSidebar.v1';
 
 export function hrefFor(route: Route): string {
   switch (route.kind) {
@@ -99,6 +103,24 @@ interface HistoryState {
 
 export type NavDirection = 'push' | 'back' | 'tab';
 
+function loadSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function loadActivityView(): ActivityView {
+  try {
+    const saved = localStorage.getItem('rp.activityView.v1');
+    if (saved === 'stats' || saved === 'log') return saved;
+  } catch {
+    // default
+  }
+  return 'stats';
+}
+
 class UiStore {
   route = $state<Route>({ kind: 'tab', tab: 'home' });
   /** The last tab the user was on; detail pages keep it highlighted in the dock. */
@@ -111,6 +133,12 @@ class UiStore {
   librarySegment = $state<LibrarySegment>('playlists');
   /** Restored after returning from an album/artist/playlist page. */
   libraryScroll = 0;
+  /** Desktop sidebar state; remembered in localStorage (a per-view convenience). */
+  sidebarCollapsed = $state<boolean>(loadSidebarCollapsed());
+  /** Which Activity segment the sidebar asked for; ActivityScreen follows it. */
+  activityView = $state<ActivityView>(loadActivityView());
+  /** Tab Now playing should open on when it is shown from the desktop player bar. */
+  nowTabRequest = $state<NowTab | null>(null);
 
   private started = false;
   private depth = 0;
@@ -252,10 +280,36 @@ class UiStore {
     this.navigate({ kind: 'downloads' });
   }
 
-  openNowPlaying(): void {
+  setActivityView(view: ActivityView): void {
+    this.activityView = view;
+    try {
+      localStorage.setItem('rp.activityView.v1', view);
+    } catch {
+      // session only
+    }
+  }
+
+  toggleSidebar(): void {
+    this.sidebarCollapsed = !this.sidebarCollapsed;
+    try {
+      localStorage.setItem(SIDEBAR_KEY, this.sidebarCollapsed ? '1' : '0');
+    } catch {
+      // session only
+    }
+  }
+
+  openNowPlaying(tab?: NowTab): void {
     if (this.nowOpen) return;
+    if (tab) this.nowTabRequest = tab;
     this.nowOpen = true;
     window.history.pushState({ rp: plainRoute(this.route), now: true }, '', '#/now');
+  }
+
+  /** Read and clear the tab the desktop player bar asked Now playing to open on. */
+  takeNowTab(): NowTab | null {
+    const tab = this.nowTabRequest;
+    this.nowTabRequest = null;
+    return tab;
   }
 
   closeNow(): void {

@@ -7,6 +7,9 @@
  *
  * The script records failures instead of stopping, prints a summary, saves screenshots for failed
  * steps under /tmp/opencode/qa-shots and dumps the in-app diagnostics to /tmp/opencode/diagnostics.txt.
+ *
+ * A final block re-runs the app at 1366×800 with a stub `window.replayDesktop` bridge to check the
+ * desktop shell (sidebar, player bar, Now playing panel, downloads, mediaSession).
  */
 
 import { chromium } from 'playwright-core';
@@ -66,7 +69,7 @@ const context = await browser.newContext({
   isMobile: true,
   permissions: ['clipboard-read', 'clipboard-write'],
 });
-const page = await context.newPage();
+let page = await context.newPage();
 page.setDefaultTimeout(8000);
 page.on('console', (msg) => {
   const line = `[console.${msg.type()}] ${msg.text()}`;
@@ -1479,6 +1482,262 @@ try {
   } catch (error) {
     console.log('could not dump diagnostics:', error instanceof Error ? error.message : error);
   }
+
+  writeFileSync('/tmp/opencode/qa-console.txt', consoleLines.join('\n'));
+
+  /* ---------------- desktop shell (stub bridge) ---------------- */
+  const desktopContext = await browser.newContext({
+    viewport: { width: 1366, height: 800 },
+    deviceScaleFactor: 1,
+    hasTouch: false,
+  });
+  await desktopContext.addInitScript(() => {
+    const kv = new Map();
+    const secrets = new Map();
+    const records = [];
+    const downloads = new Map();
+    const downloadListeners = new Set();
+    const emitDownload = (payload) => {
+      for (const listener of downloadListeners) {
+        try {
+          listener(payload);
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+    window.replayDesktop = {
+      isDesktop: true,
+      platformInfo: async () => ({
+        platform: 'linux',
+        arch: 'x64',
+        version: '1.0.0',
+        osRelease: '6.8.0-qa',
+        model: 'QA Desktop',
+        kind: 'desktop',
+      }),
+      setTitle: async () => true,
+      openExternal: async () => true,
+      setCloseToTray: async () => true,
+      download: async (options) => {
+        const ext = options.ext || 'mp3';
+        const entry = {
+          id: options.id,
+          path: `media://library/${options.id}.${ext}`,
+          coverPath: options.coverUrl ? `media://library/${options.id}.cover.jpg` : null,
+          size: 2048,
+          addedAt: new Date().toISOString(),
+          ext,
+          meta: options.meta || {},
+          status: 'done',
+        };
+        setTimeout(() => {
+          emitDownload({ id: options.id, bytes: 1024, total: 2048, state: 'downloading' });
+        }, 10);
+        setTimeout(() => {
+          downloads.set(options.id, entry);
+          emitDownload({
+            id: options.id,
+            bytes: 2048,
+            total: 2048,
+            state: 'done',
+            path: entry.path,
+            coverPath: entry.coverPath ?? undefined,
+            size: entry.size,
+          });
+        }, 40);
+        return { id: options.id, state: 'queued' };
+      },
+      cancelDownload: async (id) => {
+        emitDownload({ id, bytes: 0, total: 0, state: 'cancelled' });
+        return true;
+      },
+      deleteDownloads: async (ids) => {
+        for (const id of ids) {
+          downloads.delete(id);
+          emitDownload({ id, bytes: 0, total: 0, state: 'deleted' });
+        }
+        return { removed: ids.length };
+      },
+      listDownloads: async () => [...downloads.values()],
+      downloadUsage: async () => ({
+        usedBytes: [...downloads.values()].reduce((sum, entry) => sum + entry.size, 0),
+        freeBytes: 100000000,
+      }),
+      onDownloadProgress: (callback) => {
+        downloadListeners.add(callback);
+        return () => downloadListeners.delete(callback);
+      },
+      kvGet: async (key) => (kv.has(key) ? kv.get(key) : null),
+      kvSet: async (key, value) => {
+        kv.set(key, value);
+        return true;
+      },
+      kvDelete: async (key) => {
+        kv.delete(key);
+        return true;
+      },
+      appendRecord: async (record) => {
+        const at = records.findIndex((entry) => entry.id === record.id);
+        if (at >= 0) records[at] = record;
+        else records.push(record);
+        return record;
+      },
+      updateRecord: async (id, patch) => {
+        const at = records.findIndex((entry) => entry.id === id);
+        if (at < 0) return null;
+        records[at] = { ...records[at], ...patch, id };
+        return records[at];
+      },
+      listRecords: async (options = {}) => {
+        const limit = options.limit ?? 200;
+        return records
+          .slice()
+          .sort((a, b) => String(b.start).localeCompare(String(a.start)))
+          .slice(0, limit);
+      },
+      markUploaded: async (ids) => {
+        let updated = 0;
+        for (const id of ids) {
+          const at = records.findIndex((entry) => entry.id === id);
+          if (at >= 0) {
+            records[at] = { ...records[at], localSynced: true };
+            delete records[at].localUploadError;
+            updated++;
+          }
+        }
+        return { updated };
+      },
+      secretSet: async (name, value) => {
+        secrets.set(name, value);
+        return { encrypted: false };
+      },
+      secretGet: async (name) => secrets.get(name) ?? null,
+      secretsInfo: async () => ({ encrypted: false }),
+      postEvents: async () => ({ status: 200, json: { accepted: 0, duplicates: 0, rejected: [] } }),
+      healthz: async () => ({ status: 404, ok: false }),
+      onMediaKey: () => () => undefined,
+      onTrayAction: () => () => undefined,
+    };
+  });
+  const desktopPage = await desktopContext.newPage();
+  desktopPage.setDefaultTimeout(8000);
+  desktopPage.on('pageerror', (error) => console.log(`[desktop pageerror] ${error.message}`));
+  desktopPage.on('dialog', (dialog) => void dialog.accept());
+  page = desktopPage;
+
+  await page.goto(APP, { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => localStorage.clear());
+  await page.reload({ waitUntil: 'domcontentloaded' });
+
+  await check('desktop shell: sidebar and player bar render', async () => {
+    await page.locator('.login-form').waitFor({ state: 'visible', timeout: 10000 });
+    await page.fill('input[autocomplete="url"]', SERVER);
+    await page.fill('input[autocomplete="username"]', 'demo');
+    await page.fill('input[autocomplete="current-password"]', 'hunter2');
+    await page.click('button[type="submit"]');
+    await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 15000 });
+    assert(await page.locator('.app-shell.desktop').isVisible(), 'desktop layout class missing');
+    assert(await page.locator('nav.desktop-sidebar').isVisible(), 'sidebar missing');
+    assert(await page.locator('.desktop-player').isVisible(), 'player bar missing');
+  });
+
+  await check('desktop layout: sidebar opens Library and plays a row', async () => {
+    await page.click('nav.desktop-sidebar .side-item:has-text("Library")');
+    await page.locator('main.screen.active').last().waitFor({ state: 'visible' });
+    await settle(400);
+    await page.click(segment('Tracks'));
+    await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 15000 });
+    const title = ((await page.locator('.track-hit .track-title').first().textContent()) ?? '').trim();
+    await page.locator('.track-hit').first().click();
+    await page.waitForFunction(
+      () => {
+        const text = document.querySelector('.desktop-player .dp-title')?.textContent ?? '';
+        return text.trim().length > 0 && text.trim() !== 'Nothing playing';
+      },
+      null,
+      { timeout: 10000 },
+    );
+    assert(
+      (await page.locator('.desktop-player .dp-title').textContent()).includes(title),
+      'player bar did not show the played track',
+    );
+  });
+
+  await check('desktop layout: player bar play/pause works', async () => {
+    const button = page.locator('.desktop-player .dp-play');
+    await page.waitForFunction(
+      () => document.querySelector('.desktop-player .dp-play')?.getAttribute('aria-label') === 'Pause',
+      null,
+      { timeout: 10000 },
+    );
+    await button.click();
+    await page.waitForFunction(
+      () => document.querySelector('.desktop-player .dp-play')?.getAttribute('aria-label') === 'Play',
+      null,
+      { timeout: 5000 },
+    );
+    await button.click();
+    await page.waitForFunction(
+      () => document.querySelector('.desktop-player .dp-play')?.getAttribute('aria-label') === 'Pause',
+      null,
+      { timeout: 5000 },
+    );
+  });
+
+  await check('desktop layout: mediaSession metadata is set', async () => {
+    const metadata = await page.evaluate(() => {
+      const data = navigator.mediaSession?.metadata;
+      return data ? { title: data.title, artist: data.artist, album: data.album } : null;
+    });
+    assert(metadata && metadata.title, 'mediaSession metadata has no title');
+    assert(metadata.artist, 'mediaSession metadata has no artist');
+  });
+
+  await check('desktop layout: Now playing uses a right-side panel', async () => {
+    await page.click('.desktop-player .dp-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    assert(await page.locator('.np-tabs').isVisible(), 'details tabs are not visible');
+    const box = await page.locator('.now-panel').boundingBox();
+    assert(box, 'now playing panel has no box');
+    assert(box.width >= 340 && box.width <= 420, `panel width is ${box.width}, expected ~380`);
+    assert(box.x > 800, `panel is not on the right (x=${box.x})`);
+    assert(await page.locator('.now-art').isVisible(), 'cover is not visible');
+    await page.keyboard.press('Escape');
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+    assert(await page.locator('.desktop-player').isVisible(), 'player bar disappeared after closing Now playing');
+  });
+
+  await check('desktop layout: download through the bridge appears in Downloads', async () => {
+    await closeSheets();
+    const row = page.locator('.track-hit').first();
+    await row.click({ button: 'right' });
+    await page.locator('.sheet-wrap.open .sheet-panel').waitFor({ state: 'visible', timeout: 5000 });
+    await page.click('.menu-actions button:has-text("Download")');
+    await settle(400);
+    await page.click('nav.desktop-sidebar .side-item:has-text("Downloads")');
+    await page.locator('.dl-summary').waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForFunction(
+      () => document.querySelectorAll('.dl-row').length > 0,
+      null,
+      { timeout: 10000 },
+    );
+    const title = ((await page.locator('.dl-row .track-title').first().textContent()) ?? '').trim();
+    assert(title.length > 0, 'downloaded row has no title');
+  });
+
+  await check('desktop layout: "/" focuses search', async () => {
+    await page.evaluate(() => {
+      const active = document.activeElement;
+      if (active && active.blur) active.blur();
+    });
+    await page.keyboard.press('/');
+    await page.waitForFunction(
+      () => document.activeElement?.classList.contains('search-input'),
+      null,
+      { timeout: 5000 },
+    );
+  });
 
   writeFileSync('/tmp/opencode/qa-console.txt', consoleLines.join('\n'));
 } finally {

@@ -1,10 +1,13 @@
-/** User settings, persisted with @capacitor/preferences. */
+/** User settings, persisted with @capacitor/preferences (kv + secret in the desktop shell). */
 
 import { Preferences } from '@capacitor/preferences';
 import type { NetworkState } from '../native/player';
 import type { TranscodeFormat } from '../api/subsonic';
+import { desktopApi, isDesktop } from '../desktop';
 
 const SETTINGS_KEY = 'rp.settings.v1';
+/** Replay token: never localStorage in the desktop shell. Same name the player uses. */
+const REPLAY_TOKEN_SECRET = 'replay.token';
 
 export interface Settings {
   replayGain: 'off' | 'track' | 'album';
@@ -37,6 +40,10 @@ export interface Settings {
   replaySendOutputNames: boolean;
   /** Send the device model with play records. */
   replaySendModel: boolean;
+  /** Desktop: close the window to the tray instead of quitting. */
+  closeToTray: boolean;
+  /** Desktop: HTML audio volume, 0..1 (also applied on the web build). */
+  volume: number;
 }
 
 export function defaultSettings(): Settings {
@@ -61,6 +68,8 @@ export function defaultSettings(): Settings {
     replayToken: '',
     replaySendOutputNames: true,
     replaySendModel: true,
+    closeToTray: false,
+    volume: 1,
   };
 }
 
@@ -81,6 +90,25 @@ class SettingsStore {
   rev = $state(0);
 
   async init(): Promise<void> {
+    if (isDesktop && desktopApi) {
+      try {
+        const saved = (await desktopApi.kvGet(SETTINGS_KEY)) as Partial<Settings> | null;
+        if (saved) {
+          // The token is not part of the kv document; it lives in the encrypted secret store.
+          const rest: Partial<Settings> = { ...saved };
+          delete rest.replayToken;
+          this.s = { ...defaultSettings(), ...rest };
+        }
+        const token = await desktopApi.secretGet(REPLAY_TOKEN_SECRET);
+        this.s = { ...this.s, replayToken: token ?? '' };
+        // Let the main process follow the renderer's saved preference (it owns the window close).
+        void desktopApi.setCloseToTray(this.s.closeToTray).catch(() => undefined);
+      } catch {
+        // keep defaults
+      }
+      this.ready = true;
+      return;
+    }
     try {
       const { value } = await Preferences.get({ key: SETTINGS_KEY });
       if (value) {
@@ -96,6 +124,18 @@ class SettingsStore {
   async patch(partial: Partial<Settings>): Promise<void> {
     this.s = { ...this.s, ...partial };
     this.rev += 1;
+    if (isDesktop && desktopApi) {
+      const rest: Settings = { ...this.s, replayToken: '' };
+      try {
+        await desktopApi.kvSet(SETTINGS_KEY, rest);
+        if (partial.replayToken !== undefined) {
+          await desktopApi.secretSet(REPLAY_TOKEN_SECRET, this.s.replayToken);
+        }
+      } catch {
+        // best effort; the in-memory value still drives this session
+      }
+      return;
+    }
     try {
       await Preferences.set({ key: SETTINGS_KEY, value: JSON.stringify(this.s) });
     } catch {

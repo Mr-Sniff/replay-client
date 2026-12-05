@@ -7,7 +7,12 @@
  * right (revealed by a left swipe). Releasing past the threshold (35% of the row width, at most
  * 96px) runs the callback, then the row springs back. Any swipe swallows the click that follows, so
  * the row does not also play the song.
+ *
+ * The desktop shell is pointer-first: gestures stay on touch, and its song menu covers Play next and
+ * Playlists instead.
  */
+
+import { isDesktop } from '../desktop';
 
 export interface SwipeParams {
   onRight?: () => void;
@@ -154,6 +159,7 @@ export function swipe(node: HTMLElement, params: SwipeParams) {
   }
 
   function down(event: PointerEvent): void {
+    if (isDesktop) return;
     if (options.disabled || pointerId !== null || !event.isPrimary || event.button !== 0) return;
     if ((event.target as HTMLElement | null)?.closest('input, textarea, select')) return;
     stopReset();

@@ -7,8 +7,11 @@
   import { player } from '../stores/player.svelte';
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { isDesktop } from '../desktop';
   import { settings } from '../stores/settings.svelte';
+  import { downloads, downloadCover } from '../stores/downloads.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
+  import { playlistManager } from '../stores/playlist-manager.svelte';
   import { toast } from '../stores/toast.svelte';
   import { registerBack } from '../stores/back.svelte';
   import { songFromTrack } from '../play';
@@ -42,7 +45,7 @@
   let matrix: DotMatrix | null = null;
   let panel = $state<HTMLDivElement | null>(null);
   let npBody = $state<HTMLDivElement | null>(null);
-  let sheetOpen = $state(false);
+  let sheetOpen = $state(isDesktop);
   let tab = $state<NowTab>('info');
   let lyricsFullscreen = $state(false);
   let heroWantsLevels = false;
@@ -138,7 +141,9 @@
   const crossfade = $derived(settings.s.crossfadeSeconds ?? 0);
   const gapless = $derived(crossfade <= 0);
   const coverUrl = $derived(
-    current?.coverUrl || coverArt(current?.albumId ?? current?.id, 800),
+    (isDesktop && current ? downloadCover(downloads.byId(current.id)) : '') ||
+      current?.coverUrl ||
+      coverArt(current?.albumId ?? current?.id, 800),
   );
   const dotCount = 32;
   const litDots = $derived(duration ? Math.round((position / duration) * dotCount) : 0);
@@ -203,6 +208,12 @@
 
   onMount(() => {
     levels.init();
+    // The desktop player bar can request Lyrics or Queue before this overlay exists.
+    const requested = ui.takeNowTab();
+    if (requested) {
+      tab = requested;
+      if (isDesktop) sheetOpen = true;
+    }
     const nowTimer = setInterval(() => (now = Date.now()), 500);
     if (canvas) {
       matrix = new DotMatrix({
@@ -549,6 +560,13 @@
     if (event.key !== 'Escape') return;
     // The full-screen lyrics overlay listens for Escape itself and closes first.
     if (lyricsFullscreen) return;
+    // On desktop the details panel is a permanent column, so Escape always leaves the view;
+    // an open action sheet closes first (its own handler).
+    if (isDesktop) {
+      if (songMenu.song || playlistManager.song) return;
+      ui.closeNow();
+      return;
+    }
     if (sheetOpen) setSheet(false);
     else ui.closeNow();
   }

@@ -43,21 +43,11 @@
   ];
   const VIEW_KEY = 'rp.activityView.v1';
 
-  function loadView(): ActivityView {
-    try {
-      const saved = localStorage.getItem(VIEW_KEY);
-      if (saved === 'stats' || saved === 'log') return saved;
-    } catch {
-      // session only
-    }
-    return 'stats';
-  }
-
-  let view = $state<ActivityView>(loadView());
+  const view = $derived(ui.activityView);
 
   function setView(value: string): void {
     if (value !== 'stats' && value !== 'log') return;
-    view = value;
+    ui.setActivityView(value);
     try {
       localStorage.setItem(VIEW_KEY, value);
     } catch {

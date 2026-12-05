@@ -1,7 +1,8 @@
 /**
  * Auto-download: followed playlists, albums and artists.
  *
- * The followed list lives in Capacitor Preferences (localStorage in the browser). A check fetches
+ * The followed list lives in Capacitor Preferences (localStorage in the browser) and in the
+ * desktop shell's kv store. A check fetches
  * each source from the server, compares its songs with what the download manager already has and
  * queues the missing ones. Checks run when the app starts, when it returns to the foreground and at
  * most every 30 minutes; "Check now" in the download manager forces one.
@@ -16,6 +17,7 @@ import { ReplayPlayer } from '../native/player';
 import { auth } from './auth.svelte';
 import { downloads } from './downloads.svelte';
 import { settings } from './settings.svelte';
+import { desktopApi, isDesktop } from '../desktop';
 import { removeDownloads, tracksOf } from '../play';
 
 const FOLLOW_KEY = 'rp.autoDownload.v1';
@@ -61,29 +63,28 @@ class AutoDownloadStore {
   async init(): Promise<void> {
     if (this.ready) return;
     try {
-      const { value } = await Preferences.get({ key: FOLLOW_KEY });
-      if (value) {
-        const parsed = JSON.parse(value) as unknown;
-        if (Array.isArray(parsed)) {
-          const next: FollowedSource[] = [];
-          for (const raw of parsed) {
-            if (!raw || typeof raw !== 'object') continue;
-            const row = raw as Record<string, unknown>;
-            const type = row.type;
-            const id = row.id;
-            if (type !== 'playlist' && type !== 'album' && type !== 'artist') continue;
-            if (typeof id !== 'string' || !id) continue;
-            if (next.some((s) => sameSource(s, { type, id }))) continue;
-            next.push({
-              type,
-              id,
-              name: typeof row.name === 'string' && row.name ? row.name : id,
-              songCount: typeof row.songCount === 'number' ? row.songCount : 0,
-              enabled: row.enabled !== false,
-            });
-          }
-          this.sources = next;
+      const stored = isDesktop && desktopApi
+        ? await desktopApi.kvGet(FOLLOW_KEY)
+        : JSON.parse((await Preferences.get({ key: FOLLOW_KEY })).value ?? 'null') as unknown;
+      if (Array.isArray(stored)) {
+        const next: FollowedSource[] = [];
+        for (const raw of stored) {
+          if (!raw || typeof raw !== 'object') continue;
+          const row = raw as Record<string, unknown>;
+          const type = row.type;
+          const id = row.id;
+          if (type !== 'playlist' && type !== 'album' && type !== 'artist') continue;
+          if (typeof id !== 'string' || !id) continue;
+          if (next.some((s) => sameSource(s, { type, id }))) continue;
+          next.push({
+            type,
+            id,
+            name: typeof row.name === 'string' && row.name ? row.name : id,
+            songCount: typeof row.songCount === 'number' ? row.songCount : 0,
+            enabled: row.enabled !== false,
+          });
         }
+        this.sources = next;
       }
     } catch {
       // corrupted storage: start with no follows
@@ -235,7 +236,11 @@ class AutoDownloadStore {
 
   private async persist(): Promise<void> {
     try {
-      await Preferences.set({ key: FOLLOW_KEY, value: JSON.stringify(this.sources) });
+      if (isDesktop && desktopApi) {
+        await desktopApi.kvSet(FOLLOW_KEY, this.sources);
+      } else {
+        await Preferences.set({ key: FOLLOW_KEY, value: JSON.stringify(this.sources) });
+      }
     } catch {
       // storage unavailable: the follows last for this session
     }

@@ -19,6 +19,7 @@
   import { applyTintFromCover } from './lib/images';
   import { levels } from './lib/dots/levels.svelte';
   import { runBack } from './lib/stores/back.svelte';
+  import { isDesktop } from './lib/desktop';
   import LoginScreen from './lib/screens/LoginScreen.svelte';
   import HomeScreen from './lib/screens/HomeScreen.svelte';
   import LibraryScreen from './lib/screens/LibraryScreen.svelte';
@@ -33,6 +34,9 @@
   import NowPlayingScreen from './lib/screens/NowPlayingScreen.svelte';
   import MiniBar from './lib/components/MiniBar.svelte';
   import TabBar from './lib/components/TabBar.svelte';
+  import DesktopSidebar from './lib/components/DesktopSidebar.svelte';
+  import DesktopPlayerBar from './lib/components/DesktopPlayerBar.svelte';
+  import DesktopShortcuts from './lib/components/DesktopShortcuts.svelte';
   import SongMenu from './lib/components/SongMenu.svelte';
   import PlaylistMembershipSheet from './lib/components/PlaylistMembershipSheet.svelte';
   import Toasts from './lib/components/Toasts.svelte';
@@ -114,6 +118,7 @@
     ui.init();
     levels.init();
     applyPalette(fallbackPalette('replay'));
+    if (isDesktop) document.body.classList.add('is-desktop');
     void bootstrap();
 
     let removeBack: (() => void) | undefined;
@@ -131,6 +136,7 @@
     return () => {
       disposed = true;
       removeBack?.();
+      document.body.classList.remove('is-desktop');
     };
   });
 
@@ -168,7 +174,9 @@
     const session = auth.session;
     const key = session ? `${session.server}|${session.user}` : '';
     if (key === lastSession) return;
+    const switched = lastSession !== '';
     lastSession = key;
+    if (!switched) return;
     libraryData.reset();
     ui.librarySegment = 'playlists';
   });
@@ -221,7 +229,15 @@
 {:else if !auth.session}
   <LoginScreen />
 {:else}
-  <div class="app-shell">
+  <div
+    class="app-shell"
+    class:desktop={isDesktop}
+    class:sidebar-collapsed={isDesktop && ui.sidebarCollapsed}
+  >
+    {#if isDesktop}
+      <DesktopSidebar />
+      <DesktopShortcuts />
+    {/if}
     {#key ui.routeKey}
       <div
         class="screen-host"
@@ -254,7 +270,9 @@
       </div>
     {/key}
 
-    {#if ui.showDock}
+    {#if isDesktop}
+      <DesktopPlayerBar />
+    {:else if ui.showDock}
       <div class="dock">
         <MiniBar />
         <TabBar />

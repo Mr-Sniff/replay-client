@@ -1,0 +1,123 @@
+/**
+ * Electron shell detection and typed access to `window.replayDesktop`.
+ *
+ * The preload bridge (`desktop/preload.js`) exposes this API only inside the desktop app. In a
+ * plain browser and in the Android WebView it is absent, so `isDesktop` stays false and every
+ * desktop branch in the app is skipped. Keep this the single place that touches the global.
+ */
+
+export interface DesktopPlatformInfo {
+  platform: string;
+  arch: string;
+  version: string;
+  osRelease: string;
+  model: string;
+  kind: 'desktop' | 'laptop';
+}
+
+export interface DesktopDownloadOptions {
+  id: string;
+  url: string;
+  ext?: string;
+  coverUrl?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface DesktopDownloadProgress {
+  id: string;
+  bytes: number;
+  total: number;
+  state: 'queued' | 'downloading' | 'done' | 'error' | 'cancelled' | 'deleted';
+  error?: string;
+  path?: string;
+  coverPath?: string;
+  size?: number;
+}
+
+export interface DesktopDownloadedTrack {
+  id: string;
+  path: string;
+  coverPath: string | null;
+  size: number;
+  addedAt: string;
+  ext: string;
+  meta: Record<string, unknown>;
+  status: 'done';
+}
+
+export interface DesktopDownloadUsage {
+  usedBytes: number;
+  freeBytes: number | null;
+}
+
+export interface DesktopRecordPage {
+  limit?: number;
+  before?: string | number;
+}
+
+export interface DesktopPostEventsResult {
+  status: number;
+  json: unknown;
+}
+
+export type DesktopMediaKey = 'playpause' | 'next' | 'previous' | 'stop';
+export type DesktopTrayAction = 'play-pause' | 'next' | 'previous';
+
+/** The renderer-facing API implemented in `desktop/preload.js`. */
+export interface ReplayDesktopApi {
+  readonly isDesktop: true;
+  platformInfo(): Promise<DesktopPlatformInfo>;
+  setTitle(title: string): Promise<boolean>;
+  openExternal(url: string): Promise<boolean>;
+  setCloseToTray(enabled: boolean): Promise<boolean>;
+
+  download(options: DesktopDownloadOptions): Promise<{ id: string; state: string }>;
+  cancelDownload(id: string): Promise<boolean>;
+  deleteDownloads(ids: string[]): Promise<{ removed: number }>;
+  listDownloads(): Promise<DesktopDownloadedTrack[]>;
+  downloadUsage(): Promise<DesktopDownloadUsage>;
+  onDownloadProgress(
+    callback: (progress: DesktopDownloadProgress) => void,
+  ): () => void;
+
+  kvGet(key: string): Promise<unknown | null>;
+  kvSet(key: string, value: unknown): Promise<boolean>;
+  kvDelete(key: string): Promise<boolean>;
+
+  appendRecord(record: Record<string, unknown>): Promise<Record<string, unknown>>;
+  updateRecord(
+    id: string,
+    patch: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | null>;
+  listRecords(options?: DesktopRecordPage): Promise<Record<string, unknown>[]>;
+  markUploaded(ids: string[]): Promise<{ updated: number }>;
+
+  secretSet(name: string, value: string): Promise<{ encrypted: boolean }>;
+  secretGet(name: string): Promise<string | null>;
+  secretsInfo(): Promise<{ encrypted: boolean }>;
+
+  postEvents(options: {
+    server: string;
+    token: string;
+    body: unknown;
+  }): Promise<DesktopPostEventsResult>;
+  healthz(server: string): Promise<{ status: number; ok: boolean; error?: string }>;
+
+  onMediaKey(callback: (action: DesktopMediaKey) => void): () => void;
+  onTrayAction(callback: (action: DesktopTrayAction) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    replayDesktop?: ReplayDesktopApi;
+  }
+}
+
+/** The bridge when running inside the Electron shell, otherwise null. */
+export const desktopApi: ReplayDesktopApi | null =
+  typeof window !== 'undefined' && window.replayDesktop?.isDesktop === true
+    ? window.replayDesktop
+    : null;
+
+/** True only in the Electron shell; the Android app and browsers stay on the mobile layout. */
+export const isDesktop = desktopApi !== null;

@@ -84,6 +84,9 @@
         <span class="track-artist">{song.artist}{song.album ? ` · ${song.album}` : ''}</span>
       {/if}
     </span>
+    {#if song.album}
+      <span class="track-album">{song.album}</span>
+    {/if}
     <span class="track-dur">{song.duration ? clock(song.duration * 1000) : ''}</span>
   </button>
   {#if onremove}

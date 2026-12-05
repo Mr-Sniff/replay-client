@@ -3,6 +3,7 @@
 import { ReplayPlayer } from './native/player';
 import { auth } from './stores/auth.svelte';
 import { settings } from './stores/settings.svelte';
+import { isDesktop } from './desktop';
 
 /** Last Replay upload config pushed to the player; only a real change triggers a sync. */
 let pushedReplayConfig = '';
@@ -24,6 +25,7 @@ export async function applyPlayerConfig(): Promise<void> {
     replayGain: s.replayGain,
     replayGainPreampDb: s.preampDb,
     playbackSpeed: s.playbackSpeed,
+    ...(isDesktop ? { volume: s.volume } : {}),
     crossfadeSeconds: s.crossfadeSeconds,
     crossfadeSkipAlbums: s.crossfadeSkipAlbums,
   });

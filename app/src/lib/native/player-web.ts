@@ -10,6 +10,8 @@
 import { WebPlugin } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
 import { clearDiagLines, diagLines, diagLog, stripQuery } from '../diag';
+import { desktopApi, isDesktop } from '../desktop';
+import type { DesktopDownloadedTrack, DesktopPlatformInfo } from '../desktop';
 import type {
   AudioLevels,
   DeviceInfo,
@@ -38,6 +40,8 @@ const STORE_KEY = 'rp.web.plays.v1';
 const SESSION_KEY = 'rp.web.session.v1';
 const REPLAY_CONFIG_KEY = 'rp.web.replay.v1';
 const REPLAY_DEVICE_KEY = 'rp.web.device.v1';
+const REPLAY_TOKEN_SECRET = 'replay.token';
+const DESKTOP_DEVICE_KEY = 'device.id';
 const MAX_STORED = 5000;
 const ULID_CHARS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
@@ -210,6 +214,20 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private webDownloads = new Map<string, DownloadedTrack>();
   private webTransfers = new Map<string, AbortController>();
 
+  /* Desktop shell: durable records/downloads, secrets, media keys and window title. */
+  private desktop = desktopApi;
+  private desktopReady: Promise<void> | null = null;
+  private desktopRecords: PlayEvent[] = [];
+  private desktopRecordQueue: Promise<unknown> = Promise.resolve();
+  private desktopDownloads = new Map<string, DownloadedTrack>();
+  private desktopPaths = new Map<string, { path: string; coverPath?: string }>();
+  private desktopDevice: DeviceInfo | null = null;
+  private desktopOutput: PlayEvent['output'] = { type: 'speaker' };
+  private desktopTitle = '';
+  private mediaSessionReady = false;
+  private lastExternalAction = new Map<string, number>();
+  private volume = 1;
+
   /* Browser energy meter: what the native side would attribute, minus anything OS-level. */
   private readonly energyStartedAt = Date.now();
   private energyToday: EnergyStats = emptyEnergy(todayKey(), this.energyStartedAt);
@@ -230,7 +248,13 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   constructor() {
     super();
-    this.loadReplayConfig();
+    if (isDesktop) {
+      this.desktopReady = this.initDesktop();
+      this.setupDesktopIntegration();
+    } else {
+      this.loadReplayConfig();
+      this.restoreSession();
+    }
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', () => {
         this.saveSession();
@@ -245,9 +269,152 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.crossfadeTickTimer = setInterval(() => this.tickCrossfade(), 250);
       // The native service uploads every 15 minutes while it lives; mirror that here.
       setInterval(() => void this.syncNow(), 15 * 60 * 1000);
-      this.restoreSession();
-      if (this.replayConfig.server) void this.syncNow();
+      if (!isDesktop && this.replayConfig.server) void this.syncNow();
     }
+  }
+
+  /* ---------- desktop bootstrap ---------- */
+
+  private async initDesktop(): Promise<void> {
+    const d = this.desktop;
+    if (!d) return;
+    try {
+      const session = await d.kvGet(SESSION_KEY);
+      if (session) this.applyStoredSession(session);
+    } catch {
+      // keep the empty queue
+    }
+    try {
+      await this.loadDesktopRecords();
+    } catch {
+      this.desktopRecords = [];
+    }
+    try {
+      const [platform, savedConfig, token] = await Promise.all([
+        d.platformInfo(),
+        d.kvGet(REPLAY_CONFIG_KEY),
+        d.secretGet(REPLAY_TOKEN_SECRET),
+      ]);
+      this.desktopDevice = await this.desktopDeviceInfo(platform);
+      const config = (savedConfig ?? {}) as Partial<WebReplayConfig>;
+      this.replayConfig = {
+        server: String(config.server ?? '').trim().replace(/\/+$/, ''),
+        token: String(token ?? '').trim(),
+        sendOutputNames: config.sendOutputNames !== false,
+        sendModel: config.sendModel !== false,
+      };
+    } catch {
+      // defaults are fine; configure() will arrive from the app
+    }
+    try {
+      await this.refreshDesktopDownloads();
+    } catch {
+      // the download manager stays empty until the next event
+    }
+    this.refreshDesktopOutput();
+    this.updateDesktopTitle(this.state.current);
+    if (this.replayConfig.server && this.replayConfig.token) void this.syncNow();
+  }
+
+  private async desktopDeviceInfo(platform: DesktopPlatformInfo): Promise<DeviceInfo> {
+    const d = this.desktop;
+    let id = '';
+    if (d) {
+      try {
+        const saved = await d.kvGet(DESKTOP_DEVICE_KEY);
+        if (typeof saved === 'string' && saved) id = saved;
+      } catch {
+        // make one below
+      }
+    }
+    if (!id) {
+      id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : ulid();
+      if (d) void d.kvSet(DESKTOP_DEVICE_KEY, id).catch(() => undefined);
+    }
+    let kind: DeviceInfo['kind'] = platform.kind === 'laptop' ? 'laptop' : 'desktop';
+    // Windows reports "desktop"; the Battery API refines it to a laptop when there is a battery.
+    if (kind === 'desktop') {
+      try {
+        const nav = navigator as Navigator & {
+          getBattery?: () => Promise<{ charging: boolean; level: number }>;
+        };
+        const battery = await nav.getBattery?.();
+        // Chromium reports a synthetic 100% charging battery on desktops too; only trust a
+        // battery that is discharging or not full.
+        if (battery && (!battery.charging || battery.level < 1)) kind = 'laptop';
+      } catch {
+        // no battery information: keep desktop
+      }
+    }
+    return {
+      id,
+      kind,
+      model: platform.model || undefined,
+      os: `${platform.platform.charAt(0).toUpperCase() + platform.platform.slice(1)} ${platform.osRelease}`.trim(),
+      appVersion: platform.version,
+    };
+  }
+
+  private setupDesktopIntegration(): void {
+    const d = this.desktop;
+    if (!d) return;
+    this.setupMediaSessionHandlers();
+    try {
+      d.onMediaKey((action) => {
+        this.runExternalAction(action, () => this.desktopAction(action));
+      });
+      d.onTrayAction((action) => {
+        const mapped = action === 'play-pause' ? 'playpause' : action;
+        this.runExternalAction(mapped, () => this.desktopAction(mapped));
+      });
+      d.onDownloadProgress((progress) => this.handleDesktopDownloadProgress(progress));
+    } catch {
+      // the shell bridge is best effort
+    }
+  }
+
+  private desktopAction(action: string): Promise<void> {
+    switch (action) {
+      case 'playpause':
+        return this.toggle();
+      case 'next':
+        return this.next();
+      case 'previous':
+        return this.previous();
+      case 'stop':
+        this.cancelCrossfade();
+        this.audio?.pause();
+        if (this.audio) this.audio.currentTime = 0;
+        return this.pause();
+      default:
+        return Promise.resolve();
+    }
+  }
+
+  /** Drop duplicate events: a media key can reach both MPRIS and globalShortcut. */
+  private runExternalAction(action: string, run: () => Promise<void> | void): void {
+    const now = Date.now();
+    const last = this.lastExternalAction.get(action) ?? 0;
+    if (now - last < 300) return;
+    this.lastExternalAction.set(action, now);
+    void Promise.resolve()
+      .then(run)
+      .catch(() => undefined);
+  }
+
+  private refreshDesktopOutput(): void {
+    this.desktopOutput = { type: 'speaker' };
+    const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!media?.enumerateDevices) return;
+    void media
+      .enumerateDevices()
+      .then((devices) => {
+        const label = devices
+          .find((device) => device.kind === 'audiooutput' && device.label.trim())
+          ?.label.trim();
+        if (label) this.desktopOutput = { type: 'speaker', name: label };
+      })
+      .catch(() => undefined);
   }
 
   /* ---------- audio ---------- */
@@ -256,7 +423,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (!this.audio) {
       const audio = new Audio();
       audio.preload = 'auto';
-      audio.volume = 1;
+      audio.volume = this.volume;
       this.applyPlaybackRate(audio);
       audio.addEventListener('timeupdate', () => this.onTimeUpdate());
       audio.addEventListener('play', () => {
@@ -465,10 +632,15 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.msPlayed += realMs;
       play.msPlayed = Math.round(this.msPlayed);
       // EVENTS.md v2: parts of msPlayed. The browser cannot see "screen off"; a hidden tab is
-      // the closest equivalent and is what background playback looks like on the web.
+      // the closest equivalent. In the desktop shell the window is not a phone, so only focused,
+      // visible time is foreground and screenOffMs stays 0.
       const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
-      if (visible) play.foregroundMs = Math.round((play.foregroundMs ?? 0) + realMs);
-      else play.screenOffMs = Math.round((play.screenOffMs ?? 0) + realMs);
+      const focused = typeof document === 'undefined' || document.hasFocus();
+      if (visible && (focused || !isDesktop)) {
+        play.foregroundMs = Math.round((play.foregroundMs ?? 0) + realMs);
+      } else if (!isDesktop) {
+        play.screenOffMs = Math.round((play.screenOffMs ?? 0) + realMs);
+      }
       if (this.lyricsVisible) play.lyricsMs = Math.round((play.lyricsMs ?? 0) + realMs);
     }
     this.state.positionMs = Math.round(t * 1000);
@@ -486,6 +658,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.notifyListeners('play', { ...this.currentPlay });
     }
     this.state.positionMs = Math.round((audio.currentTime || 0) * 1000);
+    this.updatePositionState();
     if (this.currentPlay && this.state.playing) {
       this.emitState();
       this.saveTick += 1;
@@ -540,12 +713,14 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       };
       this.emitState();
       this.emitQueue();
+      this.updateDesktopTitle(null);
     }
   }
 
   /* ---------- tracking ---------- */
 
   private readStored(): PlayEvent[] {
+    if (this.desktop) return [...this.desktopRecords];
     try {
       const raw = localStorage.getItem(STORE_KEY);
       if (!raw) return [];
@@ -557,11 +732,45 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   private writeStored(plays: PlayEvent[]): void {
+    if (this.desktop) {
+      const previous = new Map(this.desktopRecords.map((play) => [play.id, JSON.stringify(play)]));
+      this.desktopRecords = plays.slice(-MAX_STORED);
+      for (const play of this.desktopRecords) {
+        if (previous.get(play.id) === JSON.stringify(play)) continue;
+        this.queueDesktopRecord(() => this.desktop?.appendRecord(play as unknown as Record<string, unknown>));
+      }
+      return;
+    }
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify(plays.slice(-MAX_STORED)));
     } catch {
       // best effort
     }
+  }
+
+  private queueDesktopRecord(run: () => Promise<unknown> | undefined): void {
+    this.desktopRecordQueue = this.desktopRecordQueue.then(run).catch(() => undefined);
+  }
+
+  private async loadDesktopRecords(): Promise<void> {
+    const d = this.desktop;
+    if (!d) return;
+    const all: PlayEvent[] = [];
+    let before: string | undefined;
+    for (let page = 0; page < 3; page += 1) {
+      const list = (await d.listRecords({
+        limit: 2000,
+        ...(before ? { before } : {}),
+      })) as unknown as PlayEvent[];
+      all.push(...list);
+      if (list.length < 2000) break;
+      before = String(list[list.length - 1]?.id ?? '');
+      if (!before) break;
+    }
+    this.desktopRecords = all
+      .filter((play) => !play.localDeleted)
+      .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0))
+      .slice(-MAX_STORED);
   }
 
   /* ---------- session (resume after a reload) ---------- */
@@ -570,8 +779,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     try {
       const raw = localStorage.getItem(SESSION_KEY);
       if (!raw) return;
-      const saved = JSON.parse(raw) as StoredSession;
-      if (!Array.isArray(saved.items) || saved.items.length === 0) return;
+      this.applyStoredSession(JSON.parse(raw));
+    } catch {
+      // best effort
+    }
+  }
+
+  private applyStoredSession(value: unknown): void {
+    try {
+      const saved = value as StoredSession;
+      if (!saved || !Array.isArray(saved.items) || saved.items.length === 0) return;
       this.queue = saved.items;
       this.baseQueue = Array.isArray(saved.baseItems) && saved.baseItems.length
         ? saved.baseItems
@@ -593,6 +810,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         repeat: this.repeat,
         error: undefined,
       };
+      this.updateDesktopTitle(item ?? null);
+      if (isDesktop) this.updateMediaSession();
     } catch {
       // best effort
     }
@@ -600,8 +819,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   private saveSession(): void {
     try {
+      const d = this.desktop;
       if (!this.queue.length) {
-        localStorage.removeItem(SESSION_KEY);
+        if (d) void d.kvDelete(SESSION_KEY).catch(() => undefined);
+        else localStorage.removeItem(SESSION_KEY);
         return;
       }
       const session: StoredSession = {
@@ -614,7 +835,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         shuffle: this.shuffleOn,
         repeat: this.repeat,
       };
-      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      if (d) void d.kvSet(SESSION_KEY, session).catch(() => undefined);
+      else localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     } catch {
       // best effort
     }
@@ -628,15 +850,15 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }, 500);
   }
 
-  private newPlay(reason: ReasonStart, item: TrackItem, startPositionMs = 0): PlayEvent {
+  private newPlay(reason: ReasonStart, item: TrackItem, startPositionMs = 0, fromDownload = false): PlayEvent {
     const config = this.config;
     const network = this.network();
     return {
       v: 2,
       id: ulid(),
-      device: config?.deviceName ?? 'browser',
-      source: 'player-web',
-      player: 'Replay Player (web)',
+      device: config?.deviceName ?? (isDesktop ? 'desktop' : 'browser'),
+      source: isDesktop ? 'player-desktop' : 'player-web',
+      player: isDesktop ? 'Replay Player' : 'Replay Player (web)',
       start: new Date().toISOString(),
       end: null,
       msPlayed: 0,
@@ -653,7 +875,9 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       queuePosition: this.index >= 0 ? this.index : undefined,
       repeat: this.repeat,
       network: this.networkType(network),
-      output: { type: 'speaker' },
+      output: isDesktop
+        ? { ...(this.desktopOutput ?? { type: 'speaker' as const }) }
+        : { type: 'speaker' as const },
       stallMs: 0,
       format: {
         codec: item.suffix,
@@ -675,7 +899,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         artistId: item.artistId,
         trackNumber: item.trackNumber,
       },
-      localFromDownload: false,
+      localFromDownload: fromDownload,
       localScrobbled: false,
       localSynced: false,
     };
@@ -764,6 +988,9 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.clearPauseTimer();
     this.index = index;
     this.reasonStart = reason;
+    const local = this.desktop ? this.desktopPaths.get(item.id) : undefined;
+    const source = local?.path || item.streamUrl;
+    const fromDownload = Boolean(local?.path);
     this.state = {
       ...this.state,
       playing: false,
@@ -774,7 +1001,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       durationMs: item.durationMs,
       shuffle: this.shuffleOn,
       repeat: this.repeat,
-      fromDownload: false,
+      fromDownload,
       error: undefined,
     };
     this.emitState();
@@ -784,12 +1011,13 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.msPlayed = 0;
     this.scrobbled = false;
     this.lastMediaTime = positionMs / 1000;
-    audio.src = item.streamUrl;
+    audio.src = source;
     audio.currentTime = positionMs / 1000;
     this.bufferingStartedAt = 0;
-    const play = this.newPlay(reason, item, positionMs);
+    const play = this.newPlay(reason, item, positionMs, fromDownload);
     this.currentPlay = play;
     this.notifyListeners('play', { ...play });
+    this.updateDesktopTitle(item);
     audio
       .play()
       .then(() => {
@@ -798,6 +1026,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         this.state.buffering = false;
         this.emitState();
         this.updateMediaSession();
+        this.updatePositionState();
       })
       .catch(() => {
         this.settingSrc = false;
@@ -813,16 +1042,76 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const item = this.state.current;
     if (!item) return;
+    const localCover = this.desktop ? this.desktopPaths.get(item.id)?.coverPath : undefined;
+    const artwork = localCover || item.coverUrl;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: item.title,
         artist: item.artist,
         album: item.album,
-        artwork: item.coverUrl ? [{ src: item.coverUrl, sizes: '600x600' }] : [],
+        artwork: artwork ? [{ src: artwork, sizes: '600x600' }] : [],
       });
     } catch {
       // ignore
     }
+  }
+
+  private setupMediaSessionHandlers(): void {
+    if (this.mediaSessionReady) return;
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    this.mediaSessionReady = true;
+    const session = navigator.mediaSession;
+    const set = (action: MediaSessionAction, run: MediaSessionActionHandler): void => {
+      try {
+        session.setActionHandler(action, run);
+      } catch {
+        // unsupported action in this Chromium build
+      }
+    };
+    set('play', () => this.runExternalAction('playpause', () => this.play()));
+    set('pause', () => this.runExternalAction('playpause', () => this.pause()));
+    set('previoustrack', () => this.runExternalAction('previous', () => this.previous()));
+    set('nexttrack', () => this.runExternalAction('next', () => this.next()));
+    set('seekto', (details) => {
+      if (details.seekTime == null) return;
+      void this.seekTo({ positionMs: Math.round(details.seekTime * 1000) });
+    });
+    set('seekbackward', (details) => {
+      const offset = (details.seekOffset ?? 10) * 1000;
+      void this.seekTo({ positionMs: Math.max(0, this.state.positionMs - offset) });
+    });
+    set('seekforward', (details) => {
+      const offset = (details.seekOffset ?? 10) * 1000;
+      void this.seekTo({ positionMs: this.state.positionMs + offset });
+    });
+    set('stop', () => this.runExternalAction('stop', () => this.desktopAction('stop')));
+  }
+
+  private updatePositionState(): void {
+    if (!isDesktop) return;
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const durationMs = this.state.durationMs;
+    if (!durationMs || durationMs <= 0) return;
+    const duration = durationMs / 1000;
+    const position = Math.max(0, Math.min(duration, this.state.positionMs / 1000));
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate: this.audio?.playbackRate || this.playbackSpeed || 1,
+        position,
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  private updateDesktopTitle(item: TrackItem | null): void {
+    const d = this.desktop;
+    if (!d) return;
+    const title = item ? `${item.title} — ${item.artist} · Replay Player` : 'Replay Player';
+    if (title === this.desktopTitle) return;
+    this.desktopTitle = title;
+    void d.setTitle(title).catch(() => undefined);
   }
 
   private emitState(): void {
@@ -833,6 +1122,17 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       waitingForSongEnd: this.sleepWaitingForSongEnd,
     };
     this.state = { ...this.state };
+    if (isDesktop && typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        navigator.mediaSession.playbackState = this.state.playing
+          ? 'playing'
+          : this.state.current
+            ? 'paused'
+            : 'none';
+      } catch {
+        // best effort
+      }
+    }
     this.notifyListeners('state', { ...this.state, sleep: { ...this.state.sleep } });
   }
 
@@ -871,8 +1171,19 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }
   }
 
-  /** Stable device id (once per browser profile) and the environment the play happened in. */
+  /** Stable device id (once per profile) and the environment the play happened in. */
   private deviceInfo(): DeviceInfo {
+    if (isDesktop) {
+      return (
+        this.desktopDevice ?? {
+          id: 'desktop',
+          kind: 'desktop',
+          model: 'Desktop',
+          os: 'Desktop',
+          appVersion: 'desktop',
+        }
+      );
+    }
     try {
       const raw = localStorage.getItem(REPLAY_DEVICE_KEY);
       if (raw) {
@@ -964,7 +1275,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         1,
         (Date.now() - this.sleepFadeStartedAt) / this.sleepFadeDurationMs,
       );
-      audio.volume = Math.max(0, 1 - progress);
+      audio.volume = Math.max(0, this.volume * (1 - progress));
       if (progress >= 1) {
         this.sleepFadeDone = true;
         if (this.sleepFadeTimer) {
@@ -981,7 +1292,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.sleepFadeTimer = null;
     }
     this.sleepFadeDone = false;
-    if (restoreVolume && this.audio) this.audio.volume = 1;
+    if (restoreVolume && this.audio) this.audio.volume = this.volume;
   }
 
   private onSleepExpired(): void {
@@ -1036,8 +1347,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         1,
         (Date.now() - this.crossfadeStartedAt) / this.crossfadeDurationMs,
       );
-      if (this.audio) this.audio.volume = progress;
-      if (this.crossfadeTail) this.crossfadeTail.volume = Math.max(0, 1 - progress);
+      if (this.audio) this.audio.volume = progress * this.volume;
+      if (this.crossfadeTail) this.crossfadeTail.volume = Math.max(0, 1 - progress) * this.volume;
       if (progress >= 1) this.endCrossfade();
       return;
     }
@@ -1079,7 +1390,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }
     const tail = new Audio(audio.src);
     this.applyPlaybackRate(tail);
-    tail.volume = 1;
+    tail.volume = this.volume;
     try {
       tail.currentTime = audio.currentTime;
     } catch {
@@ -1101,7 +1412,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.crossfadeTail = null;
     }
     this.crossfadeActive = false;
-    if (this.audio) this.audio.volume = 1;
+    if (this.audio) this.audio.volume = this.volume;
   }
 
   private cancelCrossfade(): void {
@@ -1115,6 +1426,11 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.config = config;
     const speed = Number(config.playbackSpeed);
     this.playbackSpeed = Number.isFinite(speed) ? Math.max(0.5, Math.min(2, speed)) : 1;
+    const volume = Number(config.volume);
+    if (Number.isFinite(volume)) {
+      this.volume = Math.max(0, Math.min(1, volume));
+      if (this.audio) this.audio.volume = this.volume;
+    }
     const crossfade = Number(config.crossfadeSeconds);
     this.crossfadeSeconds = Number.isFinite(crossfade)
       ? Math.max(0, Math.min(12, crossfade))
@@ -1176,6 +1492,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         'unknown',
         this.state.current,
         this.state.positionMs || 0,
+        this.state.fromDownload,
       );
       this.msPlayed = 0;
       this.scrobbled = false;
@@ -1243,6 +1560,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     else seekMs.back += distance;
     this.scheduleSessionSave();
     this.emitState();
+    this.updatePositionState();
   }
 
   async skipTo(opts: { index: number }): Promise<void> {
@@ -1295,6 +1613,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         this.state = { ...this.state, current: null, playing: false, index: -1 };
         this.audio?.pause();
         this.emitState();
+        this.updateDesktopTitle(null);
       }
     } else if (wasPlaying) {
       this.state.index = this.index;
@@ -1327,6 +1646,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.state = { ...this.state, current: null, playing: false, index: -1, positionMs: 0, durationMs: 0 };
     this.emitState();
     this.emitQueue();
+    this.updateDesktopTitle(null);
   }
 
   async setShuffle(opts: { enabled: boolean }): Promise<void> {
@@ -1405,6 +1725,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async getState(): Promise<PlayerState> {
+    if (this.desktopReady) await this.desktopReady;
     if (this.audio) {
       this.state.positionMs = Math.round((this.audio.currentTime || 0) * 1000);
       if (!Number.isNaN(this.audio.duration) && this.audio.duration > 0) {
@@ -1421,6 +1742,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async getQueue(): Promise<QueueState> {
+    if (this.desktopReady) await this.desktopReady;
     return { items: [...this.queue], index: this.index };
   }
 
@@ -1429,6 +1751,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     beforeStart?: string;
     sinceStart?: string;
   }): Promise<{ plays: PlayEvent[] }> {
+    if (this.desktopReady) await this.desktopReady;
     const all: PlayEvent[] = [];
     if (this.currentPlay) all.push({ ...this.currentPlay });
     all.push(...this.readStored());
@@ -1443,10 +1766,29 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   async deletePlay(opts: { id: string }): Promise<void> {
     if (this.currentPlay?.id === opts.id) this.currentPlay = null;
+    if (this.desktop) {
+      const known = this.desktopRecords.some((play) => play.id === opts.id);
+      this.desktopRecords = this.desktopRecords.filter((play) => play.id !== opts.id);
+      if (known) {
+        this.queueDesktopRecord(() =>
+          this.desktop?.updateRecord(opts.id, { localDeleted: true }),
+        );
+      }
+      return;
+    }
     this.writeStored(this.readStored().filter((p) => p.id !== opts.id));
   }
 
   async clearPlays(): Promise<void> {
+    if (this.desktop) {
+      const ids = this.desktopRecords.map((play) => play.id);
+      this.desktopRecords = [];
+      for (const id of ids) {
+        this.queueDesktopRecord(() => this.desktop?.updateRecord(id, { localDeleted: true }));
+      }
+      if (this.currentPlay) this.currentPlay = null;
+      return;
+    }
     this.writeStored([]);
     if (this.currentPlay) this.currentPlay = null;
   }
@@ -1508,16 +1850,28 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       sendOutputNames: opts.sendOutputNames !== false,
       sendModel: opts.sendModel !== false,
     };
-    try {
-      localStorage.setItem(REPLAY_CONFIG_KEY, JSON.stringify(this.replayConfig));
-    } catch {
-      // best effort
+    if (this.desktop) {
+      const d = this.desktop;
+      const { server, sendOutputNames, sendModel } = this.replayConfig;
+      try {
+        await d.kvSet(REPLAY_CONFIG_KEY, { server, sendOutputNames, sendModel });
+        await d.secretSet(REPLAY_TOKEN_SECRET, this.replayConfig.token);
+      } catch {
+        // best effort
+      }
+    } else {
+      try {
+        localStorage.setItem(REPLAY_CONFIG_KEY, JSON.stringify(this.replayConfig));
+      } catch {
+        // best effort
+      }
     }
     this.emitSync();
     if (this.replayConfig.server && this.replayConfig.token) void this.syncNow();
   }
 
   async getSyncStatus(): Promise<SyncStatus> {
+    if (this.desktopReady) await this.desktopReady;
     const stored = this.readStored().filter((play) => play.end !== null);
     const waiting = stored.filter((play) => !play.localSynced && !play.localUploadError).length;
     const rejected = stored.filter((play) => Boolean(play.localUploadError)).length;
@@ -1573,6 +1927,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private async performSync(): Promise<SyncStatus> {
     const config = this.replayConfig;
     if (!config.server || !config.token) return this.getSyncStatus();
+    if (this.desktop) return this.performDesktopSync(config);
     try {
       // A 404 on /healthz just means "POST anyway" (EVENTS.md).
       const controller = new AbortController();
@@ -1646,6 +2001,77 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     return this.getSyncStatus();
   }
 
+  /** Desktop upload: main process POSTs, no CORS, token never leaves the shell. */
+  private async performDesktopSync(config: WebReplayConfig): Promise<SyncStatus> {
+    const d = this.desktop;
+    if (!d) return this.getSyncStatus();
+    if (this.desktopReady) await this.desktopReady;
+    try {
+      const health = await d.healthz(config.server);
+      if (health.status !== 404 && !health.ok) {
+        throw new Error(`Health check failed (HTTP ${health.status})`);
+      }
+      for (;;) {
+        const batch = this.desktopRecords
+          .filter((play) => play.end !== null && !play.localSynced && !play.localUploadError)
+          .slice(0, 500);
+        if (!batch.length) break;
+        const result = await d.postEvents({
+          server: config.server,
+          token: config.token,
+          body: {
+            sentAt: new Date().toISOString(),
+            events: batch.map((play) => this.wireEvent(play, config)),
+          },
+        });
+        if (result.status < 200 || result.status >= 300) {
+          throw new Error(`Upload failed (HTTP ${result.status})`);
+        }
+        const answer = (result.json ?? {}) as {
+          accepted?: number;
+          duplicates?: number;
+          rejected?: { id?: string; error?: string }[];
+        };
+        const rejected = new Map<string, string>();
+        for (const item of answer.rejected ?? []) {
+          if (item?.id) rejected.set(item.id, item.error || 'rejected');
+        }
+        const accepted = Number(answer.accepted) || 0;
+        const duplicates = Number(answer.duplicates) || 0;
+        if (accepted + duplicates + rejected.size < batch.length) {
+          throw new Error('Replay did not account for the whole batch');
+        }
+        const synced = new Set(batch.map((play) => play.id).filter((id) => !rejected.has(id)));
+        if (!synced.size && !rejected.size) {
+          throw new Error('Replay did not report the batch');
+        }
+        const syncedIds = [...synced];
+        if (syncedIds.length) await d.markUploaded(syncedIds);
+        this.desktopRecords = this.desktopRecords.map((play) => {
+          if (synced.has(play.id)) {
+            const copy = { ...play, localSynced: true };
+            delete copy.localUploadError;
+            return copy;
+          }
+          const error = rejected.get(play.id);
+          if (error) {
+            this.queueDesktopRecord(() =>
+              d.updateRecord(play.id, { localSynced: false, localUploadError: error }),
+            );
+            return { ...play, localSynced: false, localUploadError: error };
+          }
+          return play;
+        });
+      }
+      this.lastSyncAt = new Date().toISOString();
+      this.lastSyncError = null;
+    } catch (error) {
+      this.lastSyncError = error instanceof Error ? error.message : 'Replay sync failed';
+    }
+    this.emitSync();
+    return this.getSyncStatus();
+  }
+
   /** One record in the EVENTS.md wire shape, with the hardware-name switches applied. */
   private wireEvent(play: PlayEvent, config: WebReplayConfig): Record<string, unknown> {
     const event = { ...play } as Record<string, unknown>;
@@ -1653,6 +2079,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     delete event.localScrobbled;
     delete event.localSynced;
     delete event.localUploadError;
+    delete event.localDeleted;
     if (!config.sendModel && event.deviceInfo) {
       const info = { ...(event.deviceInfo as DeviceInfo) };
       delete info.model;
@@ -1667,6 +2094,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async download(opts: { items: TrackItem[]; group: DownloadGroup }): Promise<void> {
+    if (this.desktop) return this.downloadDesktop(opts);
     for (const item of opts.items) {
       if (!item.id) continue;
       const existing = this.webDownloads.get(item.id);
@@ -1760,6 +2188,217 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }
   }
 
+  /* ---------- desktop downloads ---------- */
+
+  private applyDownloadGroup(track: DownloadedTrack, group: DownloadGroup): DownloadedTrack {
+    if (track.groups.some((g) => g.type === group.type && g.id === group.id)) return track;
+    return { ...track, groups: [...track.groups, group] };
+  }
+
+  private downloadTrackFromMeta(entry: DesktopDownloadedTrack): DownloadedTrack {
+    const meta = (entry.meta ?? {}) as Record<string, unknown>;
+    const groups = Array.isArray(meta.groups)
+      ? (meta.groups as DownloadGroup[]).filter(
+          (group) => group && typeof group.id === 'string' && typeof group.name === 'string',
+        )
+      : [];
+    const item = { ...(meta as unknown as TrackItem) };
+    delete (item as unknown as Record<string, unknown>).groups;
+    const track: DownloadedTrack = {
+      id: entry.id,
+      status: 'done',
+      bytes: entry.size || 0,
+      totalBytes: entry.size || 0,
+      item,
+      groups: groups.length
+        ? groups
+        : [{ type: 'track', id: entry.id, name: item.title || entry.id }],
+      addedAt: entry.addedAt || new Date().toISOString(),
+      coverPath: entry.coverPath ?? undefined,
+    };
+    return track;
+  }
+
+  private async refreshDesktopDownloads(): Promise<DownloadedTrack[]> {
+    const d = this.desktop;
+    if (!d) return [];
+    const entries = await d.listDownloads();
+    const next = new Map<string, DownloadedTrack>();
+    this.desktopPaths.clear();
+    for (const entry of entries) {
+      const track = this.downloadTrackFromMeta(entry);
+      next.set(track.id, track);
+      this.desktopPaths.set(track.id, {
+        path: entry.path,
+        coverPath: entry.coverPath ?? undefined,
+      });
+    }
+    // Keep queued/downloading rows that the index does not have yet.
+    for (const track of this.desktopDownloads.values()) {
+      if (track.status !== 'done' && !next.has(track.id)) next.set(track.id, track);
+    }
+    this.desktopDownloads = next;
+    return [...next.values()];
+  }
+
+  private async downloadDesktop(opts: { items: TrackItem[]; group: DownloadGroup }): Promise<void> {
+    const d = this.desktop;
+    if (!d) return;
+    let usage: { usedBytes: number; freeBytes: number | null } | null = null;
+    if (this.downloadSettings.limitBytes > 0) {
+      try {
+        usage = await d.downloadUsage();
+      } catch {
+        usage = null;
+      }
+    }
+    const limitReached = Boolean(
+      usage && this.downloadSettings.limitBytes > 0 && usage.usedBytes >= this.downloadSettings.limitBytes,
+    );
+    for (const item of opts.items) {
+      if (!item.id) continue;
+      const existing = this.desktopDownloads.get(item.id);
+      if (existing) {
+        const merged = this.applyDownloadGroup(existing, opts.group);
+        if (existing.status === 'failed') {
+          const requeued: DownloadedTrack = {
+            ...merged,
+            status: 'queued',
+            bytes: 0,
+            totalBytes: 0,
+            error: undefined,
+          };
+          this.desktopDownloads.set(item.id, requeued);
+          this.emitDownload(requeued);
+          await this.requestDesktopDownload(requeued);
+        } else {
+          this.desktopDownloads.set(item.id, merged);
+          if (merged !== existing) this.emitDownload(merged);
+        }
+        continue;
+      }
+      if (limitReached) {
+        const failed: DownloadedTrack = {
+          id: item.id,
+          status: 'failed',
+          bytes: 0,
+          totalBytes: 0,
+          item,
+          groups: [opts.group],
+          addedAt: new Date().toISOString(),
+          error: 'storage limit reached',
+        };
+        this.desktopDownloads.set(item.id, failed);
+        this.emitDownload(failed);
+        continue;
+      }
+      const queued: DownloadedTrack = {
+        id: item.id,
+        status: 'queued',
+        bytes: 0,
+        totalBytes: 0,
+        item,
+        groups: [opts.group],
+        addedAt: new Date().toISOString(),
+      };
+      this.desktopDownloads.set(item.id, queued);
+      this.emitDownload(queued);
+      await this.requestDesktopDownload(queued);
+    }
+  }
+
+  private async requestDesktopDownload(track: DownloadedTrack): Promise<void> {
+    const d = this.desktop;
+    if (!d) return;
+    const item = track.item;
+    const source = item.downloadUrl?.trim() || item.streamUrl;
+    const cover = item.coverUrl && /^https?:/i.test(item.coverUrl) ? item.coverUrl : undefined;
+    try {
+      await d.download({
+        id: item.id,
+        url: source,
+        ext: item.suffix,
+        coverUrl: cover,
+        meta: { ...item, groups: track.groups },
+      });
+      diagLog(`desktop download queued id=${item.id} url=${stripQuery(source)}`);
+    } catch (err) {
+      const failed: DownloadedTrack = {
+        ...track,
+        status: 'failed',
+        error: err instanceof Error ? err.message : 'download failed',
+      };
+      this.desktopDownloads.set(item.id, failed);
+      this.emitDownload(failed);
+    }
+  }
+
+  private handleDesktopDownloadProgress(progress: {
+    id: string;
+    bytes: number;
+    total: number;
+    state: string;
+    error?: string;
+    path?: string;
+    coverPath?: string;
+    size?: number;
+  }): void {
+    const existing = this.desktopDownloads.get(progress.id);
+    if (progress.state === 'done') {
+      if (progress.path) {
+        this.desktopPaths.set(progress.id, {
+          path: progress.path,
+          coverPath: progress.coverPath ?? this.desktopPaths.get(progress.id)?.coverPath,
+        });
+      }
+      const track = existing
+        ? {
+            ...existing,
+            status: 'done' as const,
+            bytes: progress.size ?? progress.total ?? existing.bytes,
+            totalBytes: progress.size ?? progress.total ?? existing.totalBytes,
+          }
+        : undefined;
+      if (track) {
+        this.desktopDownloads.set(progress.id, track);
+        this.emitDownload(track);
+      }
+      void this.refreshDesktopDownloads()
+        .then((tracks) => {
+          const found = tracks.find((entry) => entry.id === progress.id);
+          if (found) this.emitDownload(found);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (progress.state === 'deleted') {
+      this.desktopDownloads.delete(progress.id);
+      this.desktopPaths.delete(progress.id);
+      return;
+    }
+    if (!existing) return;
+    if (progress.state === 'queued' || progress.state === 'downloading') {
+      const track: DownloadedTrack = {
+        ...existing,
+        status: progress.state,
+        bytes: progress.bytes,
+        totalBytes: progress.total,
+      };
+      this.desktopDownloads.set(progress.id, track);
+      this.emitDownload(track);
+      return;
+    }
+    if (progress.state === 'error' || progress.state === 'cancelled') {
+      const track: DownloadedTrack = {
+        ...existing,
+        status: 'failed',
+        error: progress.error || (progress.state === 'cancelled' ? 'cancelled' : 'download failed'),
+      };
+      this.desktopDownloads.set(progress.id, track);
+      this.emitDownload(track);
+    }
+  }
+
   private emitDownload(track: DownloadedTrack): void {
     this.notifyListeners('downloads', {
       track: {
@@ -1774,6 +2413,30 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     usedBytes: number;
     freeBytes: number;
   }> {
+    if (this.desktopReady) await this.desktopReady;
+    if (this.desktop) {
+      const d = this.desktop;
+      if (!d) return { tracks: [], usedBytes: 0, freeBytes: 0 };
+      let tracks: DownloadedTrack[] = [];
+      let usedBytes = 0;
+      let freeBytes = 0;
+      try {
+        tracks = await this.refreshDesktopDownloads();
+      } catch {
+        tracks = [...this.desktopDownloads.values()];
+      }
+      try {
+        const usage = await d.downloadUsage();
+        usedBytes = usage.usedBytes;
+        freeBytes = usage.freeBytes ?? 0;
+      } catch {
+        usedBytes = tracks
+          .filter((track) => track.status === 'done')
+          .reduce((sum, track) => sum + (track.bytes || 0), 0);
+      }
+      tracks.sort((a, b) => (a.addedAt < b.addedAt ? -1 : a.addedAt > b.addedAt ? 1 : 0));
+      return { tracks, usedBytes, freeBytes };
+    }
     const tracks = [...this.webDownloads.values()].sort((a, b) =>
       a.addedAt < b.addedAt ? -1 : a.addedAt > b.addedAt ? 1 : 0,
     );
@@ -1784,6 +2447,15 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async deleteDownloads(opts: { ids: string[] }): Promise<void> {
+    const d = this.desktop;
+    if (d) {
+      await d.deleteDownloads(opts.ids);
+      for (const id of opts.ids) {
+        this.desktopDownloads.delete(id);
+        this.desktopPaths.delete(id);
+      }
+      return;
+    }
     for (const id of opts.ids) {
       this.webTransfers.get(id)?.abort();
       this.webTransfers.delete(id);
@@ -1792,6 +2464,14 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async deleteAllDownloads(): Promise<void> {
+    const d = this.desktop;
+    if (d) {
+      const tracks = await d.listDownloads();
+      if (tracks.length) await d.deleteDownloads(tracks.map((track) => track.id));
+      this.desktopDownloads.clear();
+      this.desktopPaths.clear();
+      return;
+    }
     for (const controller of this.webTransfers.values()) controller.abort();
     this.webTransfers.clear();
     this.webDownloads.clear();

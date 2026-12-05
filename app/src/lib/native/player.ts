@@ -97,6 +97,7 @@ export interface PlayEvent {
   localScrobbled: boolean;    // Navidrome scrobble (submission=true) was accepted
   localSynced: boolean;       // uploaded to Replay as accepted/duplicate
   localUploadError?: string;  // Replay rejected the record; only retried from Diagnostics
+  localDeleted?: boolean;     // desktop shell: tombstone for records removed in the UI
 }
 
 /** Status of the Replay upload queue (Settings and Diagnostics). */
@@ -176,6 +177,7 @@ export interface PlayerConfig {
   replayGain: 'off' | 'track' | 'album';
   replayGainPreampDb: number; // default 0
   playbackSpeed: number;      // 0.5–2.0, pitch preserved (default 1)
+  volume?: number;            // desktop shell: HTML audio volume 0..1 (default 1)
   crossfadeSeconds: number;   // 0 = off/gapless, up to 12
   crossfadeSkipAlbums: boolean; // don't crossfade between consecutive tracks of one album
 }
