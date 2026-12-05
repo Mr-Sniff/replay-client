@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  // Inter for the full-screen lyrics (bundled, works offline; only this view loads it).
+  import '@fontsource-variable/inter/wght.css';
   import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
   import type { StructuredLyrics } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';

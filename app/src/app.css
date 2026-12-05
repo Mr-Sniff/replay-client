@@ -2876,10 +2876,11 @@ code { font-family: var(--mono); }
   width: 72%;
   z-index: 1;
   pointer-events: none;
+  font-family: 'Inter Variable', var(--font, system-ui), sans-serif;
   font-size: clamp(30px, 9.5vw, 46px);
-  font-weight: 500;
+  font-weight: 560;
   line-height: 1.1;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   text-align: justify;
   text-align-last: left;
 }
