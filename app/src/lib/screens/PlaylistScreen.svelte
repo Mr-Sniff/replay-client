@@ -5,6 +5,8 @@
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { playlistManager } from '../stores/playlist-manager.svelte';
+  import { untrack } from 'svelte';
   import { playlistCoverUrls } from '../api/art';
   import { humanDuration, plural } from '../format';
   import { addToQueue, downloadPlaylist, playSongs, shuffleSongs } from '../play';
@@ -39,6 +41,22 @@
     void load(playlistId);
   });
 
+  // A song was added to or removed from a playlist in the "Playlists" sheet: refetch quietly.
+  let seenChange = playlistManager.changed;
+  $effect(() => {
+    const changed = playlistManager.changed;
+    if (changed === seenChange) return;
+    seenChange = changed;
+    const playlistId = untrack(() => id);
+    void auth
+      .require()
+      .getPlaylist(playlistId)
+      .then((next) => {
+        if (id === playlistId) playlist = next;
+      })
+      .catch(() => {});
+  });
+
   async function load(playlistId: string): Promise<void> {
     loading = true;
     error = '';
@@ -68,17 +86,6 @@
       toast.error(friendlyError(err));
     } finally {
       busy = false;
-    }
-  }
-
-  async function removeSong(index: number): Promise<void> {
-    if (!playlist) return;
-    try {
-      await auth.require().updatePlaylist({ playlistId: playlist.id, removeIndexes: [index] });
-      toast.show('Removed from playlist');
-      await load(playlist.id);
-    } catch (err) {
-      toast.error(friendlyError(err));
     }
   }
 
@@ -187,14 +194,13 @@
           showArtist
           stagger={i < 12 ? i : 0}
           onplay={() => playSongs(songs, i)}
-          onremove={() => removeSong(i)}
         />
       {/each}
     </div>
     {#if songs.length === 0}
       <div class="empty">
         <Icon name="queue" size={24} />
-        <p>This playlist is empty. Add songs by holding a track in your library.</p>
+        <p>This playlist is empty. Swipe a song left anywhere to add it here.</p>
       </div>
     {/if}
   {/if}

@@ -32,6 +32,7 @@
   import MiniBar from './lib/components/MiniBar.svelte';
   import TabBar from './lib/components/TabBar.svelte';
   import SongMenu from './lib/components/SongMenu.svelte';
+  import PlaylistMembershipSheet from './lib/components/PlaylistMembershipSheet.svelte';
   import Toasts from './lib/components/Toasts.svelte';
 
   let booted = $state(false);
@@ -255,6 +256,7 @@
     {/if}
 
     <SongMenu />
+    <PlaylistMembershipSheet />
   </div>
   <Toasts />
 {/if}

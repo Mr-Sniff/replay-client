@@ -5,7 +5,10 @@
   import { library } from '../stores/library.svelte';
   import { downloads } from '../stores/downloads.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
+  import { playlistManager } from '../stores/playlist-manager.svelte';
   import { longpress } from '../actions/longpress';
+  import { swipe } from '../actions/swipe';
+  import { playNext } from '../play';
   import { songArt } from '../api/art';
   import Cover from './Cover.svelte';
   import Icon from './Icon.svelte';
@@ -44,7 +47,16 @@
   }
 </script>
 
-<div class="track" class:is-current={isCurrent} class:stagger-item={stagger !== undefined} style:--stagger={stagger ?? 0}>
+<div
+  class="track"
+  class:is-current={isCurrent}
+  class:stagger-item={stagger !== undefined}
+  style:--stagger={stagger ?? 0}
+  use:swipe={{
+    onRight: () => void playNext([song]),
+    onLeft: () => playlistManager.open(song),
+  }}
+>
   <button
     class="track-hit"
     aria-label={`Play ${song.title} by ${song.artist ?? ''}`}

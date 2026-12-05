@@ -6,8 +6,10 @@
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
-  import { playSongs } from '../play';
+  import { playlistManager } from '../stores/playlist-manager.svelte';
+  import { playNext, playSongs } from '../play';
   import { longpress } from '../actions/longpress';
+  import { swipe } from '../actions/swipe';
   import { plural } from '../format';
   import { albumArt, artistArt, playlistArt, songArt } from '../api/art';
   import Cover from '../components/Cover.svelte';
@@ -245,6 +247,10 @@
         class="topcard"
         aria-label={`Top result: play ${top.song.title}`}
         use:longpress={{ onLongPress: () => songMenu.open(top.song) }}
+        use:swipe={{
+          onRight: () => void playNext([top.song]),
+          onLeft: () => playlistManager.open(top.song),
+        }}
         onclick={() => play(top.index)}
       >
         <Cover url={songArt(top.song, 240)} alt="" />
@@ -265,6 +271,10 @@
             style:--stagger={i < 12 ? i : 0}
             aria-label={`Play ${song.title}`}
             use:longpress={{ onLongPress: () => songMenu.open(song) }}
+            use:swipe={{
+              onRight: () => void playNext([song]),
+              onLeft: () => playlistManager.open(song),
+            }}
             onclick={() => play(i)}
           >
             <Cover url={songArt(song, 120)} alt="" />

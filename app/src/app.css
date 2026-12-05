@@ -390,6 +390,8 @@ code { font-family: var(--mono); }
   overflow: hidden;
 }
 .list > * + * { border-top: 1px solid var(--hairline); }
+/* The list clips its own corners; rows inside it (which clip for swipe actions) stay square. */
+.list > .track { border-radius: 0; }
 .empty {
   display: flex;
   flex-direction: column;
@@ -985,6 +987,51 @@ code { font-family: var(--mono); }
 .track-more:active { background: var(--panel-2); }
 .tr-star { margin-left: 4px; color: var(--tint-ink); }
 .tr-dl { margin-left: 4px; color: var(--text-2); display: inline-flex; vertical-align: -2px; }
+
+/* ---------- swipe actions ---------- */
+.swipe-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+.swipe-bg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--fs-13);
+  font-weight: 700;
+  pointer-events: none;
+}
+.swipe-bg.left {
+  left: 0;
+  justify-content: flex-start;
+  background: var(--tint-1);
+  color: var(--on-tint);
+}
+.swipe-bg.right {
+  right: 0;
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+  background: var(--panel-2);
+  color: var(--text);
+}
+.swipe-bg.right .ic { color: var(--tint-ink); }
+.swipe-bg-icon { display: inline-flex; flex: none; }
+/* Spacing lives on the icon, not the strip, so a 0px strip shows nothing at rest. */
+.swipe-bg.left .swipe-bg-icon { margin-left: 16px; }
+.swipe-bg.right .swipe-bg-icon { margin-right: 16px; }
+.swipe-bg[style*="width: 0px"] { visibility: hidden; }
+/* The row now clips, so pull focus rings inside it. */
+.swipe-content button:focus-visible { outline-offset: -2px; }
+
 .artist-row {
   display: flex;
   align-items: center;
@@ -2427,6 +2474,11 @@ code { font-family: var(--mono); }
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
+.menu-actions > button.is-in {
+  background: color-mix(in srgb, var(--panel-2) 88%, var(--tint-1) 12%);
+}
+.menu-actions > button.is-in .ic { color: var(--tint-ink); }
+.menu-actions > button .spinner { margin: 0 4px; }
 .rating-row {
   display: flex;
   align-items: center;

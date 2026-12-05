@@ -155,6 +155,36 @@ async function longPress(locator) {
   await page.locator('.sheet-wrap.open .sheet-panel').first().waitFor({ state: 'visible' });
 }
 
+/** Swipe a row with the mouse; Playwright emits pointer events for it too. */
+async function swipeRow(locator, direction) {
+  await locator.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
+  await settle(150);
+  const box = await locator.boundingBox();
+  assert(box, 'swipe row is not visible');
+  const y = box.y + box.height / 2;
+  const distance = Math.min(150, box.width * 0.55);
+  const startX = direction === 'right' ? box.x + 16 : box.x + box.width - 16;
+  const endX = direction === 'right' ? startX + distance : startX - distance;
+  await page.mouse.move(startX, y);
+  await page.mouse.down();
+  await page.mouse.move(endX, y, { steps: 14 });
+  await page.mouse.up();
+  await settle(600);
+}
+
+/** Wait until the manage-playlists sheet has the list and its membership marks. */
+async function waitForMarks() {
+  await page.waitForFunction(
+    () => {
+      const panel = document.querySelector('.sheet-panel[aria-label="Manage playlists"]');
+      if (!panel || !panel.querySelector('.menu-actions')) return false;
+      return panel.querySelectorAll('.menu-actions .spinner').length === 0;
+    },
+    null,
+    { timeout: 8000 },
+  );
+}
+
 async function noToasts() {
   await page.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, {
     timeout: 8000,
@@ -640,31 +670,97 @@ try {
     await closeSheets();
   });
 
-  await check('song menu: add to playlist sheet', async () => {
+  await check('song menu: manage playlists sheet', async () => {
     await openSongMenu(0);
-    await page.click('.menu-actions button:has-text("Add to playlist")');
-    const addSheet = page.locator('.sheet-panel[aria-label="Add to playlist"]');
-    await addSheet.waitFor({ state: 'visible' });
-    const playlists = addSheet.locator('.menu-actions button');
-    assert((await playlists.count()) > 0, 'no playlists in add sheet');
+    await page.click('.menu-actions button:has-text("Playlists")');
+    const sheet = page.locator('.sheet-panel[aria-label="Manage playlists"]');
+    await sheet.waitFor({ state: 'visible' });
+    await waitForMarks();
+    const unmarked = sheet.locator('.menu-actions button.pl-row:not(.is-in)').first();
+    assert((await unmarked.count()) > 0, 'no unmarked playlists in the manage sheet');
+    const name = ((await unmarked.locator('.grow').textContent()) ?? '').trim();
+    const row = sheet.locator('.menu-actions button.pl-row', { hasText: name }).first();
     await noToasts();
-    await playlists.first().click();
+    await row.click();
     await settle(600);
     const toasts = await toastTexts();
     assert(toasts.length === 1, `add to playlist showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+    assertIncludes(toasts[0], 'Added to');
+    assert(
+      await row.evaluate((el) => el.classList.contains('is-in')),
+      'playlist mark did not appear after adding',
+    );
+    await closeSheets();
   });
 
   await check('song menu: create a playlist', async () => {
     await openSongMenu(1);
-    await page.click('.menu-actions button:has-text("Add to playlist")');
-    const addSheet = page.locator('.sheet-panel[aria-label="Add to playlist"]');
-    await addSheet.waitFor({ state: 'visible' });
-    await addSheet.locator('.inline-form input').fill('QA Mix');
+    await page.click('.menu-actions button:has-text("Playlists")');
+    const sheet = page.locator('.sheet-panel[aria-label="Manage playlists"]');
+    await sheet.waitFor({ state: 'visible' });
+    await waitForMarks();
+    await sheet.locator('.inline-form input').fill('QA Mix');
     await noToasts();
-    await addSheet.locator('.inline-form button').click();
+    await sheet.locator('.inline-form button').click();
     await settle(700);
     const toasts = await toastTexts();
     assert(toasts.length === 1, `create playlist showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+    assertIncludes(toasts[0], 'Created');
+    const created = sheet.locator('.menu-actions button.pl-row', { hasText: 'QA Mix' }).last();
+    await created.waitFor({ state: 'visible' });
+    assert(
+      await created.evaluate((el) => el.classList.contains('is-in')),
+      'created playlist was not marked as containing the song',
+    );
+    await closeSheets();
+  });
+
+  await check('swipe right on a track row queues it next', async () => {
+    await closeSheets();
+    await noToasts();
+    const mini = page.locator('.mini-title');
+    const before = (await mini.count()) ? ((await mini.textContent()) ?? '') : '';
+    await swipeRow(page.locator('.track').first(), 'right');
+    const toasts = await toastTexts();
+    assert(toasts.length === 1, `swipe right showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+    assertIncludes(toasts[0], 'Playing next');
+    const after = (await mini.count()) ? ((await mini.textContent()) ?? '') : '';
+    assert(before === after, `swipe right also played the song (${before} -> ${after})`);
+  });
+
+  await check('swipe left opens manage playlists and toggles membership', async () => {
+    await closeSheets();
+    await noToasts();
+    await swipeRow(page.locator('.track').first(), 'left');
+    const sheet = page.locator('.sheet-panel[aria-label="Manage playlists"]');
+    await sheet.waitFor({ state: 'visible' });
+    await waitForMarks();
+
+    const unmarked = sheet.locator('.menu-actions button.pl-row:not(.is-in)').first();
+    assert((await unmarked.count()) > 0, 'no unmarked playlist to add the swiped song to');
+    const name = ((await unmarked.locator('.grow').textContent()) ?? '').trim();
+
+    await noToasts();
+    await unmarked.click();
+    await settle(600);
+    const added = sheet.locator('.menu-actions button.pl-row.is-in', { hasText: name }).first();
+    assert((await added.count()) > 0, `playlist "${name}" was not marked after adding`);
+    let toasts = await toastTexts();
+    assert(toasts.length === 1, `swipe add showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+    assertIncludes(toasts[0], 'Added to');
+
+    await noToasts();
+    await added.click();
+    await settle(600);
+    const removed = sheet.locator('.menu-actions button.pl-row', { hasText: name }).first();
+    assert(
+      !(await removed.evaluate((el) => el.classList.contains('is-in'))),
+      `playlist "${name}" stayed marked after removing the song`,
+    );
+    toasts = await toastTexts();
+    assert(toasts.length === 1, `swipe remove showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
+    assertIncludes(toasts[0], 'Removed from');
+    await closeSheets();
   });
 
   await check('song menu: download shows one web fallback toast', async () => {
@@ -738,13 +834,19 @@ try {
     assertIncludes(await page.locator('.album-title').textContent(), 'Renamed Live');
   });
 
-  await check('playlist remove a song', async () => {
-    const removes = page.locator('button[aria-label^="Remove "]');
+  await check('playlist remove a song (swipe left, untick)', async () => {
+    assert((await page.locator('button[aria-label^="Remove "]').count()) === 0, 'remove buttons still shown');
     const before = await page.locator('.track').count();
-    if ((await removes.count()) > 0 && before > 1) {
-      await removes.first().click();
-      await settle(800);
-      assert((await page.locator('.track').count()) === before - 1, 'remove from playlist did nothing');
+    if (before > 1) {
+      const name = (await page.locator('.album-title').textContent()).trim();
+      await swipeRow(page.locator('.track').first(), 'left');
+      await waitForMarks();
+      const sheet = page.locator('.sheet-panel[aria-label="Manage playlists"]');
+      await sheet.locator('.menu-actions button.pl-row.is-in', { hasText: name }).first().click();
+      await settle(900);
+      await closeSheets();
+      await settle(500);
+      assert((await page.locator('.track').count()) === before - 1, 'playlist screen did not lose the song');
     }
   });
 

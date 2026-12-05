@@ -1,8 +1,8 @@
 <script lang="ts">
   import Sheet from './Sheet.svelte';
   import Icon from './Icon.svelte';
-  import AddToPlaylistSheet from './AddToPlaylistSheet.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
+  import { playlistManager } from '../stores/playlist-manager.svelte';
   import { library } from '../stores/library.svelte';
   import { downloads } from '../stores/downloads.svelte';
   import { ui } from '../stores/ui.svelte';
@@ -12,15 +12,19 @@
   import { ReplayPlayer } from '../native/player';
   import { player } from '../stores/player.svelte';
 
-  let showPlaylists = $state(false);
-
   const song = $derived(songMenu.song);
   const starred = $derived(song ? library.isStarred(song.id, Boolean(song.starred)) : false);
   const downloaded = $derived(song ? Boolean(downloads.byId(song.id)) : false);
 
   function close(): void {
-    showPlaylists = false;
     songMenu.close();
+  }
+
+  function openPlaylists(): void {
+    const current = song;
+    if (!current) return;
+    songMenu.close();
+    playlistManager.open(current);
   }
 
   async function run(action: () => Promise<void>, message?: string): Promise<void> {
@@ -35,7 +39,7 @@
   }
 </script>
 
-<Sheet open={Boolean(song) && !showPlaylists} title={song?.title ?? ''} onclose={close}>
+<Sheet open={Boolean(song)} title={song?.title ?? ''} onclose={close}>
   {#if song}
     <p class="menu-sub">{song.artist ?? ''}{song.album ? ` · ${song.album}` : ''}</p>
 
@@ -46,8 +50,8 @@
       <button onclick={() => run(() => addToQueue([song]))}>
         <Icon name="queue" /> Add to queue
       </button>
-      <button onclick={() => (showPlaylists = true)}>
-        <Icon name="plus" /> Add to playlist
+      <button onclick={openPlaylists}>
+        <Icon name="plus" /> Playlists
       </button>
       <button
         onclick={() =>
@@ -119,12 +123,3 @@
     </div>
   {/if}
 </Sheet>
-
-{#if song}
-  <AddToPlaylistSheet
-    open={showPlaylists}
-    songId={song.id}
-    onclose={() => (showPlaylists = false)}
-    onadded={close}
-  />
-{/if}

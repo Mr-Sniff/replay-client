@@ -6,7 +6,6 @@
   import { friendlyError } from '../api/subsonic';
   import { player } from '../stores/player.svelte';
   import { auth } from '../stores/auth.svelte';
-  import { library } from '../stores/library.svelte';
   import { ui } from '../stores/ui.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
   import { toast } from '../stores/toast.svelte';
@@ -109,7 +108,6 @@
   const coverUrl = $derived(
     current?.coverUrl || coverArt(current?.albumId ?? current?.id, 800),
   );
-  const starred = $derived(current ? library.isStarred(current.id, Boolean(current.starred)) : false);
   const dotCount = 32;
   const litDots = $derived(duration ? Math.round((position / duration) * dotCount) : 0);
 
@@ -483,19 +481,6 @@
     }).catch((err) => toast.error(friendlyError(err)));
   }
 
-  async function toggleStar(): Promise<void> {
-    if (!current) return;
-    try {
-      const client = auth.require();
-      if (starred) await client.unstar({ id: current.id });
-      else await client.star({ id: current.id });
-      current.starred = !starred;
-      library.setStar(current.id, !starred);
-    } catch (err) {
-      toast.error(friendlyError(err));
-    }
-  }
-
   async function cycleRepeat(): Promise<void> {
     const next = player.state.repeat === 'off' ? 'all' : player.state.repeat === 'all' ? 'one' : 'off';
     try {
@@ -743,8 +728,8 @@
         </button>
         <span class="now-eyebrow">Now playing</span>
         {#if current}
-          <button class="iconbtn soft" aria-label={starred ? 'Unstar track' : 'Star track'} class:on={starred} onclick={toggleStar}>
-            <Icon name={starred ? 'heartFilled' : 'heart'} size={20} />
+          <button class="iconbtn soft" aria-label="Song options" onclick={() => current && songMenu.open(songFromTrack(current))}>
+            <Icon name="more" size={20} />
           </button>
         {:else}
           <span class="now-spacer"></span>
