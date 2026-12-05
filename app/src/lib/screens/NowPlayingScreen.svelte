@@ -38,7 +38,7 @@
   const SPEED_CHIPS = [0.75, 1, 1.25, 1.5, 2];
   /** Desktop accent plate width: 380 px panels plus 12 px margins on each side. */
   const DESKTOP_PLATE = 404;
-  const DESKTOP_RAMP = 120;
+  const DESKTOP_RAMP = 80;
   const MOBILE_RAMP = 95;
 
   let now = $state(Date.now());
