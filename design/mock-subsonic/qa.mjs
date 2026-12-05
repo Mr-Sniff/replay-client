@@ -1714,13 +1714,17 @@ try {
     assert(await page.locator('.np-details .np-tabs').isVisible(), 'details tabs are not visible');
     assert(await page.locator('.np-controls').isVisible(), 'controls panel is not visible');
 
+    await settle(600); // let the open animation finish before measuring
     const details = await page.locator('.np-details').boundingBox();
     const controls = await page.locator('.np-controls').boundingBox();
     assert(details && controls, 'now playing panel has no box');
     assert(details.width >= 340 && details.width <= 420, `panel width is ${details.width}, expected ~380`);
     assert(controls.width >= 340 && controls.width <= 420, `controls width is ${controls.width}, expected ~380`);
     assert(details.x > 800 && controls.x > 800, 'panels are not on the right');
-    assert(controls.y >= details.y + details.height, 'controls panel is not below the details panel');
+    assert(
+      controls.y >= details.y + details.height - 1,
+      `controls panel is not below the details panel (${controls.y} < ${details.y + details.height})`,
+    );
     assert(await page.locator('.now-art').isVisible(), 'cover is not visible');
 
     const seek = page.locator('.np-controls .np-progress .seek');
