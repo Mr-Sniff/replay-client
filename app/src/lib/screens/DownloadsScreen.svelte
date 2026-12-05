@@ -10,7 +10,7 @@
   import { settings } from '../stores/settings.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
-  import { cancelDownloads, playSongs, removeDownloads, songFromTrack } from '../play';
+  import { cancelDownloads, playSongs, removeDownloads, retryDownloads, songFromTrack } from '../play';
   import { formatBytes, formatNumber, plural, titleCase } from '../format';
   import Segmented from '../components/Segmented.svelte';
   import Cover from '../components/Cover.svelte';
@@ -21,6 +21,8 @@
   type DownloadSort = 'recent' | 'name' | 'size';
 
   const SORT_KEY = 'rp.downloadsSort.v1';
+  /** Compact queue/failed lists show this many rows before "and N more". */
+  const QUEUE_LIMIT = 100;
   const SEGMENTS: { value: DownloadSegment; label: string }[] = [
     { value: 'songs', label: 'Songs' },
     { value: 'albums', label: 'Albums' },
@@ -51,8 +53,20 @@
   let playlists = $state<Playlist[]>([]);
   let loadingPlaylists = $state(false);
   let busy = $state(false);
+  let showQueue = $state(false);
+  let showFailed = $state(false);
 
   const q = $derived(query.trim().toLowerCase());
+  const downloading = $derived(
+    downloads.active.filter((track) => track.status === 'downloading'),
+  );
+  const queued = $derived(downloads.active.filter((track) => track.status === 'queued'));
+  const failed = $derived(downloads.failed);
+  const batchPercent = $derived(
+    downloads.batchTotal > 0
+      ? Math.min(100, Math.round((downloads.batchDone / downloads.batchTotal) * 100))
+      : 0,
+  );
 
   onMount(() => {
     void downloads.refresh();
@@ -162,6 +176,19 @@
     await cancel(downloads.active.map((track) => track.id));
   }
 
+  async function dismissAllFailed(): Promise<void> {
+    await cancel(failed.map((track) => track.id));
+  }
+
+  async function retryFailed(): Promise<void> {
+    busy = true;
+    try {
+      await retryDownloads(failed);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function removeOne(track: DownloadedTrack): Promise<void> {
     await removeDownloads([track.id]);
   }
@@ -209,7 +236,7 @@
           ? `Following ${playlist.name} · ${added} ${plural(added, 'song')} queued`
           : `Following ${playlist.name}`,
       );
-      adding = false;
+      // Keep the sheet open so several playlists can be followed in a row.
     } catch (err) {
       toast.error(friendlyError(err));
     } finally {
@@ -304,59 +331,156 @@
     <div class="sec-head">
       <h2 class="h2">Active downloads</h2>
       <span class="mini-note">
-        {#if downloads.active.length}
+        {#if downloading.length}
           {#if downloads.batchTotal > 0}
             {downloads.batchDone} of {downloads.batchTotal}
           {:else}
-            {downloads.active.length} downloading
+            {downloading.length} downloading
           {/if}
+        {:else if queued.length}
+          {queued.length} queued
+        {:else if failed.length}
+          {failed.length} failed
         {:else}
           Idle
         {/if}
       </span>
     </div>
-    {#if downloads.active.length || downloads.failed.length}
-      {#each downloads.active as track (track.id)}
+
+    {#if downloads.batchTotal > 0 && downloads.active.length}
+      <div class="dl-overall">
+        <div class="dl-progress-head">
+          <span class="track-title">Batch progress</span>
+          <span class="mini-note">{downloads.batchDone} of {downloads.batchTotal}</span>
+        </div>
+        <div class="storage-bar dl-bar" aria-hidden="true">
+          <span style={`width:${batchPercent}%`}></span>
+        </div>
+      </div>
+    {/if}
+
+    {#if downloading.length}
+      {#each downloading as track (track.id)}
         <div class="dl-progress">
           <div class="dl-progress-head">
             <span class="track-title">{track.item.title}</span>
-            <span class="mini-note">{percentOf(track)}%</span>
+            <span class="dl-progress-end">
+              <span class="mini-note">{percentOf(track)}%</span>
+              <button
+                class="track-more"
+                aria-label={`Cancel ${track.item.title}`}
+                title="Cancel download"
+                onclick={() => cancel([track.id])}
+                disabled={busy}
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </span>
           </div>
           <div class="storage-bar dl-bar" aria-hidden="true">
             <span style={`width:${percentOf(track)}%`}></span>
           </div>
-          <button
-            class="text-btn danger"
-            aria-label={`Cancel ${track.item.title}`}
-            onclick={() => cancel([track.id])}
-            disabled={busy}
-          >
-            Cancel
-          </button>
         </div>
       {/each}
-      {#each downloads.failed as track (track.id)}
-        <div class="dl-progress dl-failed">
-          <div class="dl-progress-head">
-            <span class="track-title">{track.item.title}</span>
-            <span class="mini-note">{track.error || 'Failed'}</span>
+    {:else if queued.length}
+      <p class="setting-note dl-waiting">Waiting for the next download…</p>
+    {/if}
+
+    {#if queued.length}
+      <div class="dl-collapse">
+        <button
+          class="dl-collapse-head"
+          aria-expanded={showQueue}
+          onclick={() => (showQueue = !showQueue)}
+        >
+          <span class="track-title">{queued.length} queued</span>
+          <span class="mini-note">
+            {showQueue ? 'Hide queue' : 'Show queue'}
+            <Icon name={showQueue ? 'chevronUp' : 'chevronDown'} size={14} />
+          </span>
+        </button>
+        {#if showQueue}
+          <div class="dl-compact">
+            {#each queued.slice(0, QUEUE_LIMIT) as track (track.id)}
+              <div class="dl-compact-row">
+                <span class="dl-compact-main">
+                  <span class="dl-compact-title">{track.item.title}</span>
+                  <span class="dl-compact-artist">{track.item.artist}</span>
+                </span>
+                <button
+                  class="track-more dl-compact-x"
+                  aria-label={`Cancel ${track.item.title}`}
+                  title="Cancel"
+                  onclick={() => cancel([track.id])}
+                  disabled={busy}
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+            {/each}
+            {#if queued.length > QUEUE_LIMIT}
+              <p class="mini-note dl-more">and {queued.length - QUEUE_LIMIT} more</p>
+            {/if}
           </div>
-          <button
-            class="text-btn danger"
-            aria-label={`Cancel ${track.item.title}`}
-            onclick={() => cancel([track.id])}
-            disabled={busy}
-          >
-            Dismiss
+        {/if}
+      </div>
+    {/if}
+
+    {#if failed.length}
+      <div class="dl-collapse dl-failed-block">
+        <button
+          class="dl-collapse-head"
+          aria-expanded={showFailed}
+          onclick={() => (showFailed = !showFailed)}
+        >
+          <span class="track-title">{failed.length} failed</span>
+          <span class="mini-note">
+            {showFailed ? 'Hide failed' : 'Show failed'}
+            <Icon name={showFailed ? 'chevronUp' : 'chevronDown'} size={14} />
+          </span>
+        </button>
+        {#if showFailed}
+          <div class="dl-compact">
+            {#each failed.slice(0, QUEUE_LIMIT) as track (track.id)}
+              <div class="dl-compact-row">
+                <span class="dl-compact-main">
+                  <span class="dl-compact-title">{track.item.title}</span>
+                  <span class="dl-compact-artist">{track.error || 'Failed'}</span>
+                </span>
+                <button
+                  class="track-more dl-compact-x"
+                  aria-label={`Dismiss ${track.item.title}`}
+                  title="Dismiss"
+                  onclick={() => cancel([track.id])}
+                  disabled={busy}
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+            {/each}
+            {#if failed.length > QUEUE_LIMIT}
+              <p class="mini-note dl-more">and {failed.length - QUEUE_LIMIT} more</p>
+            {/if}
+          </div>
+        {/if}
+        <div class="text-actions">
+          <button class="text-btn accent" onclick={retryFailed} disabled={busy}>
+            <Icon name="refresh" size={15} /> Retry all
+          </button>
+          <button class="text-btn danger" onclick={dismissAllFailed} disabled={busy}>
+            Dismiss all
           </button>
         </div>
-      {/each}
+      </div>
+    {/if}
+
+    {#if downloads.active.length}
       <div class="text-actions">
-        <button class="text-btn danger" onclick={cancelAll} disabled={busy || !downloads.active.length}>
+        <button class="text-btn danger" onclick={cancelAll} disabled={busy}>
           Cancel all
         </button>
       </div>
-    {:else}
+    {:else if !failed.length}
       <div class="empty dl-empty">
         <Icon name="download" size={22} />
         <p>Nothing downloading. Use the download button on any album, playlist or song.</p>

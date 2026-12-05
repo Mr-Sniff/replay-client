@@ -1041,6 +1041,12 @@ try {
     const text = ((await followed.textContent()) ?? '').trim();
     assertIncludes(text, 'Playlist');
     assertIncludes(text, 'song');
+    // Picking keeps the sheet open so several playlists can be followed in a row, but the
+    // picked row is checked and disabled; close the sheet for the next steps.
+    const picked = sheet.locator('button.pl-row', { hasText: 'Empty Shelf' }).first();
+    assert(await picked.isDisabled(), 'picked playlist row is not disabled');
+    await page.keyboard.press('Escape');
+    await settle(300);
   });
 
   await check('check now downloads songs added to a followed playlist', async () => {

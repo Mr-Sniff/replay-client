@@ -1,7 +1,7 @@
 /** Playback and download actions shared by all screens. */
 
 import { ReplayPlayer } from './native/player';
-import type { DownloadGroup, TrackItem } from './native/player';
+import type { DownloadGroup, DownloadedTrack, TrackItem } from './native/player';
 import type { Album, Song } from './api/subsonic';
 import { auth } from './stores/auth.svelte';
 import { settings } from './stores/settings.svelte';
@@ -170,6 +170,24 @@ export async function cancelDownloads(ids: string[]): Promise<void> {
     await ReplayPlayer.deleteDownloads({ ids });
     await downloads.refresh();
     toast.show(ids.length === 1 ? 'Download cancelled' : `${ids.length} downloads cancelled`);
+  } catch (err) {
+    toast.error(friendlyError(err));
+  }
+}
+
+/** Re-queue failed downloads; the native manager resets FAILED rows to queued. */
+export async function retryDownloads(tracks: DownloadedTrack[]): Promise<void> {
+  if (!tracks.length) return;
+  try {
+    await ReplayPlayer.download({
+      items: tracks.map((track) => track.item),
+      group: { type: 'track', id: 'retry', name: 'Retried downloads' },
+    });
+    downloads.noteBatch(tracks.map((track) => track.id));
+    await downloads.refresh();
+    toast.show(
+      `Retrying ${tracks.length} ${tracks.length === 1 ? 'download' : 'downloads'}`,
+    );
   } catch (err) {
     toast.error(friendlyError(err));
   }

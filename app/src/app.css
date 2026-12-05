@@ -2678,15 +2678,86 @@ code { font-family: var(--mono); }
   border-top: 1px solid var(--hairline);
 }
 .dl-progress:first-of-type { border-top: 0; }
+.dl-overall {
+  padding: 2px 0 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+.dl-overall + .dl-progress { border-top: 0; }
 .dl-progress-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
 }
+.dl-progress-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.dl-progress-end .mini-note { max-width: none; white-space: nowrap; }
+.dl-progress-end .track-more {
+  width: 36px;
+  height: 36px;
+  margin: -6px -8px -6px 0;
+}
 .dl-bar { height: 6px; margin-top: 8px; }
 .dl-progress .text-btn { margin-top: 2px; }
-.dl-progress .mini-note { max-width: 140px; white-space: normal; text-align: right; }
+.dl-progress > .mini-note { max-width: 140px; white-space: normal; text-align: right; }
+.dl-waiting { margin: 6px 0 2px; }
+.dl-collapse {
+  border-top: 1px solid var(--hairline);
+  margin-top: 8px;
+}
+.dl-collapse-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 0;
+  background: none;
+  border: 0;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.dl-collapse-head .mini-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.dl-compact { padding: 0 0 6px; }
+.dl-compact-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+}
+.dl-compact-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dl-compact-title,
+.dl-compact-artist {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dl-compact-title { font-size: var(--fs-13); color: var(--text); }
+.dl-compact-artist { font-size: var(--fs-11); color: var(--text-2); }
+.dl-compact-x {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  margin-right: -6px;
+}
+.dl-more { padding: 4px 0 2px; }
+.dl-failed-block .text-actions { padding-bottom: 4px; }
 .dl-empty { margin-top: 8px; padding: 18px 16px; }
 .dl-follow .setting-name { flex: 1; min-width: 0; }
 .dl-follow .setting-inline { gap: 2px; }

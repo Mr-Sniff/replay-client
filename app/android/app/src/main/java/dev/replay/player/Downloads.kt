@@ -49,6 +49,19 @@ class Downloads private constructor(private val context: Context) {
         val freeBytes: Long,
     )
 
+    /** Live queue totals for the download foreground-service notification. */
+    data class StatusSnapshot(
+        val queued: Int,
+        val downloading: Int,
+        val failed: Int,
+        val batchDone: Int,
+        val batchTotal: Int,
+        val currentTitle: String?,
+        val waitingForWifi: Boolean,
+    ) {
+        val hasWork: Boolean get() = queued > 0 || downloading > 0
+    }
+
     private class StorageLimitException : Exception()
 
     private val db = Db.get(context)
@@ -56,6 +69,8 @@ class Downloads private constructor(private val context: Context) {
     private val channel = Channel<DownloadJob>(Channel.UNLIMITED)
     private val lock = Any()
     private val queued = HashSet<String>()
+    /** Ids of the latest download action, for the notification's "12 of 355" progress. */
+    private val batchIds = LinkedHashSet<String>()
     private val cancelled = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val lastProgressEmit = ConcurrentHashMap<String, Long>()
 
@@ -82,10 +97,13 @@ class Downloads private constructor(private val context: Context) {
         scope.launch {
             runCatching {
                 val leftovers = db.queuedDownloads()
+                if (leftovers.isEmpty()) return@runCatching
+                noteBatch(leftovers.map { it.item }, reset = false)
                 for (row in leftovers) {
                     db.resetDownloadQueued(row.id)
                     enqueueInternal(row.item)
                 }
+                DownloadService.start(context)
             }
         }
     }
@@ -99,6 +117,9 @@ class Downloads private constructor(private val context: Context) {
 
     suspend fun enqueue(items: List<TrackItem>, group: DownloadGroup) {
         init()
+        // Start a fresh batch unless other downloads are still queued or running.
+        val batchWasIdle = db.queuedDownloads().isEmpty()
+        var work = false
         for (item in items) {
             if (item.id.isBlank()) continue
             val existing = db.getDownload(item.id)
@@ -109,17 +130,23 @@ class Downloads private constructor(private val context: Context) {
                     DownloadStatus.FAILED -> {
                         db.resetDownloadQueued(item.id)
                         enqueueInternal(item)
+                        work = true
                     }
                     else -> {
                         // Already queued/downloading; the group was added above.
+                        work = true
                     }
                 }
             } else {
                 db.insertDownload(item, group, System.currentTimeMillis())
                 emitRow(item.id)
                 enqueueInternal(item)
+                work = true
             }
         }
+        if (!work) return
+        noteBatch(items, reset = batchWasIdle)
+        DownloadService.start(context)
     }
 
     fun snapshot(): Snapshot {
@@ -129,6 +156,27 @@ class Downloads private constructor(private val context: Context) {
             tracks = tracks,
             usedBytes = usedBytes(),
             freeBytes = context.filesDir.usableSpace,
+        )
+    }
+
+    /** Queue totals and current track, polled by [DownloadService] for its notification. */
+    fun statusSnapshot(): StatusSnapshot {
+        init()
+        val rows = db.listDownloads()
+        val byId = rows.associateBy { it.id }
+        val batch = synchronized(lock) { batchIds.toList() }
+        val current = rows.firstOrNull { it.status == DownloadStatus.DOWNLOADING }
+        val queued = rows.count { it.status == DownloadStatus.QUEUED }
+        val downloading = rows.count { it.status == DownloadStatus.DOWNLOADING }
+        val failed = rows.count { it.status == DownloadStatus.FAILED }
+        return StatusSnapshot(
+            queued = queued,
+            downloading = downloading,
+            failed = failed,
+            batchDone = batch.count { byId[it]?.status == DownloadStatus.DONE },
+            batchTotal = batch.size,
+            currentTitle = current?.item?.title?.takeIf { it.isNotBlank() },
+            waitingForWifi = queued > 0 && settings.wifiOnly && !NetworkMonitor.wifi,
         )
     }
 
@@ -172,6 +220,12 @@ class Downloads private constructor(private val context: Context) {
         refreshCache()
     }
 
+    /** Cancel every queued or in-progress download (the notification's "Cancel all"). */
+    suspend fun cancelAll() {
+        val ids = db.queuedDownloads().map { it.id }
+        if (ids.isNotEmpty()) delete(ids)
+    }
+
     /* --------------------------------------------------------------------- */
     /* Workers                                                                */
     /* --------------------------------------------------------------------- */
@@ -195,6 +249,15 @@ class Downloads private constructor(private val context: Context) {
         }
         cancelled.remove(item.id)
         channel.trySend(DownloadJob(item))
+    }
+
+    private fun noteBatch(items: List<TrackItem>, reset: Boolean) {
+        val ids = items.map { it.id }.filter { it.isNotBlank() }
+        if (ids.isEmpty()) return
+        synchronized(lock) {
+            if (reset) batchIds.clear()
+            batchIds.addAll(ids)
+        }
     }
 
     private suspend fun process(item: TrackItem) {
