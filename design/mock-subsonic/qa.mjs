@@ -1279,6 +1279,41 @@ try {
     );
   });
 
+  /* ---------------- casting ---------------- */
+  await check('cast button opens the Play on sheet', async () => {
+    await page.click('button[aria-label="Back"]');
+    await settle(300);
+    await page.click(tab('Library'));
+    await page.click(segment('Tracks'));
+    await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.track-hit').first().click();
+    await settle(900);
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+
+    await page.click('button[aria-label="Play on"]');
+    const sheet = page.locator('.sheet-panel[aria-label="Play on"]');
+    await sheet.waitFor({ state: 'visible', timeout: 10000 });
+    assertIncludes(await sheet.textContent(), 'This phone');
+    await sheet.locator('.cast-empty').waitFor({ state: 'visible', timeout: 10000 });
+    assertIncludes(await sheet.locator('.cast-empty').textContent(), 'No cast devices');
+
+    // Escape closes the sheet (and the now-playing overlay behind it).
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'detached', timeout: 5000 });
+    const closeNow = page.locator('button[aria-label="Close now playing"]');
+    if (await closeNow.count()) {
+      await closeNow.click();
+      await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+    }
+
+    // Back to Settings for the checks that follow.
+    await page.click(tab('Home'));
+    await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Settings"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
   /* ---------------- handoff / remote control ---------------- */
   await check('devices sheet lists another session', async () => {
     const track = (id, title, artist, album, albumId, durationMs) => ({

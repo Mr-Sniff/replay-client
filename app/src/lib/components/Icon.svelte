@@ -65,6 +65,8 @@
       '<path d="M4 9.5h3l4-3.2v11.4l-4-3.2H4z"/><path d="M15 9a4 4 0 0 1 0 6M17.6 6.4a7.6 7.6 0 0 1 0 11.2"/>',
     devices:
       '<rect x="3" y="5" width="13" height="9" rx="1.6"/><path d="M6 17h7"/><rect x="16" y="10" width="5" height="10" rx="1.4"/>',
+    cast:
+      '<path d="M3 17.6a3.4 3.4 0 0 1 3.4 3.4M3 13.6a7.4 7.4 0 0 1 7.4 7.4M3 9.6a11.4 11.4 0 0 1 11.4 11.4"/><path d="M3 7.4V5.6A1.6 1.6 0 0 1 4.6 4h14.8A1.6 1.6 0 0 1 21 5.6v12.8a1.6 1.6 0 0 1-1.6 1.6h-2.8"/>',
     phone: '<rect x="7" y="3" width="10" height="18" rx="2.2"/><path d="M10.5 18h3"/>',
     desktop:
       '<rect x="3" y="4" width="18" height="12" rx="1.8"/><path d="M8 20h8M12 16v4"/>',

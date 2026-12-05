@@ -20,7 +20,7 @@ import java.util.TimeZone
  * buffering clock only runs while playWhenReady is true.
  */
 class PlayTracker(
-    private val player: Player,
+    private var player: Player,
     private val db: Db,
     private val config: () -> PlayerConfig,
     private val scrobbler: Scrobbler,
@@ -41,6 +41,31 @@ class PlayTracker(
     /** Lyrics tab or full-screen lyrics are open; the tracker parts this out of msPlayed. */
     @Volatile
     var lyricsVisible: Boolean = false
+
+    /**
+     * Set while the sound leaves through a cast/DLNA renderer. The time-weighted EVENTS.md v2
+     * `output` then records "cast" + the device name instead of the phone's speaker/Bluetooth.
+     */
+    @Volatile
+    var externalOutput: OutputInfo? = null
+
+    /**
+     * The service switches between the local ExoPlayer and the cast/DLNA player. Fold the time
+     * that belongs to the old player before reading anything from the new one.
+     */
+    fun setPlayer(newPlayer: Player) {
+        if (player === newPlayer) return
+        fold()
+        player = newPlayer
+        if (player.isPlaying) onPlayingStarted()
+    }
+
+    /** Re-sample the output after a cast session starts or ends. */
+    fun refreshOutput() {
+        if (current == null) return
+        fold()
+        currentOutput = outputNow()
+    }
 
     private var currentItem: TrackItem? = null
     private val main = Handler(Looper.getMainLooper())
@@ -80,7 +105,7 @@ class PlayTracker(
         val cfg = config()
         val now = System.currentTimeMillis()
         val startRt = SystemClock.elapsedRealtime()
-        currentOutput = AudioOutputTracker.current()
+        currentOutput = outputNow()
         speedMs.clear()
         outputMs.clear()
         outputNames.clear()
@@ -188,7 +213,7 @@ class PlayTracker(
     fun onPlayingStarted() {
         cancelPauseTimeout()
         if (current == null) return
-        currentOutput = AudioOutputTracker.current()
+        currentOutput = outputNow()
         if (player.isPlaying && playStartRt == null) {
             playStartRt = SystemClock.elapsedRealtime()
         }
@@ -224,7 +249,7 @@ class PlayTracker(
     /** Called once per second by the service. */
     fun tick() {
         val event = current ?: return
-        currentOutput = AudioOutputTracker.current()
+        currentOutput = outputNow()
         fold()
         if (event.durationMs <= 0) {
             val playerDuration = player.duration
@@ -314,6 +339,8 @@ class PlayTracker(
     private fun isBuffering(): Boolean =
         player.playWhenReady && player.playbackState == Player.STATE_BUFFERING
 
+    private fun outputNow(): OutputInfo = externalOutput ?: AudioOutputTracker.current()
+
     private fun stallNow(): Long {
         val started = bufferingStartRt ?: return stallBaseMs
         return stallBaseMs + (SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
@@ -342,7 +369,7 @@ class PlayTracker(
                 if (!EnergyStats.isScreenOnNow()) event.screenOffMs += delta
             }
         }
-        currentOutput = AudioOutputTracker.current()
+        currentOutput = outputNow()
         playStartRt = if (player.isPlaying) now else null
     }
 

@@ -12,6 +12,7 @@
   import { downloads, downloadCover } from '../stores/downloads.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
   import { devicesSheet } from '../stores/devices-sheet.svelte';
+  import { castSheet } from '../stores/cast-sheet.svelte';
   import { playlistManager } from '../stores/playlist-manager.svelte';
   import { toast } from '../stores/toast.svelte';
   import { registerBack } from '../stores/back.svelte';
@@ -67,6 +68,7 @@
 
   /** EVENTS.md v2 lyricsMs: the Lyrics tab while the sheet is open, or the full-screen overlay. */
   const lyricsVisible = $derived(lyricsFullscreen || (sheetOpen && tab === 'lyrics'));
+  let castVolumeTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect(() => {
     void ReplayPlayer.setLyricsVisible({ visible: lyricsVisible }).catch(() => undefined);
@@ -74,6 +76,7 @@
 
   onDestroy(() => {
     void ReplayPlayer.setLyricsVisible({ visible: false }).catch(() => undefined);
+    if (castVolumeTimer) clearTimeout(castVolumeTimer);
   });
 
   type QueueItem = QueueState['items'][number];
@@ -141,6 +144,7 @@
   const sleep = $derived(
     player.state.sleep ?? { endsAtMs: null, finishSong: false, waitingForSongEnd: false },
   );
+  const cast = $derived(player.state.cast);
   const sleepActive = $derived(sleep.waitingForSongEnd || sleep.endsAtMs !== null);
   const sleepRemainingMs = $derived(sleep.endsAtMs ? Math.max(0, sleep.endsAtMs - now) : 0);
   const appliedSpeed = $derived(player.state.speed || settings.s.playbackSpeed || 1);
@@ -584,6 +588,17 @@
     setVolumePercent(Number((event.currentTarget as HTMLInputElement).value));
   }
 
+  function setCastVolume(event: Event): void {
+    const volume = Number((event.currentTarget as HTMLInputElement).value);
+    if (castVolumeTimer) clearTimeout(castVolumeTimer);
+    castVolumeTimer = setTimeout(() => {
+      castVolumeTimer = null;
+      void ReplayPlayer.setCastVolume({ volume }).catch((err) =>
+        toast.error(friendlyError(err)),
+      );
+    }, 120);
+  }
+
   async function cycleRepeat(): Promise<void> {
     const next = player.state.repeat === 'off' ? 'all' : player.state.repeat === 'all' ? 'one' : 'off';
     try {
@@ -918,6 +933,16 @@
               <Icon name="devices" size={20} />
             </button>
           {/if}
+          {#if player.state.castAvailable !== false}
+            <button
+              class="iconbtn soft"
+              aria-label="Play on"
+              title="Play on"
+              onclick={() => castSheet.show()}
+            >
+              <Icon name="cast" size={20} />
+            </button>
+          {/if}
           <button
             class="iconbtn soft"
             aria-label="Song options"
@@ -1002,6 +1027,28 @@
               </div>
             {/each}
           </div>
+
+          {#if cast?.active}
+            <div class="np-cast">
+              <button class="np-cast-target" onclick={() => castSheet.show()}>
+                <Icon name="cast" size={13} />
+                <span>Playing on {cast?.deviceName}</span>
+              </button>
+              <span class="np-cast-volume">
+                <Icon name="volume" size={15} />
+                <input
+                  class="range"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={cast?.volume ?? 100}
+                  aria-label="Cast volume"
+                  oninput={setCastVolume}
+                />
+              </span>
+            </div>
+          {/if}
 
           <div class="np-progress">
             <div

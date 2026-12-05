@@ -182,6 +182,24 @@ export interface SleepState {
   waitingForSongEnd: boolean;
 }
 
+/* ---------- casting (Android: Chromecast + DLNA) ---------- */
+
+export interface CastDevice {
+  id: string;
+  name: string;
+  type: 'chromecast' | 'dlna';
+  model?: string;
+}
+
+/** Active cast target. The phone relays the audio so the renderer never reaches Navidrome. */
+export interface CastState {
+  active: boolean;
+  deviceName: string;
+  type: 'chromecast' | 'dlna';
+  /** 0..100 device volume while casting. */
+  volume?: number;
+}
+
 export interface PlayerState {
   playing: boolean;
   buffering: boolean;
@@ -194,6 +212,8 @@ export interface PlayerState {
   fromDownload: boolean;      // current item plays from a local file
   speed: number;              // playback rate, pitch preserved (0.5–2.0)
   sleep: SleepState;
+  cast: CastState | null;     // active Chromecast/DLNA target
+  castAvailable?: boolean;    // false when Google Play Services / Cast is unavailable
   error?: string;             // last playback error, cleared on next successful play
 }
 
@@ -407,6 +427,16 @@ export interface ReplayPlayerPlugin {
   getState(): Promise<PlayerState>;
   getQueue(): Promise<QueueState>;
 
+  /* ---------- casting ---------- */
+  /** Start the "Play on" scan (Chromecast routes + DLNA SSDP). Devices arrive as 'castDevices'. */
+  startCastDiscovery(): Promise<void>;
+  stopCastDiscovery(): Promise<void>;
+  /** Move the current queue/index/position to a device from the latest 'castDevices' event. */
+  castTo(opts: { id: string }): Promise<void>;
+  stopCasting(): Promise<void>;
+  /** 0..100 volume on the active renderer. */
+  setCastVolume(opts: { volume: number }): Promise<void>;
+
   /** Plays, newest first. Includes the in-progress play (end === null) at the top if any. */
   getPlays(opts: { limit: number; beforeStart?: string; sinceStart?: string }): Promise<{ plays: PlayEvent[] }>;
   deletePlay(opts: { id: string }): Promise<void>;
@@ -496,6 +526,11 @@ export interface ReplayPlayerPlugin {
   addListener(event: 'update', fn: (u: AppUpdateProgress) => void): Promise<PluginListenerHandle>;
   /** 'toast': a short message from the native side (e.g. "Continued on <device>"). */
   addListener(event: 'toast', fn: (t: { text: string }) => void): Promise<PluginListenerHandle>;
+  /** 'castDevices': the current Chromecast/DLNA list while the "Play on" sheet is open. */
+  addListener(
+    event: 'castDevices',
+    fn: (d: { devices: CastDevice[]; scanning: boolean }) => void,
+  ): Promise<PluginListenerHandle>;
 
   /** Native diagnostics ring buffer (last 300 lines, newest last). */
   getDiagnostics(): Promise<{ lines: string[] }>;
@@ -528,6 +563,7 @@ const LOGGED_METHODS = new Set<string>([
   'setSpeed', 'setSleepTimer', 'extendSleepTimer', 'cancelSleepTimer',
   'getState', 'getQueue', 'getPlays', 'deletePlay', 'clearPlays', 'getScrobbleQueue',
   'setLyricsVisible', 'noteRating', 'setReplayConfig', 'syncNow', 'getSyncStatus', 'retryRejected',
+  'startCastDiscovery', 'stopCastDiscovery', 'castTo', 'stopCasting', 'setCastVolume',
   'getSessions', 'takeover', 'sendCommand', 'deleteSession',
   'checkForUpdate', 'downloadUpdate', 'installUpdate',
   'download',

@@ -53,6 +53,12 @@ dependencies {
     implementation "androidx.media3:media3-session:$media3Version"
     implementation "androidx.media3:media3-datasource:$media3Version"
     implementation "androidx.media3:media3-common:$media3Version"
+    // Google Cast in the MediaSession world: CastPlayer switches between ExoPlayer and the
+    // default media receiver, exactly like the local player (position, queue, volume).
+    implementation "androidx.media3:media3-cast:$media3Version"
+    implementation "com.google.android.gms:play-services-cast-framework:22.3.1"
+    // We use MediaRouter directly for the custom Chromecast list in the "Play on" sheet.
+    implementation "androidx.mediarouter:mediarouter:1.8.1"
     implementation "androidx.palette:palette:1.0.0"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"
 

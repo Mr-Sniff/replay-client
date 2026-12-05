@@ -23,6 +23,7 @@
   }
 
   const current = $derived(player.state.current);
+  const cast = $derived(player.state.cast);
   const pct = $derived(player.progress * 100);
   const canNext = $derived(
     player.state.index >= 0 &&
@@ -369,7 +370,13 @@
             </span>
             <span class="mini-text">
               <span class="mini-title">{layer.title}</span>
-              <span class="mini-artist">{layer.artist}</span>
+              <span class="mini-artist" class:mini-cast={cast?.active}>
+                {#if cast?.active}
+                  <Icon name="cast" size={9} /><span>Playing on {cast?.deviceName}</span>
+                {:else}
+                  {layer.artist}
+                {/if}
+              </span>
             </span>
           </span>
         {/each}

@@ -8,6 +8,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
+import androidx.media3.cast.CastPlayer
+import androidx.media3.cast.RemoteCastPlayer
+import androidx.media3.cast.SessionAvailabilityListener
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -20,6 +23,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.google.android.gms.cast.framework.CastContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -30,6 +34,7 @@ import kotlin.math.pow
  * lock screen, Bluetooth/headset buttons and audio focus. All queue operations, tracking and
  * downloads keep running when the WebView is gone.
  */
+@OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     companion object {
@@ -60,12 +65,45 @@ class PlaybackService : MediaSessionService() {
     private lateinit var tracker: PlayTracker
     private lateinit var scrobbler: Scrobbler
 
+    /* Casting: the CastPlayer and/or a DLNA player take over while a renderer is active. */
+    private var castPlayer: CastPlayer? = null
+    private var castSessionActive = false
+    private var dlnaPlayer: DlnaPlayer? = null
+    private var castRelay: CastRelay? = null
+    private var castTargetName: String? = null
+    private var castTargetType: String? = null
+    private var castVolume = 100
+    private var startingDlna = false
+    private var boundPlayer: Player? = null
+    private lateinit var castDiscovery: CastDiscovery
+    private var pendingCastName: String? = null
+    private var castTimeout: Runnable? = null
+
+    /**
+     * Immutable snapshot the relay's HTTP threads resolve track ids against. Player objects must
+     * only be touched on the main looper, so the snapshot is rebuilt there.
+     */
+    @Volatile
+    private var relayTracks: Map<String, TrackItem> = emptyMap()
+
+    /** Same snapshot for the Cast converter, which rebuilds original items after a session. */
+    @Volatile
+    private var localMediaById: Map<String, MediaItem> = emptyMap()
+
+    /**
+     * The Player every command and read goes through: the active cast/DLNA player while casting,
+     * otherwise the local ExoPlayer. MediaSession and PlayTracker follow this same player.
+     */
+    private val mainPlayer: Player
+        get() = dlnaPlayer ?: if (castSessionActive) (castPlayer ?: player) else player
+
     /* Audio-reactive levels: the tee lives in the audio sink, the ring hands frames to the UI. */
     private val levelRing = LevelRing()
     private val levelTap = LevelTap(levelRing)
     private val levelsScratch = LevelFrame()
     private var levelsEnabled = false
     private var levelsPolling = false
+    private var visualizerRequested = false
     private var levelsEpoch = -1
     private var levelsBaseFrames = 0L
     private var levelsBasePositionMs = 0L
@@ -167,7 +205,6 @@ class PlaybackService : MediaSessionService() {
             if (event?.endMs != null) EventUploader.scheduleAfterClose()
         }
         scrobbler.onScrobbled = { playId -> tracker.onScrobbled(playId) }
-        player.addListener(playerListener)
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -186,10 +223,17 @@ class PlaybackService : MediaSessionService() {
         // appear.
         addSession(session)
 
+        initCasting()
+
         // Any record left open in a previous process is orphaned: close it at its checkpoint.
         db.closeOpenPlaysOnStartup()
 
         restoreSession()
+
+        // A Cast session can survive process death; pick it up after the local queue is ready.
+        if (castPlayer?.isCastSessionAvailable == true) {
+            onCastSessionAvailable()
+        }
 
         SessionSync.init(this, this)
         NetworkMonitor.addListener(networkListener)
@@ -204,13 +248,350 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     /* --------------------------------------------------------------------- */
+    /* Casting                                                                */
+    /* --------------------------------------------------------------------- */
+
+    private fun initCasting() {
+        castDiscovery = CastDiscovery(this) { devices, scanning ->
+            emitCastDevices(devices, scanning)
+        }
+        runCatching {
+            val remote = RemoteCastPlayer.Builder(this)
+                .setMediaItemConverter(
+                    RelayMediaItemConverter(
+                        relay = { castRelay },
+                        trackOf = { item -> trackOf(item) },
+                        originalItemFor = { id -> queueMediaItem(id) },
+                    )
+                )
+                .build()
+            val cast = CastPlayer.Builder(this)
+                .setLocalPlayer(this.player)
+                .setRemotePlayer(remote)
+                .build()
+            cast.setSessionAvailabilityListener(object : SessionAvailabilityListener {
+                override fun onCastSessionAvailable() {
+                    this@PlaybackService.onCastSessionAvailable()
+                }
+
+                override fun onCastSessionUnavailable() {
+                    this@PlaybackService.onCastSessionUnavailable()
+                }
+            })
+            castPlayer = cast
+        }.onFailure {
+            DiagLog.log("cast unavailable: ${DiagLog.safe(it.message)}")
+        }
+        bindActivePlayer()
+    }
+
+    /** Point the tracker and the MediaSession at whatever currently produces sound. */
+    private fun bindActivePlayer() {
+        val target = mainPlayer
+        if (boundPlayer !== target) {
+            boundPlayer?.removeListener(playerListener)
+            boundPlayer = target
+            target.addListener(playerListener)
+        }
+        tracker.setPlayer(target)
+        session.setPlayer(target)
+    }
+
+    fun startCastDiscovery() {
+        castDiscovery.start()
+    }
+
+    fun stopCastDiscovery() {
+        castDiscovery.stop()
+    }
+
+    fun castTo(deviceId: String) {
+        val device = castDiscovery.device(deviceId)
+            ?: throw IllegalArgumentException("Couldn't reach that device")
+        if (castSessionActive) {
+            val old = castPlayer
+            val oldIndex = old?.currentMediaItemIndex ?: player.currentMediaItemIndex
+            val oldPosition = old?.currentPosition ?: player.currentPosition
+            runCatching {
+                CastContext.getSharedInstance(this).sessionManager.endCurrentSession(true)
+            }
+            clearCastState()
+            if (player.mediaItemCount > 0) {
+                player.seekTo(
+                    oldIndex.coerceIn(0, player.mediaItemCount - 1),
+                    oldPosition.coerceAtLeast(0L)
+                )
+            }
+        }
+        if (dlnaPlayer != null) stopDlnaCast()
+        if (device.type == "dlna") startDlna(device) else startChromecast(device)
+    }
+
+    fun stopCasting() {
+        if (dlnaPlayer != null) {
+            stopDlnaCast()
+            return
+        }
+        if (castSessionActive) {
+            val manager = runCatching {
+                CastContext.getSharedInstance(this).sessionManager
+            }.getOrNull()
+            if (manager?.currentCastSession != null) {
+                runCatching { manager.endCurrentSession(true) }
+                // The availability callback is the normal path; this is a fallback.
+                main.postDelayed({
+                    if (castSessionActive) onCastSessionUnavailable()
+                }, 2500L)
+                return
+            }
+        }
+        onCastSessionUnavailable()
+    }
+
+    fun setCastVolume(percent: Int) {
+        if (!castSessionActive && dlnaPlayer == null) return
+        val value = percent.coerceIn(0, 100)
+        castVolume = value
+        runCatching { mainPlayer.setDeviceVolume(value) }
+        emitState()
+    }
+
+    fun isCastingNow(): Boolean = castSessionActive || dlnaPlayer != null
+
+    /** Hardware volume keys while a renderer is active. */
+    fun adjustCastVolume(delta: Int) {
+        if (!isCastingNow()) return
+        val current = runCatching { mainPlayer.deviceVolume }
+            .getOrDefault(castVolume)
+            .let { if (it in 0..100) it else castVolume }
+        setCastVolume(current + delta)
+    }
+
+    private fun startChromecast(device: CastDevice) {
+        if (castPlayer == null) throw IllegalStateException("Cast is not available")
+        val relay = startRelay(RelayTarget.CAST, device.name)
+        castRelay = relay
+        castTargetName = device.name
+        castTargetType = "chromecast"
+        pendingCastName = device.name
+        if (!castDiscovery.selectChromecast(device.id)) {
+            clearCastState()
+            throw IllegalStateException("Couldn't reach ${device.name}")
+        }
+        scheduleCastTimeout(device.name)
+        emitState()
+    }
+
+    private fun startDlna(device: CastDevice) {
+        startingDlna = true
+        try {
+            startDlnaSession(device)
+        } finally {
+            startingDlna = false
+        }
+    }
+
+    private fun startDlnaSession(device: CastDevice) {
+        val dlna = device.dlna ?: throw IllegalArgumentException("Couldn't reach ${device.name}")
+        val items = localMediaItems()
+        if (items.isEmpty()) throw IllegalStateException("Nothing to play")
+        val relay = startRelay(RelayTarget.dlna(dlna.protocolInfo), device.name)
+        castRelay = relay
+        val index = mainPlayer.currentMediaItemIndex.coerceIn(0, items.lastIndex)
+        val position = mainPlayer.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = mainPlayer.isPlaying || mainPlayer.playWhenReady
+        player.pause()
+        val dlnaPlayer = DlnaPlayer(relay, dlna)
+        dlnaPlayer.setMediaItems(items, index, position)
+        this.dlnaPlayer = dlnaPlayer
+        castTargetName = device.name
+        castTargetType = "dlna"
+        tracker.externalOutput = OutputInfo("cast", device.name)
+        bindActivePlayer()
+        tracker.refreshOutput()
+        setVisualizer(visualizerRequested)
+        dlnaPlayer.prepare()
+        dlnaPlayer.playWhenReady = wasPlaying
+        emitState()
+        DiagLog.log("cast to dlna device=${DiagLog.safe(device.name)}")
+    }
+
+    private fun stopDlnaCast() {
+        val dlna = dlnaPlayer ?: return
+        val index = dlna.currentMediaItemIndex
+        val position = dlna.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = dlna.playWhenReady
+        dlnaPlayer = null
+        bindActivePlayer()
+        runCatching { dlna.stop() }
+        runCatching { dlna.release() }
+        val count = player.mediaItemCount
+        if (count > 0) {
+            player.seekTo(index.coerceIn(0, count - 1), position)
+            player.prepare()
+            player.playWhenReady = wasPlaying
+        }
+        clearCastState()
+        tracker.externalOutput = null
+        tracker.refreshOutput()
+        setVisualizer(visualizerRequested)
+        emitState()
+        DiagLog.log("dlna cast stopped")
+    }
+
+    private fun onCastSessionAvailable() {
+        if (startingDlna || dlnaPlayer != null) {
+            // A Cast session started from the system UI while a DLNA renderer is active.
+            runCatching {
+                CastContext.getSharedInstance(this).sessionManager.endCurrentSession(true)
+            }
+            return
+        }
+        cancelCastTimeout()
+        var relayStartedLate = false
+        if (castRelay == null) {
+            val started = runCatching {
+                castRelay = startRelay(RelayTarget.CAST, pendingCastName ?: "Cast device")
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                runCatching {
+                    CastContext.getSharedInstance(this).sessionManager.endCurrentSession(true)
+                }
+                clearCastState()
+                return
+            }
+            relayStartedLate = true
+        }
+        castSessionActive = true
+        castTargetType = "chromecast"
+        updateRelayTracks()
+        val manager = runCatching {
+            CastContext.getSharedInstance(this).sessionManager
+        }.getOrNull()
+        val deviceName = runCatching {
+            manager?.currentCastSession?.castDevice?.friendlyName
+        }.getOrNull()
+        castTargetName = deviceName?.takeIf { it.isNotBlank() }
+            ?: pendingCastName
+            ?: "Cast device"
+        bindActivePlayer()
+        tracker.externalOutput = OutputInfo("cast", castTargetName)
+        tracker.refreshOutput()
+        setVisualizer(visualizerRequested)
+        val cast = castPlayer
+        val items = localMediaItems()
+        if (cast != null && items.isNotEmpty() &&
+            (relayStartedLate || cast.mediaItemCount != items.size)
+        ) {
+            val index = cast.currentMediaItemIndex.coerceIn(0, items.lastIndex)
+            val position = cast.currentPosition.coerceAtLeast(0L)
+            cast.setMediaItems(items, index, position)
+            cast.prepare()
+            cast.playWhenReady = player.playWhenReady
+        }
+        pendingCastName = null
+        emitState()
+        DiagLog.log("cast session started device=${DiagLog.safe(castTargetName)}")
+    }
+
+    private fun onCastSessionUnavailable() {
+        // A stale Cast callback must not tear down an active DLNA session.
+        if (dlnaPlayer != null) return
+        val wasActive = castSessionActive || castRelay != null
+        clearCastState()
+        tracker.externalOutput = null
+        bindActivePlayer()
+        tracker.refreshOutput()
+        setVisualizer(visualizerRequested)
+        emitState()
+        if (wasActive) DiagLog.log("cast session ended")
+    }
+
+    private fun clearCastState() {
+        cancelCastTimeout()
+        castRelay?.stop()
+        castRelay = null
+        castSessionActive = false
+        castTargetName = null
+        castTargetType = null
+        pendingCastName = null
+    }
+
+    private fun startRelay(target: RelayTarget, name: String): CastRelay {
+        updateRelayTracks()
+        val relay = CastRelay(this, target) { id -> relayTracks[id] }
+        return try {
+            relay.start()
+            DiagLog.log("cast relay for ${DiagLog.safe(name)}")
+            relay
+        } catch (e: Exception) {
+            relay.stop()
+            EventBus.emitToast(
+                JSONObject().put("text", e.message ?: "Not on Wi-Fi")
+            )
+            throw e
+        }
+    }
+
+    private fun scheduleCastTimeout(name: String) {
+        cancelCastTimeout()
+        val runnable = Runnable {
+            if (!castSessionActive) {
+                clearCastState()
+                EventBus.emitToast(JSONObject().put("text", "Couldn't reach $name"))
+                emitState()
+            }
+        }
+        castTimeout = runnable
+        main.postDelayed(runnable, 20_000L)
+    }
+
+    private fun cancelCastTimeout() {
+        castTimeout?.let { main.removeCallbacks(it) }
+        castTimeout = null
+    }
+
+    private fun emitCastDevices(devices: List<CastDevice>, scanning: Boolean) {
+        val array = JSONArray()
+        devices.forEach { array.put(it.toJson()) }
+        EventBus.emitCastDevices(JSONObject().apply {
+            put("devices", array)
+            put("scanning", scanning)
+        })
+    }
+
+    private fun localMediaItems(): List<MediaItem> {
+        if (!::player.isInitialized || player.mediaItemCount == 0) return emptyList()
+        return (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+    }
+
+    /** Rebuild the relay's thread-safe track snapshot (main thread only). */
+    private fun updateRelayTracks() {
+        if (!::player.isInitialized) return
+        val tracks = HashMap<String, TrackItem>(player.mediaItemCount + 1)
+        val items = HashMap<String, MediaItem>(player.mediaItemCount + 1)
+        for (index in 0 until player.mediaItemCount) {
+            val item = player.getMediaItemAt(index)
+            val track = trackOf(item) ?: continue
+            tracks[track.id] = track
+            items[track.id] = item
+        }
+        lastTrack?.let { track -> tracks[track.id] = track }
+        relayTracks = tracks
+        localMediaById = items
+    }
+
+    private fun queueMediaItem(id: String): MediaItem? = localMediaById[id]
+
+    /* --------------------------------------------------------------------- */
     /* Player events                                                          */
     /* --------------------------------------------------------------------- */
 
     private val playerListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             DiagLog.log(
-                "mediaItemTransition index=${player.currentMediaItemIndex} " +
+                "mediaItemTransition index=${mainPlayer.currentMediaItemIndex} " +
                     "reason=${transitionName(reason)} item=${mediaItem?.mediaId ?: "null"}"
             )
             if (mediaItem == null) {
@@ -219,7 +600,7 @@ class PlaybackService : MediaSessionService() {
             }
             if (suppressTransition) {
                 suppressTransition = false
-                lastMediaIndex = player.currentMediaItemIndex
+                lastMediaIndex = mainPlayer.currentMediaItemIndex
                 return
             }
 
@@ -242,9 +623,9 @@ class PlaybackService : MediaSessionService() {
             // A queue edit / remote skip that only makes an item current while nothing is
             // playing must not open a play record.
             if (pendingStartReason == null && pendingEndReason == null &&
-                tracker.current == null && !player.isPlaying
+                tracker.current == null && !mainPlayer.isPlaying
             ) {
-                lastMediaIndex = player.currentMediaItemIndex
+                lastMediaIndex = mainPlayer.currentMediaItemIndex
                 emitQueue()
                 return
             }
@@ -262,7 +643,7 @@ class PlaybackService : MediaSessionService() {
                         endReason = ReasonEnd.TRACKDONE
                     }
                     Player.MEDIA_ITEM_TRANSITION_REASON_SEEK -> {
-                        val backward = isBackward(player.currentMediaItemIndex, lastMediaIndex)
+                        val backward = isBackward(mainPlayer.currentMediaItemIndex, lastMediaIndex)
                         startReason = if (backward) ReasonStart.BACKBTN else ReasonStart.FWDBTN
                         endReason = if (backward) ReasonEnd.BACKBTN else ReasonEnd.FWDBTN
                     }
@@ -274,7 +655,7 @@ class PlaybackService : MediaSessionService() {
             }
             pendingStartReason = null
             pendingEndReason = null
-            lastMediaIndex = player.currentMediaItemIndex
+            lastMediaIndex = mainPlayer.currentMediaItemIndex
             lastError = null
 
             tracker.start(
@@ -284,12 +665,12 @@ class PlaybackService : MediaSessionService() {
                 fromDownload = isDownloaded(mediaItem),
                 durationMs = track.durationMs,
                 startPositionMs = 0L,
-                queuePosition = playOrderPosition(player.currentMediaItemIndex),
+                queuePosition = playOrderPosition(mainPlayer.currentMediaItemIndex),
             )
             lastTrack = track
             // While playing, the local/stream split changes with the item: keep the battery
             // breakdown's playing bucket in step with what is actually coming out of the speaker.
-            EnergyStats.setPlaying(player.isPlaying, isDownloaded(mediaItem))
+            EnergyStats.setPlaying(mainPlayer.isPlaying, isDownloaded(mediaItem))
             applyReplayGain(track)
 
             // A repeat / single-item next also reports a SEEK discontinuity; it belongs to
@@ -304,7 +685,7 @@ class PlaybackService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             SessionSync.onActivity(playing = isPlaying)
-            EnergyStats.setPlaying(isPlaying, player.currentMediaItem?.let { isDownloaded(it) } == true)
+            EnergyStats.setPlaying(isPlaying, mainPlayer.currentMediaItem?.let { isDownloaded(it) } == true)
             if (isPlaying) {
                 val wasRestored = sessionRestored
                 sessionRestored = false
@@ -315,7 +696,7 @@ class PlaybackService : MediaSessionService() {
                 )
                 tracker.onPlayingStarted()
             } else {
-                if (crossfading && (!player.playWhenReady || player.playbackState == Player.STATE_IDLE)) {
+                if (crossfading && (!mainPlayer.playWhenReady || mainPlayer.playbackState == Player.STATE_IDLE)) {
                     cancelCrossfade()
                 }
                 tracker.setBuffering(false)
@@ -342,7 +723,7 @@ class PlaybackService : MediaSessionService() {
                 finishSleepWait()
             }
             tracker.setBuffering(
-                playWhenReady && player.playbackState == Player.STATE_BUFFERING
+                playWhenReady && mainPlayer.playbackState == Player.STATE_BUFFERING
             )
             emitState()
         }
@@ -350,10 +731,10 @@ class PlaybackService : MediaSessionService() {
         override fun onPlaybackStateChanged(playbackState: Int) {
             DiagLog.log(
                 "playbackState=${playbackStateName(playbackState)} " +
-                    "mediaItemCount=${player.mediaItemCount} index=${player.currentMediaItemIndex}"
+                    "mediaItemCount=${mainPlayer.mediaItemCount} index=${mainPlayer.currentMediaItemIndex}"
             )
             tracker.setBuffering(
-                player.playWhenReady && playbackState == Player.STATE_BUFFERING
+                mainPlayer.playWhenReady && playbackState == Player.STATE_BUFFERING
             )
             when (playbackState) {
                 Player.STATE_READY -> lastError = null
@@ -429,6 +810,7 @@ class PlaybackService : MediaSessionService() {
         applySpeed(newConfig.playbackSpeed)
         refreshRestoredUrls()
         applyReplayGain(lastTrack ?: currentTrack())
+        if (isCasting()) updateRelayTracks()
         emitState()
         SessionSync.requestPublish()
     }
@@ -454,8 +836,13 @@ class PlaybackService : MediaSessionService() {
         try {
             tracker.close(ReasonEnd.FWDBTN)
             if (tracks.isEmpty()) {
+                val target = mainPlayer
                 player.stop()
                 player.clearMediaItems()
+                if (target !== player) {
+                    target.stop()
+                    target.clearMediaItems()
+                }
                 lastTrack = null
                 lastMediaIndex = -1
                 PlaybackSessionStore.clear(this, sync = true)
@@ -463,6 +850,7 @@ class PlaybackService : MediaSessionService() {
                 val mediaItems = tracks.map { buildMediaItem(it) }
                 val index = startIndex.coerceIn(0, mediaItems.lastIndex)
                 suppressTransition = true
+                val target = mainPlayer
                 if (shuffle != null) player.shuffleModeEnabled = shuffle
                 player.setMediaItems(mediaItems, index, startPositionMs.coerceAtLeast(0L))
                 if (shuffle == true && mediaItems.size > 1) {
@@ -478,6 +866,11 @@ class PlaybackService : MediaSessionService() {
                         )
                     )
                 }
+                if (target !== player) {
+                    target.setMediaItems(
+                        mediaItems, index, startPositionMs.coerceAtLeast(0L)
+                    )
+                }
                 tracker.start(
                     track = tracks[index],
                     startReason = reason,
@@ -485,13 +878,13 @@ class PlaybackService : MediaSessionService() {
                     fromDownload = isDownloaded(mediaItems[index]),
                     durationMs = tracks[index].durationMs,
                     startPositionMs = startPositionMs,
-                    queuePosition = playOrderPosition(player.currentMediaItemIndex),
+                    queuePosition = playOrderPosition(index),
                 )
                 lastTrack = tracks[index]
-                lastMediaIndex = player.currentMediaItemIndex
+                lastMediaIndex = index
                 applyReplayGain(tracks[index])
-                player.prepare()
-                player.playWhenReady = true
+                target.prepare()
+                target.playWhenReady = true
             }
         } catch (e: Exception) {
             lastError = e.message ?: "Could not start playback"
@@ -507,12 +900,12 @@ class PlaybackService : MediaSessionService() {
 
     fun play() {
         cancelCrossfade()
-        if (player.mediaItemCount == 0) return
-        if (player.playbackState == Player.STATE_ENDED) {
+        if (mainPlayer.mediaItemCount == 0) return
+        if (mainPlayer.playbackState == Player.STATE_ENDED) {
             pendingStartReason = ReasonStart.UNKNOWN
-            player.seekTo(0, 0L)
+            mainPlayer.seekTo(0, 0L)
         }
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (mainPlayer.playbackState == Player.STATE_IDLE) mainPlayer.prepare()
         // A queue restored from the saved session has no play record yet: pressing play
         // continues that session rather than starting a new one out of nowhere.
         val startReason = if (sessionRestored && tracker.current == null) {
@@ -521,7 +914,7 @@ class PlaybackService : MediaSessionService() {
             null
         }
         ensureRecord(remoteStart = false, startReason = startReason)
-        player.playWhenReady = true
+        mainPlayer.playWhenReady = true
         lastError = null
         scheduleSessionSave()
         emitState()
@@ -529,13 +922,13 @@ class PlaybackService : MediaSessionService() {
 
     fun pause() {
         cancelCrossfade()
-        player.pause()
+        mainPlayer.pause()
         saveSession()
         emitState()
     }
 
     fun toggle() {
-        if (player.playWhenReady) pause() else play()
+        if (mainPlayer.playWhenReady) pause() else play()
     }
 
     /** Execute a one-shot command received over the long-poll (same paths as the UI). */
@@ -585,20 +978,20 @@ class PlaybackService : MediaSessionService() {
 
     fun next() {
         DiagLog.log(
-            "next() count=${player.mediaItemCount} index=${player.currentMediaItemIndex} " +
-                "hasNext=${player.hasNextMediaItem()} playing=${player.isPlaying} " +
-                "shuffle=${player.shuffleModeEnabled} repeat=${repeatName(player.repeatMode)}"
+            "next() count=${mainPlayer.mediaItemCount} index=${mainPlayer.currentMediaItemIndex} " +
+                "hasNext=${mainPlayer.hasNextMediaItem()} playing=${mainPlayer.isPlaying} " +
+                "shuffle=${mainPlayer.shuffleModeEnabled} repeat=${repeatName(mainPlayer.repeatMode)}"
         )
         cancelCrossfade()
-        if (player.mediaItemCount == 0) return
+        if (mainPlayer.mediaItemCount == 0) return
         // Walk the play order ourselves. seekToNextMediaItem() returns the same item when
         // repeat is ONE, so a manual "next" looked like it did nothing on a phone.
         val order = playOrderIndices()
-        val position = order.indexOf(player.currentMediaItemIndex)
+        val position = order.indexOf(mainPlayer.currentMediaItemIndex)
         val nextPosition = when {
             position < 0 -> -1
             position + 1 < order.size -> position + 1
-            player.repeatMode == Player.REPEAT_MODE_ALL -> 0
+            mainPlayer.repeatMode == Player.REPEAT_MODE_ALL -> 0
             else -> -1
         }
         if (nextPosition < 0) {
@@ -607,7 +1000,7 @@ class PlaybackService : MediaSessionService() {
         }
         pendingEndReason = ReasonEnd.FWDBTN
         pendingStartReason = ReasonStart.FWDBTN
-        if (position < 0) player.seekToNextMediaItem() else player.seekTo(order[nextPosition], 0L)
+        if (position < 0) mainPlayer.seekToNextMediaItem() else mainPlayer.seekTo(order[nextPosition], 0L)
         if (pendingStartReason != null) {
             // No transition happened (single item wrapping to itself).
             pendingStartReason = null
@@ -619,36 +1012,36 @@ class PlaybackService : MediaSessionService() {
     /** [force]: always go to the previous track (mini-bar swipe), never restart the current one. */
     fun previous(force: Boolean = false) {
         DiagLog.log(
-            "previous() count=${player.mediaItemCount} index=${player.currentMediaItemIndex} " +
-                "position=${player.currentPosition} hasNext=${player.hasNextMediaItem()} " +
-                "hasPrevious=${player.hasPreviousMediaItem()} shuffle=${player.shuffleModeEnabled}"
+            "previous() count=${mainPlayer.mediaItemCount} index=${mainPlayer.currentMediaItemIndex} " +
+                "position=${mainPlayer.currentPosition} hasNext=${mainPlayer.hasNextMediaItem()} " +
+                "hasPrevious=${mainPlayer.hasPreviousMediaItem()} shuffle=${mainPlayer.shuffleModeEnabled}"
         )
         cancelCrossfade()
-        if (player.mediaItemCount == 0) return
-        if (!force && player.currentPosition > 3000L) {
+        if (mainPlayer.mediaItemCount == 0) return
+        if (!force && mainPlayer.currentPosition > 3000L) {
             // Restarting the song is a seek, not a new play record.
-            player.seekTo(0L)
+            mainPlayer.seekTo(0L)
             emitState()
             return
         }
         // As with next(), don't let repeat ONE turn "previous" into "restart this song".
         val order = playOrderIndices()
-        val position = order.indexOf(player.currentMediaItemIndex)
+        val position = order.indexOf(mainPlayer.currentMediaItemIndex)
         val previousPosition = when {
             position > 0 -> position - 1
-            position == 0 && player.repeatMode == Player.REPEAT_MODE_ALL -> order.lastIndex
+            position == 0 && mainPlayer.repeatMode == Player.REPEAT_MODE_ALL -> order.lastIndex
             else -> -1
         }
         if (previousPosition < 0) {
             pendingStartReason = null
             pendingEndReason = null
-            player.seekTo(0L)
+            mainPlayer.seekTo(0L)
             emitState()
             return
         }
         pendingEndReason = ReasonEnd.BACKBTN
         pendingStartReason = ReasonStart.BACKBTN
-        player.seekTo(order[previousPosition], 0L)
+        mainPlayer.seekTo(order[previousPosition], 0L)
         if (pendingStartReason != null) {
             pendingStartReason = null
             pendingEndReason = null
@@ -658,40 +1051,40 @@ class PlaybackService : MediaSessionService() {
 
     fun seekTo(positionMs: Long) {
         DiagLog.log(
-            "seekTo($positionMs) count=${player.mediaItemCount} " +
-                "index=${player.currentMediaItemIndex} hasNext=${player.hasNextMediaItem()} " +
-                "duration=${player.duration}"
+            "seekTo($positionMs) count=${mainPlayer.mediaItemCount} " +
+                "index=${mainPlayer.currentMediaItemIndex} hasNext=${mainPlayer.hasNextMediaItem()} " +
+                "duration=${mainPlayer.duration}"
         )
         cancelCrossfade()
-        player.seekTo(positionMs.coerceAtLeast(0L))
+        mainPlayer.seekTo(positionMs.coerceAtLeast(0L))
         emitState()
     }
 
     fun skipTo(index: Int) {
         DiagLog.log(
-            "skipTo($index) count=${player.mediaItemCount} " +
-                "mediaIndex=${player.currentMediaItemIndex} shuffle=${player.shuffleModeEnabled}"
+            "skipTo($index) count=${mainPlayer.mediaItemCount} " +
+                "mediaIndex=${mainPlayer.currentMediaItemIndex} shuffle=${mainPlayer.shuffleModeEnabled}"
         )
         cancelCrossfade()
         val order = playOrderIndices()
         if (index !in order.indices) return
         val mediaIndex = order[index]
-        if (mediaIndex == player.currentMediaItemIndex) {
-            player.seekTo(0L)
-            if (player.playbackState == Player.STATE_IDLE) player.prepare()
-            player.playWhenReady = true
+        if (mediaIndex == mainPlayer.currentMediaItemIndex) {
+            mainPlayer.seekTo(0L)
+            if (mainPlayer.playbackState == Player.STATE_IDLE) mainPlayer.prepare()
+            mainPlayer.playWhenReady = true
             emitState()
             return
         }
         pendingEndReason = ReasonEnd.FWDBTN
         pendingStartReason = ReasonStart.CLICKROW
-        player.seekTo(mediaIndex, 0L)
+        mainPlayer.seekTo(mediaIndex, 0L)
         if (pendingStartReason != null) {
             pendingStartReason = null
             pendingEndReason = null
         }
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-        player.playWhenReady = true
+        if (mainPlayer.playbackState == Player.STATE_IDLE) mainPlayer.prepare()
+        mainPlayer.playWhenReady = true
         emitState()
     }
 
@@ -699,6 +1092,7 @@ class PlaybackService : MediaSessionService() {
     fun addNext(items: List<TrackItem>, context: PlayContext? = null) {
         if (items.isEmpty()) return
         sessionRestored = false
+        syncLocalCursor()
         val tracks = stampContext(items, context)
         val mediaItems = tracks.map { buildMediaItem(it) }
         val count = player.mediaItemCount
@@ -726,6 +1120,7 @@ class PlaybackService : MediaSessionService() {
             )
         }
         lastMediaIndex = player.currentMediaItemIndex
+        mirrorQueueToActive()
         emitQueue()
         emitState()
     }
@@ -734,6 +1129,7 @@ class PlaybackService : MediaSessionService() {
     fun addToQueue(items: List<TrackItem>, context: PlayContext? = null) {
         if (items.isEmpty()) return
         sessionRestored = false
+        syncLocalCursor()
         val tracks = stampContext(items, context)
         val count = player.mediaItemCount
         val shuffled = player.shuffleModeEnabled
@@ -750,12 +1146,14 @@ class PlaybackService : MediaSessionService() {
             )
         }
         lastMediaIndex = player.currentMediaItemIndex
+        mirrorQueueToActive()
         emitQueue()
         emitState()
     }
 
     fun removeAt(index: Int) {
         cancelCrossfade()
+        syncLocalCursor()
         val order = playOrderIndices()
         if (index !in order.indices) return
         sessionRestored = false
@@ -770,12 +1168,14 @@ class PlaybackService : MediaSessionService() {
             tracker.close(ReasonEnd.UNKNOWN)
         }
         lastMediaIndex = player.currentMediaItemIndex
+        mirrorQueueToActive()
         emitQueue()
         emitState()
     }
 
     @OptIn(UnstableApi::class)
     fun move(from: Int, to: Int) {
+        syncLocalCursor()
         val order = playOrderIndices()
         if (from !in order.indices || to !in order.indices || from == to) return
         sessionRestored = false
@@ -795,6 +1195,7 @@ class PlaybackService : MediaSessionService() {
             player.moveMediaItem(order[from], order[to])
         }
         lastMediaIndex = player.currentMediaItemIndex
+        mirrorQueueToActive()
         emitQueue()
         emitState()
     }
@@ -810,8 +1211,13 @@ class PlaybackService : MediaSessionService() {
         saveScheduled = false
         try {
             tracker.close(ReasonEnd.ENDPLAY)
+            val target = mainPlayer
             player.stop()
             player.clearMediaItems()
+            if (target !== player) {
+                target.stop()
+                target.clearMediaItems()
+            }
             lastTrack = null
             lastMediaIndex = -1
         } finally {
@@ -829,11 +1235,14 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun setRepeat(mode: String) {
-        player.repeatMode = when (mode.lowercase()) {
+        val value = when (mode.lowercase()) {
             "one" -> Player.REPEAT_MODE_ONE
             "all" -> Player.REPEAT_MODE_ALL
             else -> Player.REPEAT_MODE_OFF
         }
+        player.repeatMode = value
+        val target = mainPlayer
+        if (target !== player) target.repeatMode = value
         emitState()
     }
 
@@ -844,10 +1253,43 @@ class PlaybackService : MediaSessionService() {
         SessionSync.requestPublish()
     }
 
+    /** True while the sound leaves through a Cast/DLNA renderer. */
+    private fun isCasting(): Boolean = castSessionActive || dlnaPlayer != null
+
+    /** Keep the paused local ExoPlayer's cursor in step with the cast player. */
+    private fun syncLocalCursor() {
+        val target = mainPlayer
+        if (target === player) return
+        val index = target.currentMediaItemIndex
+        if (index in 0 until player.mediaItemCount) {
+            player.seekTo(index, target.currentPosition.coerceAtLeast(0L))
+        }
+    }
+
+    /** Queue edits are made on the local ExoPlayer; push the result to an active renderer. */
+    private fun mirrorQueueToActive() {
+        val target = mainPlayer
+        if (target === player) return
+        val items = localMediaItems()
+        if (items.isEmpty()) {
+            target.clearMediaItems()
+            return
+        }
+        val index = player.currentMediaItemIndex.coerceIn(0, items.lastIndex)
+        val position = target.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = target.playWhenReady
+        target.setMediaItems(items, index, position)
+        target.prepare()
+        target.playWhenReady = wasPlaying
+    }
+
     private fun applySpeed(speed: Double) {
         if (!::player.isInitialized) return
         val clamped = speed.coerceIn(0.5, 2.0).toFloat()
-        player.playbackParameters = PlaybackParameters(clamped, 1f)
+        val parameters = PlaybackParameters(clamped, 1f)
+        player.playbackParameters = parameters
+        val target = mainPlayer
+        if (target is CastPlayer) target.playbackParameters = parameters
     }
 
     /* --------------------------------------------------------------------- */
@@ -931,7 +1373,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun startSleepFade(durationMs: Long) {
-        if (!player.isPlaying) return
+        if (!mainPlayer.isPlaying) return
         cancelCrossfade()
         sleepFading = true
         sleepFadeStartedRt = SystemClock.elapsedRealtime()
@@ -955,7 +1397,7 @@ class PlaybackService : MediaSessionService() {
             scheduleSleepTimer(sleepEndRt - now)
             return
         }
-        if (!player.isPlaying) {
+        if (!mainPlayer.isPlaying) {
             stopSleepFade(true)
             sleepEndsAtMs = null
             sleepFinishSong = false
@@ -1004,11 +1446,13 @@ class PlaybackService : MediaSessionService() {
      * visuals line up with the speaker.
      */
     fun setVisualizer(enabled: Boolean) {
-        if (levelsEnabled == enabled) return
+        visualizerRequested = enabled
+        val effective = enabled && !isCasting()
+        if (levelsEnabled == effective) return
         EnergyStats.sampleNow()
-        levelsEnabled = enabled
-        levelTap.setEnabled(enabled)
-        if (enabled) {
+        levelsEnabled = effective
+        levelTap.setEnabled(effective)
+        if (effective) {
             levelsEpoch = levelRing.epoch
             levelsBaseFrames = 0L
             levelsBasePositionMs = positionMs() +
@@ -1041,32 +1485,52 @@ class PlaybackService : MediaSessionService() {
     fun visualizerFrames(): Long = levelTap.analysisFrames
 
     fun stateJson(): JSONObject {
-        val count = player.mediaItemCount
-        val item = player.currentMediaItem
+        val count = mainPlayer.mediaItemCount
+        val item = mainPlayer.currentMediaItem
         val track = item?.let { trackOf(it) }
-        val playerDuration = player.duration
+        val playerDuration = mainPlayer.duration
         val duration = when {
             playerDuration != C.TIME_UNSET && playerDuration > 0 -> playerDuration
             track != null && track.durationMs > 0 -> track.durationMs
             else -> 0L
         }
         return JSONObject().apply {
-            put("playing", player.isPlaying)
-            put("buffering", player.playbackState == Player.STATE_BUFFERING)
-            put("index", if (count == 0) -1 else playOrderPosition(player.currentMediaItemIndex))
+            put("playing", mainPlayer.isPlaying)
+            put("buffering", mainPlayer.playbackState == Player.STATE_BUFFERING)
+            put("index", if (count == 0) -1 else playOrderPosition(mainPlayer.currentMediaItemIndex))
             put("current", track?.toJson() ?: JSONObject.NULL)
-            put("positionMs", if (count == 0) 0L else player.currentPosition.coerceAtLeast(0L))
+            put("positionMs", if (count == 0) 0L else mainPlayer.currentPosition.coerceAtLeast(0L))
             put("durationMs", duration)
             put("shuffle", player.shuffleModeEnabled)
             put("repeat", repeatName(player.repeatMode))
             put("fromDownload", item?.let { isDownloaded(it) } ?: false)
-            put("speed", player.playbackParameters.speed)
+            put("speed", mainPlayer.playbackParameters.speed)
             put("sleep", JSONObject().apply {
                 put("endsAtMs", sleepEndsAtMs ?: JSONObject.NULL)
                 put("finishSong", sleepFinishSong)
                 put("waitingForSongEnd", sleepWaitingForSongEnd)
             })
+            put("cast", castJson() ?: JSONObject.NULL)
+            // DLNA needs no Play Services, so the sheet stays available; Chromecast entries are
+            // simply absent when the Cast SDK cannot initialise.
+            put("castAvailable", true)
             lastError?.let { put("error", it) }
+        }
+    }
+
+    /** `cast: {active, deviceName, type, volume}` while a renderer owns playback. */
+    private fun castJson(): JSONObject? {
+        val active = castSessionActive || dlnaPlayer != null
+        if (!active) return null
+        val name = castTargetName ?: return null
+        val volume = runCatching { mainPlayer.deviceVolume }
+            .getOrDefault(castVolume)
+            .let { if (it in 0..100) it else castVolume }
+        return JSONObject().apply {
+            put("active", true)
+            put("deviceName", name)
+            put("type", castTargetType ?: "chromecast")
+            put("volume", volume)
         }
     }
 
@@ -1080,7 +1544,7 @@ class PlaybackService : MediaSessionService() {
         val current = if (order.isEmpty()) {
             -1
         } else {
-            val position = order.indexOf(player.currentMediaItemIndex)
+            val position = order.indexOf(mainPlayer.currentMediaItemIndex)
             if (position < 0) -1 else position
         }
         return JSONObject().apply {
@@ -1101,15 +1565,15 @@ class PlaybackService : MediaSessionService() {
         return JSONObject().apply {
             put("deviceName", config.effectiveDeviceName)
             put("kind", info?.kind ?: "phone")
-            put("playing", player.isPlaying)
-            put("positionMs", positionMs())
+            put("playing", mainPlayer.isPlaying)
+            put("positionMs", mainPlayer.currentPosition.coerceAtLeast(0L))
             put("positionAt", System.currentTimeMillis())
             put("current", track?.let { sessionTrackJson(it) } ?: JSONObject.NULL)
             put("queue", queue)
-            put("index", if (order.isEmpty()) -1 else playOrderPosition(player.currentMediaItemIndex))
+            put("index", if (order.isEmpty()) -1 else playOrderPosition(mainPlayer.currentMediaItemIndex))
             put("shuffle", player.shuffleModeEnabled)
             put("repeat", repeatName(player.repeatMode))
-            put("speed", player.playbackParameters.speed)
+            put("speed", mainPlayer.playbackParameters.speed)
             track?.context?.let { put("context", it.toJson()) }
         }
     }
@@ -1166,12 +1630,12 @@ class PlaybackService : MediaSessionService() {
     /* --------------------------------------------------------------------- */
 
     private fun nextMediaIndexForCrossfade(): Int {
-        if (player.mediaItemCount == 0 || player.repeatMode == Player.REPEAT_MODE_ONE) return -1
+        if (mainPlayer.mediaItemCount == 0 || mainPlayer.repeatMode == Player.REPEAT_MODE_ONE) return -1
         val order = playOrderIndices()
-        val position = order.indexOf(player.currentMediaItemIndex)
+        val position = order.indexOf(mainPlayer.currentMediaItemIndex)
         if (position < 0) return -1
         if (position + 1 < order.size) return order[position + 1]
-        if (player.repeatMode == Player.REPEAT_MODE_ALL && order.size > 1) return order[0]
+        if (mainPlayer.repeatMode == Player.REPEAT_MODE_ALL && order.size > 1) return order[0]
         return -1
     }
 
@@ -1186,6 +1650,14 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun tickCrossfade() {
+        if (isCasting()) {
+            if (crossfading || tailPlayer != null) {
+                releaseTail()
+                crossfading = false
+                if (::player.isInitialized) player.volume = baseVolume
+            }
+            return
+        }
         if (crossfading) {
             val elapsed = SystemClock.elapsedRealtime() - crossfadeStartedRt
             val progress = (elapsed.toFloat() / crossfadeDurationMs.toFloat()).coerceIn(0f, 1f)
@@ -1198,10 +1670,10 @@ class PlaybackService : MediaSessionService() {
         }
         if (sleepWaitingForSongEnd) {
             // Fade the last 10 s of the song the sleep timer is waiting for.
-            if (!sleepFading && player.isPlaying) {
-                val duration = player.duration
+            if (!sleepFading && mainPlayer.isPlaying) {
+                val duration = mainPlayer.duration
                 if (duration != C.TIME_UNSET && duration > 0L) {
-                    val remaining = duration - player.currentPosition
+                    val remaining = duration - mainPlayer.currentPosition
                     if (remaining > 0L && remaining <= SLEEP_FADE_MS) {
                         startSleepFade(remaining)
                     }
@@ -1212,7 +1684,7 @@ class PlaybackService : MediaSessionService() {
         val seconds = config.crossfadeSeconds
         // A tail prepared for a song that is no longer current (or with crossfade switched off).
         if (tailPlayer != null && !tailStarting &&
-            (seconds <= 0.0 || tailForIndex != player.currentMediaItemIndex)
+            (seconds <= 0.0 || tailForIndex != mainPlayer.currentMediaItemIndex)
         ) {
             releaseTail()
         }
@@ -1220,12 +1692,12 @@ class PlaybackService : MediaSessionService() {
             // The tail never started playing: give up, the normal transition takes over.
             releaseTail()
         }
-        if (seconds <= 0.0 || !player.isPlaying || sleepFading) return
+        if (seconds <= 0.0 || !mainPlayer.isPlaying || sleepFading) return
         if (tailStarting) return
-        val duration = player.duration
+        val duration = mainPlayer.duration
         if (duration == C.TIME_UNSET || duration <= 0L) return
-        val speed = player.playbackParameters.speed.coerceAtLeast(0.5f)
-        val remainingMedia = duration - player.currentPosition
+        val speed = mainPlayer.playbackParameters.speed.coerceAtLeast(0.5f)
+        val remainingMedia = duration - mainPlayer.currentPosition
         val remainingWall = remainingMedia / speed.toDouble()
         val crossMs = seconds * 1000.0
         // Prepare the tail early so it is buffered at the fade point when the fade starts:
@@ -1235,13 +1707,13 @@ class PlaybackService : MediaSessionService() {
         val nextIndex = nextMediaIndexForCrossfade()
         if (nextIndex < 0) return
         val outgoing = currentTrack()
-        val incoming = trackOf(player.getMediaItemAt(nextIndex))
+        val incoming = trackOf(mainPlayer.getMediaItemAt(nextIndex))
         if (config.crossfadeSkipAlbums && sameAlbum(outgoing, incoming)) return
 
-        val index = player.currentMediaItemIndex
+        val index = mainPlayer.currentMediaItemIndex
         if (tailPlayer == null || tailForIndex != index) {
             releaseTail()
-            val fadeAt = (duration - (crossMs * speed).toLong()).coerceAtLeast(player.currentPosition)
+            val fadeAt = (duration - (crossMs * speed).toLong()).coerceAtLeast(mainPlayer.currentPosition)
             prepareTail(fadeAt, index)
         }
         if (remainingWall > crossMs) return
@@ -1257,13 +1729,13 @@ class PlaybackService : MediaSessionService() {
         tailStartRt = SystemClock.elapsedRealtime()
         tailNextIndex = nextIndex
         tailRemainingWallMs = remainingWall.toLong()
-        tail.seekTo(player.currentPosition)
+        tail.seekTo(mainPlayer.currentPosition)
         tail.playWhenReady = true
     }
 
     @OptIn(UnstableApi::class)
     private fun prepareTail(positionMs: Long, index: Int) {
-        val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
+        val uri = mainPlayer.currentMediaItem?.localConfiguration?.uri ?: return
         val tail = try {
             ExoPlayer.Builder(this)
                 // The tail must not fight the main player for audio focus.
@@ -1273,7 +1745,7 @@ class PlaybackService : MediaSessionService() {
             return
         }
         tail.repeatMode = Player.REPEAT_MODE_OFF
-        tail.playbackParameters = player.playbackParameters
+        tail.playbackParameters = mainPlayer.playbackParameters
         tail.volume = 0f
         tail.playWhenReady = false
         tail.addListener(object : Player.Listener {
@@ -1305,7 +1777,7 @@ class PlaybackService : MediaSessionService() {
         val nextIndex = tailNextIndex
         // Time spent waiting for the tail to start already played on the main player.
         val remainingWallMs = tailRemainingWallMs
-        if (nextIndex < 0 || nextIndex >= player.mediaItemCount) {
+        if (nextIndex < 0 || nextIndex >= mainPlayer.mediaItemCount) {
             releaseTail()
             return
         }
@@ -1322,7 +1794,7 @@ class PlaybackService : MediaSessionService() {
         pendingStartReason = ReasonStart.TRACKDONE
         crossfading = true
         player.volume = 0f
-        player.seekTo(nextIndex, 0L)
+        mainPlayer.seekTo(nextIndex, 0L)
         if (pendingStartReason != null) {
             // No transition happened (the next item was already current).
             pendingStartReason = null
@@ -1358,7 +1830,7 @@ class PlaybackService : MediaSessionService() {
                 // Never let the crossfade ticker die.
             }
             // Fast only while a fade runs or one may start soon; otherwise a slow idle check.
-            val busy = ::player.isInitialized && player.isPlaying &&
+            val busy = ::player.isInitialized && mainPlayer.isPlaying && !isCasting() &&
                 (config.crossfadeSeconds > 0.0 || sleepWaitingForSongEnd)
             main.postDelayed(this, if (crossfading || tailStarting) 50L else if (busy) 250L else 1000L)
         }
@@ -1452,8 +1924,8 @@ class PlaybackService : MediaSessionService() {
         val session = PlaybackSession(
             items = tracks,
             order = playOrderIndices().toList(),
-            index = player.currentMediaItemIndex.coerceIn(0, tracks.lastIndex),
-            positionMs = player.currentPosition.coerceAtLeast(0L),
+            index = mainPlayer.currentMediaItemIndex.coerceIn(0, tracks.lastIndex),
+            positionMs = mainPlayer.currentPosition.coerceAtLeast(0L),
             shuffle = player.shuffleModeEnabled,
             repeat = repeatName(player.repeatMode),
         )
@@ -1539,7 +2011,7 @@ class PlaybackService : MediaSessionService() {
     private fun ensureRecord(remoteStart: Boolean, startReason: ReasonStart? = null) {
         if (suppressAutoRecord) return
         if (tracker.current != null) return
-        val item = player.currentMediaItem ?: return
+        val item = mainPlayer.currentMediaItem ?: return
         val track = trackOf(item) ?: return
         val reason = startReason
             ?: tracker.resumeReason
@@ -1550,8 +2022,8 @@ class PlaybackService : MediaSessionService() {
             endReason = null,
             fromDownload = isDownloaded(item),
             durationMs = track.durationMs,
-            startPositionMs = player.currentPosition.coerceAtLeast(0L),
-            queuePosition = playOrderPosition(player.currentMediaItemIndex),
+            startPositionMs = mainPlayer.currentPosition.coerceAtLeast(0L),
+            queuePosition = playOrderPosition(mainPlayer.currentMediaItemIndex),
         )
         lastTrack = track
     }
@@ -1562,7 +2034,7 @@ class PlaybackService : MediaSessionService() {
         return items.map { it.copy(context = context) }
     }
 
-    private fun currentTrack(): TrackItem? = player.currentMediaItem?.let { trackOf(it) }
+    private fun currentTrack(): TrackItem? = mainPlayer.currentMediaItem?.let { trackOf(it) }
 
     private fun trackOf(item: MediaItem): TrackItem? =
         item.mediaMetadata.extras?.getString("track")?.let { TrackItem.fromJson(it) }
@@ -1705,6 +2177,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun emitQueue() {
         if (!::player.isInitialized) return
+        if (isCasting()) updateRelayTracks()
         EventBus.emitQueue(queueJson())
         scheduleSessionSave()
         SessionSync.requestPublish()
@@ -1796,7 +2269,7 @@ class PlaybackService : MediaSessionService() {
     private val levelsTicker = object : Runnable {
         override fun run() {
             if (!levelsEnabled || !levelsPolling) return
-            if (!player.isPlaying) {
+            if (!mainPlayer.isPlaying) {
                 stopLevelsPolling(emitZero = true)
                 return
             }
@@ -1816,9 +2289,9 @@ class PlaybackService : MediaSessionService() {
     private val ticker = object : Runnable {
         override fun run() {
             try {
-                if (player.isPlaying) ensureRecord(remoteStart = false)
+                if (mainPlayer.isPlaying) ensureRecord(remoteStart = false)
                 tracker.tick()
-                if (player.isPlaying) {
+                if (mainPlayer.isPlaying) {
                     emitState()
                     saveTick++
                     if (saveTick >= 10) {
@@ -1899,8 +2372,21 @@ class PlaybackService : MediaSessionService() {
         if (::tracker.isInitialized) tracker.close(ReasonEnd.APPCLOSE)
         SessionSync.stop()
         NetworkMonitor.removeListener(networkListener)
+        cancelCastTimeout()
+        if (::castDiscovery.isInitialized) runCatching { castDiscovery.shutdown() }
+        runCatching {
+            CastContext.getSharedInstance(this).sessionManager.endCurrentSession(true)
+        }
+        castRelay?.stop()
+        castRelay = null
+        dlnaPlayer?.let { runCatching { it.release() } }
+        dlnaPlayer = null
+        boundPlayer?.removeListener(playerListener)
+        boundPlayer = null
+        castPlayer?.let { runCatching { it.release() } }
+        castPlayer = null
         if (::session.isInitialized) session.release()
-        if (::player.isInitialized) player.release()
+        if (::player.isInitialized) runCatching { player.release() }
         instance = null
         ServiceHub.detach(this)
         super.onDestroy()

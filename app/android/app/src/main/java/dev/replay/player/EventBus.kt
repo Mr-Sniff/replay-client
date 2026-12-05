@@ -22,6 +22,7 @@ object EventBus {
         fun onSync(json: JSONObject) {}
         fun onUpdate(json: JSONObject) {}
         fun onToast(json: JSONObject) {}
+        fun onCastDevices(json: JSONObject) {}
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
@@ -44,6 +45,7 @@ object EventBus {
     fun emitSync(json: JSONObject) = dispatch { it.onSync(json) }
     fun emitUpdate(json: JSONObject) = dispatch { it.onUpdate(json) }
     fun emitToast(json: JSONObject) = dispatch { it.onToast(json) }
+    fun emitCastDevices(json: JSONObject) = dispatch { it.onCastDevices(json) }
 
     private fun dispatch(block: (Listener) -> Unit) {
         if (listeners.isEmpty()) return

@@ -3,6 +3,7 @@ package dev.replay.player
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.core.view.WindowCompat
 import com.getcapacitor.BridgeActivity
 
@@ -12,6 +13,22 @@ class MainActivity : BridgeActivity() {
         registerPlugin(ReplayPlayerPlugin::class.java)
         super.onCreate(savedInstanceState)
         drawBehindSystemBars()
+    }
+
+    /**
+     * While a Cast/DLNA renderer owns the sound, the volume rocker adjusts that device instead of
+     * the phone's media stream (the on-screen slider in Now playing does the same).
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val service = ServiceHub.current()
+            if (service != null && service.isCastingNow()) {
+                val delta = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 5 else -5
+                service.adjustCastVolume(delta)
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     /**

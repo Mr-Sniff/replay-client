@@ -103,6 +103,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun onSync(json: JSONObject) = send("sync", json)
     override fun onUpdate(json: JSONObject) = send("update", json)
     override fun onToast(json: JSONObject) = send("toast", json)
+    override fun onCastDevices(json: JSONObject) = send("castDevices", json)
 
     private fun send(eventName: String, json: JSONObject) {
         if (!foreground && (eventName == "state" || eventName == "levels")) return
@@ -391,6 +392,60 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
         onService(call) { service ->
             resolveJson(call, service.queueJson())
+        }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Casting                                                                */
+    /* --------------------------------------------------------------------- */
+
+    @PluginMethod
+    fun startCastDiscovery(call: PluginCall) {
+        logCall("startCastDiscovery")
+        onService(call) { service ->
+            service.startCastDiscovery()
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun stopCastDiscovery(call: PluginCall) {
+        logCall("stopCastDiscovery")
+        // Discovery may outlive the WebView; stopping it is always safe.
+        ServiceHub.current()?.let { service -> runCatching { service.stopCastDiscovery() } }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun castTo(call: PluginCall) {
+        val id = call.getString("id")
+        logCall("castTo", "id=${DiagLog.safe(id)}")
+        if (id.isNullOrBlank()) {
+            rejectCall(call, "id missing")
+            return
+        }
+        onService(call) { service ->
+            service.castTo(id)
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun stopCasting(call: PluginCall) {
+        logCall("stopCasting")
+        onService(call) { service ->
+            service.stopCasting()
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun setCastVolume(call: PluginCall) {
+        val volume = ((call.data.opt("volume") as? Number)?.toInt() ?: 0)
+        logCall("setCastVolume", "volume=$volume")
+        onService(call) { service ->
+            service.setCastVolume(volume)
+            call.resolve()
         }
     }
 

@@ -15,6 +15,7 @@ import type { DesktopDownloadedTrack, DesktopPlatformInfo } from '../desktop';
 import type {
   AppUpdateCheck,
   AudioLevels,
+  CastDevice,
   DeviceInfo,
   DownloadGroup,
   DownloadSettings,
@@ -95,6 +96,8 @@ function idleState(): PlayerState {
     fromDownload: false,
     speed: 1,
     sleep: { endsAtMs: null, finishSong: false, waitingForSongEnd: false },
+    cast: null,
+    castAvailable: true,
   };
 }
 
@@ -1924,6 +1927,30 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     return { items: [...this.queue], index: this.index };
   }
 
+  /* ---------- casting (Android only; the browser shows an empty device list) ---------- */
+
+  async startCastDiscovery(): Promise<void> {
+    setTimeout(() => {
+      this.notifyListeners('castDevices', { devices: [], scanning: false });
+    }, 30);
+  }
+
+  async stopCastDiscovery(): Promise<void> {
+    // Nothing to stop.
+  }
+
+  async castTo(_opts: { id: string }): Promise<void> {
+    throw new Error('Casting is only available in the Android app');
+  }
+
+  async stopCasting(): Promise<void> {
+    // Nothing to stop.
+  }
+
+  async setCastVolume(_opts: { volume: number }): Promise<void> {
+    // No cast output here.
+  }
+
   async getPlays(opts: {
     limit: number;
     beforeStart?: string;
@@ -3060,6 +3087,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async addListener(
     event: 'toast',
     fn: (t: { text: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  async addListener(
+    event: 'castDevices',
+    fn: (d: { devices: CastDevice[]; scanning: boolean }) => void,
   ): Promise<PluginListenerHandle>;
   async addListener(
     event: string,

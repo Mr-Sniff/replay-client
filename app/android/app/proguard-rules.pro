@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Cast SDK loads the options provider by name from the manifest.
+-keep class dev.replay.player.CastOptionsProvider { *; }
