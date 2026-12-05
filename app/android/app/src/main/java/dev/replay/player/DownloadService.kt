@@ -66,6 +66,7 @@ class DownloadService : Service() {
         createChannel()
         startInForeground(buildNotification(null))
         acquireLocks()
+        EnergyStats.downloadServiceStarted()
         val job = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope = job
         job.launch { poll() }
@@ -104,6 +105,7 @@ class DownloadService : Service() {
         scope?.cancel()
         scope = null
         releaseLocks()
+        EnergyStats.downloadServiceStopped()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

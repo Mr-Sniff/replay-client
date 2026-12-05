@@ -15,6 +15,10 @@ import type {
   DownloadGroup,
   DownloadSettings,
   DownloadedTrack,
+  EnergyContextStats,
+  EnergyJsDelta,
+  EnergyReport,
+  EnergyStats,
   NetworkState,
   PlayEvent,
   PlayerConfig,
@@ -70,6 +74,63 @@ function idleState(): PlayerState {
   };
 }
 
+function todayKey(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+function emptyContexts(): EnergyContextStats[] {
+  const out: EnergyContextStats[] = [];
+  for (const context of ['fg', 'bg-on', 'bg-off'] as const) {
+    for (const playing of [false, true]) {
+      out.push({ context, playing, wallMs: 0, cpuMs: 0, batteryDrop: 0 });
+    }
+  }
+  return out;
+}
+
+/** Browser stand-in for the native battery counters: zeros until the JS meter reports. */
+function emptyEnergy(date = todayKey(), sinceMs = Date.now()): EnergyStats {
+  return {
+    date,
+    sinceMs,
+    wallMs: 0,
+    cpuMs: 0,
+    playbackMs: 0,
+    playbackStreamMs: 0,
+    playbackLocalMs: 0,
+    contexts: emptyContexts(),
+    batteryDrop: 0,
+    batteryLevel: -1,
+    charging: false,
+    chargingMs: 0,
+    wakeMediaMs: 0,
+    wakeDownloadMs: 0,
+    downloadBytes: 0,
+    downloadServiceMs: 0,
+    otherBytes: 0,
+    vizFgMs: 0,
+    vizBgMs: 0,
+    vizFrames: 0,
+    vizFgFrames: 0,
+    vizBgFrames: 0,
+    dotFrames: 0,
+    dotAnimMs: 0,
+    dotSettledMs: 0,
+    lyricsMs: 0,
+    lyricsTicks: 0,
+  };
+}
+
+function cloneEnergy(stats: EnergyStats): EnergyStats {
+  return {
+    ...stats,
+    contexts: stats.contexts.map((context) => ({ ...context })),
+  };
+}
+
 export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private audio: HTMLAudioElement | null = null;
   private queue: TrackItem[] = [];
@@ -95,6 +156,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   /* Browser downloads: metadata + bytes kept in memory, fetches can be aborted. */
   private webDownloads = new Map<string, DownloadedTrack>();
   private webTransfers = new Map<string, AbortController>();
+
+  /* Browser energy meter: what the native side would attribute, minus anything OS-level. */
+  private readonly energyStartedAt = Date.now();
+  private energyToday: EnergyStats = emptyEnergy(todayKey(), this.energyStartedAt);
 
   /* Visualizer: an AnalyserNode on the <audio> element when possible, a gentle synthetic signal
      otherwise, so `npm run dev` shows the audio-reactive dots without a native bridge. */
@@ -1062,6 +1127,29 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   async clearDiagnostics(): Promise<void> {
     clearDiagLines();
+  }
+
+  async getEnergyStats(): Promise<EnergyReport> {
+    const today = cloneEnergy(this.energyToday);
+    return {
+      today,
+      days: [cloneEnergy(today)],
+      session: { ...cloneEnergy(today), date: '', sinceMs: this.energyStartedAt },
+      sinceMs: today.sinceMs,
+    };
+  }
+
+  async resetEnergyStats(): Promise<void> {
+    this.energyToday = emptyEnergy(todayKey(), this.energyStartedAt);
+  }
+
+  async reportEnergy(deltas: EnergyJsDelta): Promise<void> {
+    const t = this.energyToday;
+    t.dotFrames += Math.max(0, deltas.dotFrames || 0);
+    t.dotAnimMs += Math.max(0, deltas.dotAnimMs || 0);
+    t.dotSettledMs += Math.max(0, deltas.dotSettledMs || 0);
+    t.lyricsMs += Math.max(0, deltas.lyricsMs || 0);
+    t.lyricsTicks += Math.max(0, deltas.lyricsTicks || 0);
   }
 
   async setVisualizer(opts: { enabled: boolean }): Promise<void> {

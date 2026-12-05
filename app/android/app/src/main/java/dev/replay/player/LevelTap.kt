@@ -30,6 +30,10 @@ internal class LevelTap(private val ring: LevelRing) : TeeAudioProcessor.AudioBu
     val framesSinceFlush: Long
         get() = analyzer.framesSinceFlush
 
+    /** Total analysis windows computed so far; 0 while the visualizer is off. */
+    val analysisFrames: Long
+        get() = analyzer.analysisFrames
+
     fun setEnabled(value: Boolean) {
         if (enabled == value) return
         enabled = value

@@ -96,6 +96,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        EnergyStats.init(this)
 
         NetworkMonitor.init(this)
         db = Db.get(this)
@@ -221,6 +222,9 @@ class PlaybackService : MediaSessionService() {
                 durationMs = track.durationMs,
             )
             lastTrack = track
+            // While playing, the local/stream split changes with the item: keep the battery
+            // breakdown's playing bucket in step with what is actually coming out of the speaker.
+            EnergyStats.setPlaying(player.isPlaying, isDownloaded(mediaItem))
             applyReplayGain(track)
 
             // A repeat / single-item next also reports a SEEK discontinuity; it belongs to
@@ -233,6 +237,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            EnergyStats.setPlaying(isPlaying, player.currentMediaItem?.let { isDownloaded(it) } == true)
             if (isPlaying) {
                 val wasRestored = sessionRestored
                 sessionRestored = false
@@ -688,6 +693,7 @@ class PlaybackService : MediaSessionService() {
      */
     fun setVisualizer(enabled: Boolean) {
         if (levelsEnabled == enabled) return
+        EnergyStats.sampleNow()
         levelsEnabled = enabled
         levelTap.setEnabled(enabled)
         if (enabled) {
@@ -704,11 +710,23 @@ class PlaybackService : MediaSessionService() {
         } else {
             stopLevelsPolling(emitZero = levelsPolling)
         }
+        // Re-baseline so the next elapsed stretch is charged to the new visualizer state.
+        EnergyStats.sampleNow()
     }
 
     /* --------------------------------------------------------------------- */
     /* Reads used by the plugin                                               */
     /* --------------------------------------------------------------------- */
+
+    /** Battery breakdown hooks: cheap volatile reads, no player commands. */
+    fun isPlayingNow(): Boolean = ::player.isInitialized && player.isPlaying
+
+    fun isLocalNow(): Boolean =
+        ::player.isInitialized && player.currentMediaItem?.let { isDownloaded(it) } == true
+
+    fun visualizerActive(): Boolean = levelsEnabled
+
+    fun visualizerFrames(): Long = levelTap.analysisFrames
 
     fun stateJson(): JSONObject {
         val count = player.mediaItemCount
@@ -1250,11 +1268,16 @@ class PlaybackService : MediaSessionService() {
         // playing, Media3 stops the service and onDestroy closes the open play with appclose.
         // Save here too: the process may go away without a guaranteed onDestroy.
         runCatching { saveSession(sync = true) }
+        runCatching { EnergyStats.flush() }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         runCatching { saveSession(sync = true) }
+        runCatching {
+            EnergyStats.setPlaying(false, false)
+            EnergyStats.flush()
+        }
         main.removeCallbacks(ticker)
         main.removeCallbacks(retryTicker)
         main.removeCallbacks(levelsTicker)

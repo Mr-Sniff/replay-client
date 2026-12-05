@@ -558,6 +558,69 @@ code { font-family: var(--mono); }
 .text-actions { display: flex; gap: 16px; flex-wrap: wrap; }
 .as-button { text-align: left; }
 
+/* ---------- battery breakdown (Diagnostics) ---------- */
+.energy-card { margin-top: 20px; }
+.energy-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.settings-card .energy-head .h2 { margin-bottom: 0; }
+.energy-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 16px;
+}
+.energy-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--r-cover);
+  background: var(--panel-2);
+}
+.energy-value {
+  font-size: var(--fs-22);
+  font-weight: 700;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.energy-label {
+  font-size: var(--fs-11);
+  color: var(--text-2);
+}
+.energy-battery-line { margin-top: 10px; white-space: normal; }
+.energy-sec { margin: 18px 0 10px; }
+.energy-row { padding: 9px 0; }
+.energy-row + .energy-row { border-top: 1px solid var(--hairline); }
+.energy-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.energy-row-label {
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+.energy-bar { margin: 7px 0 5px; }
+.energy-cause {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: var(--r-cover);
+  background: var(--panel-2);
+  font-size: var(--fs-13);
+  line-height: 1.5;
+}
+.energy-cause-label { font-weight: 700; }
+.energy-actions { margin-top: 12px; }
+@media (min-width: 480px) {
+  .energy-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
 /* ---------- Home ---------- */
 .home-hero {
   position: relative;

@@ -56,6 +56,11 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
     var sampleRate: Int = 0
         private set
 
+    /** Completed analysis windows; read by the battery breakdown. */
+    @Volatile
+    var analysisFrames: Long = 0L
+        private set
+
     private var channelCount = 0
     private var bytesPerSample = 0
     private var supported = false
@@ -194,6 +199,7 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
     }
 
     private fun analyze() {
+        analysisFrames++
         var sumSquares = 0f
         var windowPeak = 0f
         for (i in 0 until WINDOW) {

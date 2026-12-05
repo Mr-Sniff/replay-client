@@ -8,6 +8,7 @@
   import { settings } from '../stores/settings.svelte';
   import { registerBack } from '../stores/back.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { energy } from '../energy';
   import Icon from './Icon.svelte';
 
   let {
@@ -130,8 +131,10 @@
   }));
 
   onMount(() => {
+    energy.lyricsOpen();
     // 20 updates a second is plenty for word timing and lets the display idle between words.
     const tick = (): void => {
+      energy.lyricsTick();
       const base = player.state.playing
         ? anchorMs + performance.now() - anchorAt
         : anchorMs;
@@ -169,6 +172,7 @@
       window.clearTimeout(raf);
       if (hideTimer) clearTimeout(hideTimer);
       if (closeTimer) clearTimeout(closeTimer);
+      energy.lyricsClosed();
     };
   });
 

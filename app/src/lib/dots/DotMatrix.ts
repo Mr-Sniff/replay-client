@@ -10,6 +10,7 @@
 
 import { fallbackPalette, type Palette } from '../color';
 import { loadCover } from '../images';
+import { energy } from '../energy';
 
 export interface DotMatrixOptions {
   canvas: HTMLCanvasElement;
@@ -557,6 +558,10 @@ export class DotMatrix {
       this.prevRampColor = '';
     }
     this.drawn = true;
+    // WebView-side cost: one increment per painted frame, plus the visible time for the battery
+    // breakdown. Paused/settled frames are charged separately because they run at ~10 fps.
+    const settled = !this.playing && this.amp === 0 && this.blend >= 1 && this.rings.length === 0;
+    energy.dotFrame(settled);
   }
 
   /**

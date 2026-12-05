@@ -1148,6 +1148,22 @@ try {
     assert(clip.length > 0, 'clipboard is empty');
   });
 
+  await check('diagnostics battery breakdown', async () => {
+    const battery = page.locator('section[aria-label="Battery"]');
+    await battery.waitFor({ state: 'visible', timeout: 10000 });
+    const text = (await battery.textContent()) ?? '';
+    assert(/CPU/.test(text), 'Battery section has no CPU row');
+    assert(/app running/i.test(text), 'Battery section has no running-time row');
+    assert(/Likely cause/.test(text), 'Battery section has no likely-cause line');
+  });
+
+  await check('diagnostics copy battery report', async () => {
+    await page.click('button:has-text("Copy report")');
+    await settle(400);
+    const clip = await page.evaluate(() => navigator.clipboard.readText());
+    assert(/Battery report/.test(clip), `battery report missing: ${clip.slice(0, 200)}`);
+  });
+
   await check('diagnostics clear', async () => {
     await page.click('button:has-text("Clear")');
     await settle(500);

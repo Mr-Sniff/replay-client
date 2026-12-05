@@ -141,6 +141,64 @@ export interface NetworkState {
   wifi: boolean;              // unmetered (wifi/ethernet)
 }
 
+/* ---------- battery / energy breakdown ---------- */
+
+export type EnergyContextId = 'fg' | 'bg-on' | 'bg-off';
+
+export interface EnergyContextStats {
+  context: EnergyContextId;   // fg, background with screen on, background with screen off
+  playing: boolean;           // split by playback inside each context
+  wallMs: number;
+  cpuMs: number;
+  batteryDrop: number;        // percentage points lost while discharging in this context
+}
+
+/** One day (or the current session) of the app's own energy counters. */
+export interface EnergyStats {
+  date: string;               // local YYYY-MM-DD, '' for the session record
+  sinceMs: number;            // local midnight (or process start for the session), epoch ms
+  wallMs: number;
+  cpuMs: number;              // Process.getElapsedCpuTime() attributed to the contexts
+  playbackMs: number;
+  playbackStreamMs: number;   // playing while streaming
+  playbackLocalMs: number;    // playing a downloaded file
+  contexts: EnergyContextStats[]; // 6 entries: fg/bg-on/bg-off × idle/playing
+  batteryDrop: number;        // percentage points, only while discharging
+  batteryLevel: number;       // 0..100, -1 if unknown
+  charging: boolean;
+  chargingMs: number;
+  wakeMediaMs: number;        // playing time = Media3 WAKE_MODE_NETWORK wake lock
+  wakeDownloadMs: number;     // DownloadService partial wake + Wi-Fi lock
+  downloadBytes: number;      // bytes written by Downloads
+  downloadServiceMs: number;  // DownloadService alive time
+  otherBytes: number;         // TrafficStats bytes not accounted for by downloads
+  vizFgMs: number;            // PCM visualizer analysis time
+  vizBgMs: number;            // should be ~0; background analysis is a bug
+  vizFrames: number;          // analysis windows (FFT frames) computed
+  vizFgFrames: number;        // of those, while foreground
+  vizBgFrames: number;        // of those, in the background (should be 0)
+  dotFrames: number;          // dot-matrix canvas frames drawn (WebView)
+  dotAnimMs: number;          // dot-matrix visible time while animating
+  dotSettledMs: number;       // dot-matrix visible time while settled (~10 fps)
+  lyricsMs: number;           // full-screen lyrics overlay open time
+  lyricsTicks: number;        // lyrics overlay update ticks
+}
+
+export interface EnergyReport {
+  today: EnergyStats;
+  days: EnergyStats[];        // last 7 local days, oldest first, including today
+  session: EnergyStats;       // since this process started
+  sinceMs: number;            // today's local midnight
+}
+
+export interface EnergyJsDelta {
+  dotFrames: number;
+  dotAnimMs: number;
+  dotSettledMs: number;
+  lyricsMs: number;
+  lyricsTicks: number;
+}
+
 /* ---------- plugin ---------- */
 
 export interface ReplayPlayerPlugin {
@@ -204,6 +262,17 @@ export interface ReplayPlayerPlugin {
   /** Native diagnostics ring buffer (last 300 lines, newest last). */
   getDiagnostics(): Promise<{ lines: string[] }>;
   clearDiagnostics(): Promise<void>;
+
+  /**
+   * Battery breakdown: per local day (last 7) and for the current session: CPU and wall time by
+   * foreground/background × screen on/off × playing/idle, plus visualizer, dot animation, lyrics,
+   * downloads, network, wake locks and battery percent drops. Android's own battery page only
+   * shows the totals; this is the app's attribution.
+   */
+  getEnergyStats(): Promise<EnergyReport>;
+  resetEnergyStats(): Promise<void>;
+  /** WebView deltas (dot-matrix frames/time, lyrics overlay) added to the same day buckets. */
+  reportEnergy(deltas: EnergyJsDelta): Promise<void>;
 }
 
 const plugin = registerPlugin<ReplayPlayerPlugin>('ReplayPlayer', {
@@ -221,7 +290,7 @@ const LOGGED_METHODS = new Set<string>([
   'getState', 'getQueue', 'getPlays', 'deletePlay', 'clearPlays', 'getScrobbleQueue', 'download',
   'getDownloads', 'deleteDownloads', 'deleteAllDownloads', 'setDownloadSettings',
   'getDownloadSettings', 'getNetwork', 'getImageColors', 'setVisualizer', 'addListener',
-  'getDiagnostics', 'clearDiagnostics',
+  'getDiagnostics', 'clearDiagnostics', 'getEnergyStats', 'resetEnergyStats', 'reportEnergy',
 ]);
 
 export const ReplayPlayer: ReplayPlayerPlugin = new Proxy(plugin, {

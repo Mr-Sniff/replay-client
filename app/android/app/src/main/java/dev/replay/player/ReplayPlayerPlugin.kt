@@ -38,9 +38,13 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun load() {
         val appContext = context.applicationContext
         NetworkMonitor.init(appContext)
+        EnergyStats.init(appContext)
         Downloads.get(appContext).init()
         EventBus.addListener(this)
         ServiceHub.ensure(appContext)
+        // The plugin only loads with an activity, so the app is foreground from here on until
+        // handleOnPause (a service-only process keeps the default background state).
+        EnergyStats.setForeground(true)
     }
 
     /*
@@ -55,12 +59,15 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     override fun handleOnPause() {
         foreground = false
+        EnergyStats.setForeground(false)
         // Never start the service from here: the app is going to the background.
         ServiceHub.current()?.setVisualizer(false)
+        EnergyStats.flush()
     }
 
     override fun handleOnResume() {
         foreground = true
+        EnergyStats.setForeground(true)
         ServiceHub.current()?.let { service ->
             if (visualizerWanted) service.setVisualizer(true)
             send("state", service.stateJson())
@@ -70,6 +77,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
 
     override fun handleOnDestroy() {
         EventBus.removeListener(this)
+        EnergyStats.setForeground(false)
+        EnergyStats.flush()
         scope.cancel()
     }
 
@@ -562,6 +571,53 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
         logCall("clearDiagnostics")
         DiagLog.clear()
         call.resolve()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Battery breakdown                                                      */
+    /* --------------------------------------------------------------------- */
+
+    @PluginMethod
+    fun getEnergyStats(call: PluginCall) {
+        logCall("getEnergyStats")
+        try {
+            resolveJson(call, EnergyStats.statsJson())
+        } catch (e: Exception) {
+            rejectCall(call, e.message ?: "Could not read energy stats")
+        }
+    }
+
+    @PluginMethod
+    fun resetEnergyStats(call: PluginCall) {
+        logCall("resetEnergyStats")
+        try {
+            EnergyStats.reset()
+            call.resolve()
+        } catch (e: Exception) {
+            rejectCall(call, e.message ?: "Could not reset energy stats")
+        }
+    }
+
+    /**
+     * Deltas from the WebView meter (dot-matrix and lyrics rendering), every 60 s. This fires far
+     * too often for the diagnostics ring, so it does not log each call.
+     */
+    @PluginMethod
+    fun reportEnergy(call: PluginCall) {
+        try {
+            fun longArg(name: String): Long =
+                ((call.data.opt(name) as? Number)?.toDouble() ?: 0.0).toLong()
+            EnergyStats.reportJs(
+                dotFrames = longArg("dotFrames"),
+                dotAnimMs = longArg("dotAnimMs"),
+                dotSettledMs = longArg("dotSettledMs"),
+                lyricsMs = longArg("lyricsMs"),
+                lyricsTicks = longArg("lyricsTicks"),
+            )
+            call.resolve()
+        } catch (e: Exception) {
+            rejectCall(call, e.message ?: "Could not record energy stats")
+        }
     }
 
     /* --------------------------------------------------------------------- */

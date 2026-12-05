@@ -287,6 +287,7 @@ class Downloads private constructor(private val context: Context) {
         val part = File(target.parentFile, target.name + ".part")
         var connection: HttpURLConnection? = null
         var written = 0L
+        var reportedBytes = 0L
         var total = 0L
         try {
             target.parentFile?.mkdirs()
@@ -321,6 +322,13 @@ class Downloads private constructor(private val context: Context) {
                         }
                         if (SystemClock.elapsedRealtime() - (lastProgressEmit[item.id] ?: 0L) >= PROGRESS_INTERVAL_MS) {
                             lastProgressEmit[item.id] = SystemClock.elapsedRealtime()
+                            // Battery breakdown: count bytes as they hit the disk, not as the
+                            // process-wide TrafficStats delta (which also sees playback).
+                            val fresh = written - reportedBytes
+                            if (fresh > 0) {
+                                EnergyStats.addDownloadBytes(fresh)
+                                reportedBytes = written
+                            }
                             db.updateDownload(item.id, DownloadStatus.DOWNLOADING, written, total, null)
                             emitRow(item.id)
                         }
@@ -358,6 +366,9 @@ class Downloads private constructor(private val context: Context) {
             part.delete()
             fail(item, e.message ?: "download failed")
         } finally {
+            // Flush the tail of a download shorter than one progress interval.
+            val fresh = written - reportedBytes
+            if (fresh > 0) EnergyStats.addDownloadBytes(fresh)
             lastProgressEmit.remove(item.id)
             connection?.let { runCatching { it.disconnect() } }
         }
