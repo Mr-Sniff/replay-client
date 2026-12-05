@@ -10,7 +10,8 @@
   import { untrack } from 'svelte';
   import { playlistCoverUrls } from '../api/art';
   import { humanDuration, plural } from '../format';
-  import { addToQueue, downloadPlaylist, playSongs, shuffleSongs } from '../play';
+  import { addToQueue, downloadPlaylist, playNext, playSongs, shuffleSongs } from '../play';
+  import Sheet from '../components/Sheet.svelte';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
   import TrackRow from '../components/TrackRow.svelte';
@@ -23,6 +24,13 @@
   let renaming = $state(false);
   let nameDraft = $state('');
   let busy = $state(false);
+  let actionsOpen = $state(false);
+
+  /** Run a playlist action from the sheet, closing the sheet first. */
+  function act(action: () => unknown): void {
+    actionsOpen = false;
+    void action();
+  }
 
   const songs = $derived<Song[]>(playlist?.entry ?? []);
   const following = $derived(playlist ? autoDownload.isFollowing('playlist', playlist.id) : false);
@@ -167,6 +175,7 @@
               }}
             />
             <button class="btn small" onclick={saveName} disabled={busy}>Save</button>
+            <button class="btn small ghost" onclick={() => (renaming = false)}>Cancel</button>
           </div>
         {:else}
           <h1 class="album-title">{playlist.name}</h1>
@@ -184,35 +193,13 @@
           <button class="iconbtn soft" aria-label="Shuffle playlist" onclick={() => shuffleSongs(songs)} disabled={!songs.length}>
             <Icon name="shuffle" size={20} />
           </button>
-          <button class="iconbtn soft" aria-label="Add playlist to queue" onclick={queueAll} disabled={!songs.length}>
-            <Icon name="queue" size={20} />
-          </button>
-          <button
-            class="iconbtn soft"
-            class:on={following}
-            aria-label="Auto-download playlist"
-            title={following ? 'Auto-download on' : 'Auto-download new songs'}
-            onclick={toggleAutoDownload}
-            disabled={busy}
-          >
-            <Icon name="refresh" size={20} />
-          </button>
-          <button class="iconbtn soft" aria-label="Download playlist" onclick={download} disabled={busy || !songs.length}>
-            <Icon name="download" size={20} />
+          <button class="iconbtn soft" aria-label="Playlist actions" onclick={() => (actionsOpen = true)}>
+            <Icon name="more" size={20} />
           </button>
         </div>
       </div>
     {/if}
   </div>
-
-  {#if playlist}
-    <div class="detail-tools">
-      <button class="text-btn" onclick={() => (renaming = !renaming)}>
-        {renaming ? 'Cancel rename' : 'Rename'}
-      </button>
-      <button class="text-btn danger" onclick={removePlaylist}>Delete playlist</button>
-    </div>
-  {/if}
 
   {#if loading}
     <div class="loading-row"><span class="spinner"></span> Opening the playlist…</div>
@@ -242,3 +229,34 @@
     {/if}
   {/if}
 </main>
+
+<Sheet open={actionsOpen} title={playlist?.name ?? 'Playlist'} onclose={() => (actionsOpen = false)}>
+  <div class="menu-actions">
+    <button onclick={() => act(() => playNext(songs))} disabled={!songs.length}>
+      <Icon name="queued" /> Play next
+    </button>
+    <button onclick={() => act(queueAll)} disabled={!songs.length}>
+      <Icon name="queue" /> Add to queue
+    </button>
+    <button onclick={() => act(download)} disabled={busy || !songs.length}>
+      <Icon name="download" /> Download
+    </button>
+    <button class:is-in={following} onclick={() => act(toggleAutoDownload)} disabled={busy}>
+      <Icon name="refresh" />
+      <span class="grow">Auto-download</span>
+      <span class="count">{following ? 'On' : 'Off'}</span>
+    </button>
+    <button
+      onclick={() =>
+        act(() => {
+          nameDraft = playlist?.name ?? '';
+          renaming = true;
+        })}
+    >
+      <Icon name="edit" /> Rename
+    </button>
+    <button class="danger" onclick={() => act(removePlaylist)}>
+      <Icon name="trash" /> Delete playlist
+    </button>
+  </div>
+</Sheet>

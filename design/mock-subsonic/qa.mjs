@@ -810,7 +810,8 @@ try {
 
   await check('playlist add to queue shows exactly one toast', async () => {
     await noToasts();
-    await page.click('button[aria-label="Add playlist to queue"]');
+    await page.click('button[aria-label="Playlist actions"]');
+    await page.click('.sheet-wrap.open .menu-actions button:has-text("Add to queue")');
     await settle(600);
     const toasts = await toastTexts();
     assert(toasts.length === 1, `playlist queue showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
@@ -826,7 +827,9 @@ try {
   });
 
   await check('playlist rename', async () => {
-    await page.click('.detail-tools button:has-text("Rename")');
+    await page.click('button[aria-label="Playlist actions"]');
+    await page.click('.sheet-wrap.open .menu-actions button:has-text("Rename")');
+    await settle(300);
     const input = page.locator('.rename-row input');
     await input.fill('Renamed Live');
     await page.click('.rename-row button:has-text("Save")');
@@ -851,7 +854,8 @@ try {
   });
 
   await check('playlist delete', async () => {
-    await page.click('.detail-tools button:has-text("Delete playlist")');
+    await page.click('button[aria-label="Playlist actions"]');
+    await page.click('.sheet-wrap.open .menu-actions button:has-text("Delete playlist")');
     await settle(900);
     assert(await page.locator('.album-title').count() === 0, 'playlist page survived delete');
   });

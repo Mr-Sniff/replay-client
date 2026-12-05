@@ -2484,6 +2484,7 @@ code { font-family: var(--mono); }
 }
 .menu-actions > button.is-in .ic { color: var(--tint-ink); }
 .menu-actions > button .spinner { margin: 0 4px; }
+.menu-actions > button.danger, .menu-actions > button.danger .ic { color: #ff8f86; }
 .rating-row {
   display: flex;
   align-items: center;

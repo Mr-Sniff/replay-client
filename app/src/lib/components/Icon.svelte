@@ -42,6 +42,7 @@
     offline:
       '<path d="M4 4l16 16"/><path d="M3.4 9.4a13 13 0 0 1 6.5-3M14.6 6.7a13 13 0 0 1 6 2.7M6.4 12.6a8.4 8.4 0 0 1 3.2-1.8M14.6 11a8.4 8.4 0 0 1 3 1.6M9.4 15.8a4 4 0 0 1 5.2 0"/><circle cx="12" cy="19" r="1.1" fill="currentColor" stroke="none"/>',
     wifi: '<path d="M3.5 9.5a13 13 0 0 1 17 0M6.5 12.5a8.5 8.5 0 0 1 11 0M9.5 15.5a4 4 0 0 1 5 0"/><circle cx="12" cy="18.5" r="1" fill="currentColor" stroke="none"/>',
+    edit: '<path d="M14.5 5.5l4 4"/><path d="M4 20l1-4.5L15.8 4.7a1.4 1.4 0 0 1 2 0l1.5 1.5a1.4 1.4 0 0 1 0 2L8.5 19 4 20z"/>',
     trash:
       '<path d="M4.6 7h14.8M9.4 7V4.8h5.2V7M6.6 7l.9 12.2a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9L17.4 7"/>',
     arrowUp: '<path d="M12 19V5M5.8 11.2 12 5l6.2 6.2"/>',
