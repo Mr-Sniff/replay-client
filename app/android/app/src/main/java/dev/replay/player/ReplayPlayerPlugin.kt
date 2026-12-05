@@ -64,6 +64,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun handleOnPause() {
         foreground = false
         EnergyStats.setForeground(false)
+        SessionSync.onActivity(foreground = false)
         // Never start the service from here: the app is going to the background.
         ServiceHub.current()?.setVisualizer(false)
         EnergyStats.flush()
@@ -72,6 +73,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun handleOnResume() {
         foreground = true
         EnergyStats.setForeground(true)
+        SessionSync.onActivity(foreground = true)
         ServiceHub.current()?.let { service ->
             if (visualizerWanted) service.setVisualizer(true)
             send("state", service.stateJson())

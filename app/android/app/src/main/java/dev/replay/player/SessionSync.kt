@@ -30,6 +30,35 @@ object SessionSync {
     private const val READ_TIMEOUT_MS = 10_000
     private const val LONG_POLL_READ_TIMEOUT_MS = 35_000
     private const val MAX_BACKOFF_MS = 60_000L
+    /** Keep listening for remote commands this long after the last play / app use. */
+    private const val ACTIVE_GRACE_MS = 10 * 60_000L
+
+    /** App in the foreground (set by the plugin). */
+    @Volatile private var appForeground = false
+    /** Playing right now (set by PlaybackService; the player itself is main-thread only). */
+    @Volatile private var playingNow = false
+    /** Last time this device was playing or the app was open (elapsedRealtime). */
+    @Volatile private var lastActiveRt = 0L
+
+    /**
+     * Remote control only needs the long-poll while this device is in use: playing, the app open,
+     * or within [ACTIVE_GRACE_MS] of that. Otherwise polling stops completely (no radio wake-ups
+     * every 25 s for hours while paused in the background) and restarts on the next play / open.
+     */
+    private fun inUse(): Boolean {
+        if (playingNow || appForeground) {
+            lastActiveRt = android.os.SystemClock.elapsedRealtime()
+            return true
+        }
+        return android.os.SystemClock.elapsedRealtime() - lastActiveRt < ACTIVE_GRACE_MS
+    }
+
+    /** Called on play/pause changes and when the app comes to the foreground or leaves it. */
+    fun onActivity(foreground: Boolean? = null, playing: Boolean? = null) {
+        if (foreground != null) appForeground = foreground
+        if (playing != null) playingNow = playing
+        if (inUse()) restartPolling()
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -127,6 +156,7 @@ object SessionSync {
                 val current = ReplaySyncStore.load(context)
                 val target = service
                 if (!current.configured || !current.allowRemoteControl || target == null) break
+                if (!inUse()) break
                 try {
                     val result = request(
                         current,

@@ -303,6 +303,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            SessionSync.onActivity(playing = isPlaying)
             EnergyStats.setPlaying(isPlaying, player.currentMediaItem?.let { isDownloaded(it) } == true)
             if (isPlaying) {
                 val wasRestored = sessionRestored
