@@ -42,7 +42,7 @@ cp "$APK" "$PUBLISH_DIR/replay-player.apk.tmp"
 mv "$PUBLISH_DIR/replay-player.apk.tmp" "$PUBLISH_DIR/replay-player.apk"
 SHA256="$(sha256sum "$PUBLISH_DIR/replay-player.apk" | awk '{print $1}')"
 SIZE="$(stat -c %s "$PUBLISH_DIR/replay-player.apk")"
-BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ")"
+BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 NOTES="${REPLAY_RELEASE_NOTES:-}"
 
 node - "$PUBLISH_DIR/android.json" "$VERSION_CODE" "$VERSION_NAME" "$SHA256" "$SIZE" "$BUILT_AT" "$NOTES" <<'NODE'
