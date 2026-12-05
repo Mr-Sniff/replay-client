@@ -1,14 +1,15 @@
 <script lang="ts">
   import { ReplayPlayer } from '../native/player';
   import { player } from '../stores/player.svelte';
-  import { settings } from '../stores/settings.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { volumePercent, setVolumePercent } from '../volume';
   import { downloads, downloadCover } from '../stores/downloads.svelte';
   import { toast } from '../stores/toast.svelte';
   import { friendlyError } from '../api/subsonic';
   import { coverArt } from '../api/art';
   import { clock } from '../format';
   import Cover from './Cover.svelte';
+  import DotSeek from './DotSeek.svelte';
   import Icon from './Icon.svelte';
 
   const current = $derived(player.state.current);
@@ -27,7 +28,7 @@
   const coverUrl = $derived(
     localCover || current?.coverUrl || coverArt(current?.albumId ?? current?.id, 200),
   );
-  const volume = $derived(Math.round((settings.s.volume ?? 1) * 100));
+  const volume = $derived(volumePercent());
 
   let sleepNow = $state(Date.now());
   $effect(() => {
@@ -48,16 +49,8 @@
     }
   }
 
-  function seek(event: Event): void {
-    const value = Number((event.currentTarget as HTMLInputElement).value);
-    const target = Number.isFinite(value) ? Math.max(0, Math.min(duration, value)) : 0;
-    void act(() => ReplayPlayer.seekTo({ positionMs: Math.round(target) }));
-  }
-
   function setVolume(event: Event): void {
-    const value = Number((event.currentTarget as HTMLInputElement).value) / 100;
-    if (!Number.isFinite(value)) return;
-    void settings.patch({ volume: Math.max(0, Math.min(1, value)) });
+    setVolumePercent(Number((event.currentTarget as HTMLInputElement).value));
   }
 
   async function cycleRepeat(): Promise<void> {
@@ -147,17 +140,7 @@
     </div>
     <div class="dp-seekrow">
       <span class="dp-time">{clock(position)}</span>
-      <input
-        class="range dp-seek"
-        type="range"
-        min="0"
-        max={Math.max(1, duration)}
-        step="1000"
-        value={position}
-        aria-label="Seek"
-        aria-valuetext={`${clock(position)} of ${clock(duration)}`}
-        oninput={seek}
-      />
+      <span class="dp-seek"><DotSeek {position} {duration} dots={56} /></span>
       <span class="dp-time">{clock(duration)}</span>
     </div>
   </div>

@@ -3,7 +3,6 @@
   import { auth } from '../stores/auth.svelte';
   import { libraryData } from '../stores/library-data.svelte';
   import { ui, type Tab } from '../stores/ui.svelte';
-  import { player } from '../stores/player.svelte';
   import Icon from './Icon.svelte';
 
   const NAV: { id: Tab; label: string; icon: string }[] = [
@@ -149,13 +148,4 @@
     {/if}
   </div>
 
-  <div class="side-foot">
-    {#if player.state.current}
-      <span class="side-now" title="Now playing">
-        <Icon name="activity" size={14} />
-        <span>{player.state.current.title}</span>
-      </span>
-    {/if}
-    <span class="side-version">Replay Player</span>
-  </div>
 </nav>
