@@ -2299,6 +2299,9 @@ code { font-family: var(--mono); }
 }
 .np-handle:hover span { background: var(--text-2); }
 .np-handle:active { transform: none; }
+/* The details and controls wrappers only exist to split the panel into two cards on desktop;
+   on phones they are layout-transparent, so the panel looks and behaves exactly as before. */
+.np-controls, .np-details { display: contents; }
 .np-headline {
   display: flex;
   align-items: baseline;
@@ -3395,10 +3398,6 @@ code { font-family: var(--mono); }
 .side-playlist-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-playlist-count { flex: none; font-size: var(--fs-11); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .side-empty { padding: 4px 10px; font-size: var(--fs-11); color: var(--text-2); }
-.side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 0; border-top: 1px solid var(--hairline); }
-.side-now { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-11); color: var(--text-2); }
-.side-now span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-version { font-size: 10px; color: var(--text-2); opacity: .7; }
 
 /* ---------- content area ---------- */
 .desktop .screen-host { left: 240px; bottom: 84px; }
@@ -3531,7 +3530,8 @@ code { font-family: var(--mono); }
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
-.dp-seek { height: 18px; }
+.dp-seek { flex: 1; min-width: 0; display: flex; }
+.dp-seek .seek { width: 100%; height: 26px; }
 .dp-right { display: flex; align-items: center; gap: 6px; flex: none; width: 260px; justify-content: flex-end; }
 .dp-volume { display: flex; align-items: center; gap: 6px; color: var(--text-2); flex: none; }
 .dp-volume-range { width: 84px; height: 18px; }
@@ -3578,19 +3578,85 @@ body.is-desktop .toast-stack {
 }
 .desktop .now.sheet-open .now-art,
 .desktop .now:has(.now-panel.sheet-open) .now-art { opacity: 1; }
+/* Two stacked cards on the right: details (scrolls) above, controls (auto height) below. */
 .desktop .now-panel {
   left: auto;
   right: 12px;
   top: 12px;
   bottom: 12px;
   width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
   transform: none;
   clip-path: none;
 }
+.desktop .now-panel .np-controls,
+.desktop .now-panel .np-details {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+.desktop .now-panel .np-details {
+  order: -1;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 20px 20px;
+}
+.desktop .now-panel .np-controls {
+  flex: none;
+  padding: 14px 20px 16px;
+}
+.desktop .now-panel .np-sheet { display: flex; padding-top: 0; }
+/* The phone layout hides progress/controls while the sheet is open; on desktop they live in the
+   lower card and stay visible. */
+.desktop .now-panel.sheet-open .np-progress { display: block; }
+.desktop .now-panel.sheet-open .now-controls { display: flex; }
 .desktop .now-panel .np-handle { display: none; }
 .desktop .now-panel .np-tab { font-size: var(--fs-11); padding: 0 2px; }
 .desktop .now-panel .np-title { font-size: var(--fs-22); }
+.desktop .now-panel .np-controls .np-title { font-size: var(--fs-30); }
+.desktop .np-desk-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  flex: none;
+}
+.desktop .np-volume {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+}
+.desktop .np-volume-range { flex: 1; max-width: 150px; height: 18px; }
 .desktop .lyr-toolbar { justify-content: flex-end; }
+
+/* Solid accent plate behind the right-side cards; the dot ramp ends exactly at its left edge. */
+.desktop .now-plate {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 404px;
+  z-index: 1;
+  background: var(--tint-1);
+  pointer-events: none;
+}
+/* Keep the readability fade off the accent plate so ramp and plate keep the same colour. */
+.desktop .now::after { right: 404px; }
 
 @media (max-width: 1100px) {
   .desktop .track-album { display: none; }

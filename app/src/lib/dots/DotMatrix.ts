@@ -29,10 +29,33 @@ export interface DotMatrixOptions {
    */
   occluder?: () => DOMRect | null;
   /**
-   * Halftone blend into a solid colour at the bottom edge: over the last `height` px the cover
-   * dots shrink away while dots in `color()` grow until they merge into a solid fill.
+   * Halftone blend into a solid colour at one edge: over a `size`-px strip the cover dots shrink
+   * away while dots in `color()` grow until they merge into a solid fill — into the accent plate
+   * below the floating panel on a phone ('bottom'), or into the accent plate behind the right-side
+   * panels on desktop ('right').
    */
-  bottomRamp?: { height: number; color: () => string };
+  ramp?: RampOptions;
+  /**
+   * Map the cover image onto a square in client coordinates instead of stretching it over the
+   * whole canvas. Outside the square the nearest cover edge is sampled, so the field still fills.
+   * Used on desktop to line the dotted cover up with the cover art. Read when dots are rebuilt.
+   */
+  coverMap?: () => { x: number; y: number; size: number } | null;
+}
+
+export type RampSide = 'bottom' | 'right';
+
+export interface RampOptions {
+  side: RampSide;
+  /** Ramp thickness in CSS px: strip height for 'bottom', strip width for 'right'. */
+  size: number;
+  /**
+   * 'right' only: width of the solid accent plate measured from the canvas' right edge. The ramp
+   * ends exactly where the plate starts.
+   */
+  inset?: number;
+  /** Current accent colour. Called at a limited rate; see draw(). */
+  color: () => string;
 }
 
 interface Dot {
@@ -133,13 +156,14 @@ export class DotMatrix {
   private onVisibility?: (visible: boolean) => void;
   private origin?: () => { x: number; y: number } | null;
   private occluder?: () => DOMRect | null;
+  private coverMap?: () => { x: number; y: number; size: number } | null;
   /** Occluded box in canvas coordinates (already inset), or null. */
   private occ: { l: number; t: number; r: number; b: number } | null = null;
   private occTs = 0;
   private rampColorTs = 0;
   /** Until this time the accent may be fading, so the ramp re-reads it every frame. */
   private rampHotUntil = 0;
-  private ramp?: { height: number; color: () => string };
+  private ramp?: { side: RampSide; size: number; inset: number; color: () => string };
   private rampDots: { x: number; y: number; t: number }[] = [];
   private rampColor = '';
   private rampColorAge = 0;
@@ -205,7 +229,8 @@ export class DotMatrix {
     this.onVisibility = opts.onVisibility;
     this.origin = opts.origin;
     this.occluder = opts.occluder;
-    this.ramp = opts.bottomRamp;
+    this.coverMap = opts.coverMap;
+    this.ramp = opts.ramp ? { ...opts.ramp, inset: opts.ramp.inset ?? 0 } : undefined;
     this.dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
     try {
       this.reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -322,7 +347,9 @@ export class DotMatrix {
     this.canvas.width = Math.round(W * this.dpr);
     this.canvas.height = Math.round(H * this.dpr);
 
-    const tone = this.sampleTone(source ?? makeFallback(seed), W, H);
+    // With coverMap the dots show the cover itself, so sample it square instead of cropping it to
+    // the canvas aspect (which is only right for the stretched-over-the-canvas mobile mapping).
+    const tone = this.sampleTone(source ?? makeFallback(seed), W, H, Boolean(this.coverMap));
     const hadGroups = this.hasContent();
     if (hadGroups && !this.reduced) {
       this.prevGroups = this.groups;
@@ -344,9 +371,9 @@ export class DotMatrix {
     if (this.reduced) this.draw(0, 16);
   }
 
-  private sampleTone(source: CanvasImageSource, W: number, H: number): Tone {
+  private sampleTone(source: CanvasImageSource, W: number, H: number, square = false): Tone {
     const tw = 120;
-    const th = Math.max(1, Math.round((tw * H) / W));
+    const th = square ? tw : Math.max(1, Math.round((tw * H) / W));
     const c = document.createElement('canvas');
     c.width = tw;
     c.height = th;
@@ -390,7 +417,12 @@ export class DotMatrix {
     const cos = Math.cos(Math.PI / 4);
     const sin = Math.sin(Math.PI / 4);
     const n = Math.ceil(Math.hypot(W, H) / spacing) + 2;
-    const rampTop = this.ramp ? Math.max(0, H - this.ramp.height) : H;
+    const ramp = this.ramp;
+    // Ramp geometry in canvas coordinates. 'bottom' is a strip above the phone's floating panel;
+    // 'right' is a vertical strip that ends at the left edge of the desktop accent plate.
+    const rampTop = ramp?.side === 'bottom' ? Math.max(0, H - ramp.size) : H;
+    const plateLeft = ramp?.side === 'right' ? Math.max(0, W - ramp.inset) : W;
+    const rampLeft = ramp?.side === 'right' ? Math.max(0, plateLeft - ramp.size) : W;
     const rampDots: { x: number; y: number; t: number }[] = [];
     let ox = W / 2;
     let oy = H / 2;
@@ -405,9 +437,24 @@ export class DotMatrix {
       Math.max(Math.hypot(ox, oy), Math.hypot(W - ox, oy), Math.hypot(ox, H - oy), Math.hypot(W - ox, H - oy)) || 1;
     const groups = new Map<number, Group>();
 
+    // Desktop maps the cover onto a square around the cover element. Outside it, clamping u/v to
+    // 0..1 samples the nearest cover edge, so the field never runs out of tone.
+    const cover = this.coverMap?.();
+    let map: { left: number; top: number; size: number } | null = null;
+    if (cover && cover.size > 1) {
+      const rect = this.canvas.getBoundingClientRect();
+      map = {
+        left: cover.x - rect.left - cover.size / 2,
+        top: cover.y - rect.top - cover.size / 2,
+        size: cover.size,
+      };
+    }
+
     const sample = (x: number, y: number, channel: number): number => {
-      const sx = clamp(Math.round((x / W) * tone.width), 1, tone.width - 2);
-      const sy = clamp(Math.round((y / H) * tone.height), 1, tone.height - 2);
+      const u = map ? clamp((x - map.left) / map.size, 0, 1) : x / W;
+      const v = map ? clamp((y - map.top) / map.size, 0, 1) : y / H;
+      const sx = clamp(Math.round(u * tone.width), 1, tone.width - 2);
+      const sy = clamp(Math.round(v * tone.height), 1, tone.height - 2);
       let sum = 0;
       for (let oy = -1; oy <= 1; oy++) {
         for (let ox = -1; ox <= 1; ox++) {
@@ -421,10 +468,22 @@ export class DotMatrix {
       for (let u = -n; u <= n; u++) {
         const x = W / 2 + (u * cos - v * sin) * spacing;
         const y = H / 2 + (u * sin + v * cos) * spacing;
-        if (y >= rampTop - spacing && x > -spacing && x < W + spacing && y < H + spacing) {
-          rampDots.push({ x, y, t: clamp((y - rampTop) / (H - rampTop), 0, 1) });
+        if (ramp?.side === 'bottom') {
+          if (y >= rampTop - spacing && x > -spacing && x < W + spacing && y < H + spacing) {
+            rampDots.push({ x, y, t: clamp((y - rampTop) / Math.max(1, H - rampTop), 0, 1) });
+          }
+        } else if (ramp?.side === 'right') {
+          if (x >= rampLeft - spacing && x <= plateLeft && y > -spacing && y < H + spacing) {
+            rampDots.push({
+              x,
+              y,
+              t: clamp((x - rampLeft) / Math.max(1, plateLeft - rampLeft), 0, 1),
+            });
+          }
         }
         if (x < 2 || x > W - 2 || y < 2 || y > H - 2) continue;
+        // Dots beneath the solid accent plate are never visible: skip them like an occluder.
+        if (ramp?.side === 'right' && x > plateLeft) continue;
         const r = sample(x, y, 0);
         const g = sample(x, y, 1);
         const b = sample(x, y, 2);
@@ -442,9 +501,14 @@ export class DotMatrix {
           groups.set(gkey, group);
         }
         group.css = `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
-        // Fade the cover dots out across the bottom ramp.
+        // Fade the cover dots out across the ramp (bottom or right).
         // Cover dots are gone by 55% into the ramp; accent dots take over from there.
-        const fade = rampTop < H ? clamp((H - y) / ((H - rampTop) * 0.55) - 0.82, 0, 1) : 1;
+        let fade = 1;
+        if (ramp?.side === 'bottom' && rampTop < H) {
+          fade = clamp((H - y) / ((H - rampTop) * 0.55) - 0.82, 0, 1);
+        } else if (ramp?.side === 'right' && plateLeft > rampLeft) {
+          fade = clamp((plateLeft - x) / ((plateLeft - rampLeft) * 0.55) - 0.82, 0, 1);
+        }
         if (base * fade < 0.3) continue;
         group.dots.push({
           x,
@@ -558,6 +622,7 @@ export class DotMatrix {
     ctx.globalAlpha = 1;
 
     if (this.ramp && this.rampDots.length) {
+      const ramp = this.ramp;
       // The ramp must match the accent plate under the panel exactly, including while the accent
       // fades between songs. --tint-1 is a registered <color> property with a CSS transition, so
       // reading it every frame returns the same in-between colour the plate is showing. No
@@ -566,7 +631,7 @@ export class DotMatrix {
       // fading after a song change (or while the cover crossfade runs), otherwise twice a second.
       if (blending || now < this.rampHotUntil || now - this.rampColorTs > 500 || !this.rampColor) {
         this.rampColorTs = now;
-        this.rampColor = this.ramp.color() || this.rampColor || '#ffffff';
+        this.rampColor = ramp.color() || this.rampColor || '#ffffff';
       }
       const full = this.spacing * 0.74; // on a 45° grid this radius closes the gaps
       ctx.globalAlpha = 1;
@@ -579,7 +644,13 @@ export class DotMatrix {
         ctx.arc(d.x, d.y, r, 0, TAU);
       }
       ctx.fill();
-      ctx.fillRect(0, H - 1.5, W, 1.5);
+      // Seam into the solid plate: a hairline of accent where the ramp ends.
+      if (ramp.side === 'bottom') {
+        ctx.fillRect(0, H - 1.5, W, 1.5);
+      } else {
+        const plateLeft = W - ramp.inset;
+        ctx.fillRect(plateLeft - 1.5, 0, 1.5, H);
+      }
     }
 
     if (!blending && (this.prevGroups.length || this.prevRampDots.length)) {

@@ -20,6 +20,7 @@
   import { clock, dateTimeLabel, START_WORDS } from '../format';
   import { DotMatrix } from '../dots/DotMatrix';
   import { levels } from '../dots/levels.svelte';
+  import { setVolumePercent, volumePercent } from '../volume';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
   import LyricsFullscreen from '../components/LyricsFullscreen.svelte';
@@ -35,6 +36,10 @@
 
   const SLEEP_PRESETS = [5, 15, 30, 45, 60];
   const SPEED_CHIPS = [0.75, 1, 1.25, 1.5, 2];
+  /** Desktop accent plate width: 380 px panels plus 12 px margins on each side. */
+  const DESKTOP_PLATE = 404;
+  const DESKTOP_RAMP = 120;
+  const MOBILE_RAMP = 95;
 
   let now = $state(Date.now());
   let customSleep = $state(false);
@@ -147,6 +152,7 @@
   );
   const dotCount = 32;
   const litDots = $derived(duration ? Math.round((position / duration) * dotCount) : 0);
+  const volume = $derived(volumePercent());
 
   const activeLyrics = $derived(lyrics.find((entry) => entry.synced) ?? lyrics[0] ?? null);
   const activeLine = $derived.by(() => {
@@ -236,11 +242,31 @@
           if (style.visibility === 'hidden' || Number(style.opacity) < 0.99) return null;
           return art.getBoundingClientRect();
         },
-        // Halftone blend into the accent plate behind the control panel.
-        bottomRamp: {
-          height: 95,
-          color: () => getComputedStyle(document.documentElement).getPropertyValue('--tint-1').trim(),
-        },
+        // Halftone blend into the accent plate: at the bottom behind the phone's floating panel,
+        // or along the right edge behind the desktop's stacked panels.
+        ramp: isDesktop
+          ? {
+              side: 'right',
+              size: DESKTOP_RAMP,
+              inset: DESKTOP_PLATE,
+              color: () => getComputedStyle(document.documentElement).getPropertyValue('--tint-1').trim(),
+            }
+          : {
+              side: 'bottom',
+              size: MOBILE_RAMP,
+              color: () => getComputedStyle(document.documentElement).getPropertyValue('--tint-1').trim(),
+            },
+        // Desktop: map the cover onto a square 2.2× the cover size, centred on it, so the dotted
+        // art behind and around the cover is the same image at the same place. Mobile keeps the
+        // cover stretched over the whole canvas.
+        coverMap: isDesktop
+          ? () => {
+              const art = canvas?.parentElement?.querySelector('.now-art');
+              if (!art) return null;
+              const r = art.getBoundingClientRect();
+              return { x: r.left + r.width / 2, y: r.top + r.height / 2, size: r.width * 2.2 };
+            }
+          : undefined,
         onVisibility: (visible) => {
           heroWantsLevels = visible;
           if (visible) levels.request();
@@ -543,6 +569,10 @@
     }).catch((err) => toast.error(friendlyError(err)));
   }
 
+  function setVolume(event: Event): void {
+    setVolumePercent(Number((event.currentTarget as HTMLInputElement).value));
+  }
+
   async function cycleRepeat(): Promise<void> {
     const next = player.state.repeat === 'off' ? 'all' : player.state.repeat === 'all' ? 'one' : 'off';
     try {
@@ -841,9 +871,25 @@
 
 <svelte:window onkeydown={escape} />
 
+{#snippet npSleepPill()}
+  <span
+    class="np-sleep"
+    class:waiting={sleep.waitingForSongEnd}
+    aria-label={sleep.waitingForSongEnd
+      ? 'Sleep timer: stops after this song'
+      : `Sleep timer: ${clock(sleepRemainingMs)} left`}
+  >
+    <Icon name="moon" size={12} />
+    {sleep.waitingForSongEnd ? 'after song' : clock(sleepRemainingMs)}
+  </span>
+{/snippet}
+
 <div class="now-wrap open">
   <div class="now" role="dialog" aria-modal="true" aria-label="Now playing">
     <canvas class="now-dots" bind:this={canvas} aria-hidden="true"></canvas>
+    {#if isDesktop}
+      <div class="now-plate" aria-hidden="true"></div>
+    {/if}
     <div class="now-content">
       <div class="now-head">
         <button class="iconbtn soft" aria-label="Close now playing" onclick={close}>
@@ -899,20 +945,12 @@
           >
             <span></span>
           </button>
+          <div class="np-controls">
           <div class="np-headline">
             <span class="eyebrow np-track-line">
               Track {Math.max(1, player.state.index + 1)} of {player.queue.items.length || 1}
-              {#if sleepActive}
-                <span
-                  class="np-sleep"
-                  class:waiting={sleep.waitingForSongEnd}
-                  aria-label={sleep.waitingForSongEnd
-                    ? 'Sleep timer: stops after this song'
-                    : `Sleep timer: ${clock(sleepRemainingMs)} left`}
-                >
-                  <Icon name="moon" size={12} />
-                  {sleep.waitingForSongEnd ? 'after song' : clock(sleepRemainingMs)}
-                </span>
+              {#if !isDesktop && sleepActive}
+                {@render npSleepPill()}
               {/if}
             </span>
             <span class="eyebrow">{album?.year ?? new Date().getFullYear()}</span>
@@ -977,6 +1015,27 @@
             </button>
           </div>
 
+          {#if isDesktop}
+            <div class="np-desk-foot">
+              <span class="np-volume">
+                <Icon name="volume" size={16} />
+                <input
+                  class="range np-volume-range"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={volume}
+                  aria-label="Volume"
+                  oninput={setVolume}
+                />
+              </span>
+              {#if sleepActive}{@render npSleepPill()}{/if}
+            </div>
+          {/if}
+          </div>
+
+          <div class="np-details">
           <div class="np-sheet" id="np-sheet" aria-hidden={!sheetOpen}>
             <div class="np-tabs" role="tablist" aria-label="Now playing details">
               {#each TABS as entry (entry.id)}
@@ -1260,6 +1319,7 @@
                 </div>
               {/if}
             </div>
+          </div>
           </div>
         </div>
       {/if}

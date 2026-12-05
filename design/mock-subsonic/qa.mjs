@@ -1355,7 +1355,17 @@ try {
     );
     const body = await update.json();
     assert(body?.['subsonic-response']?.status === 'ok', 'mock updatePlaylist did not return ok');
-    await page.click('button:has-text("Check now")');
+    // The follow above starts its own check; "Check now" is disabled until that finishes.
+    const checkNow = page.locator('button:has-text("Check now")');
+    await page.waitForFunction(
+      () => {
+        const b = [...document.querySelectorAll('button')].find((el) => el.textContent?.includes('Check now'));
+        return Boolean(b && !b.disabled);
+      },
+      null,
+      { timeout: 15000 },
+    );
+    await checkNow.click();
     await settle(1200);
     await page.click(segment('Songs'));
     await page.locator('.dl-row', { hasText: 'Late Ferry' }).first().waitFor({
@@ -1694,15 +1704,60 @@ try {
     assert(metadata.artist, 'mediaSession metadata has no artist');
   });
 
-  await check('desktop layout: Now playing uses a right-side panel', async () => {
+  await check('desktop layout: Now playing uses stacked right-side panels', async () => {
     await page.click('.desktop-player .dp-open');
-    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
-    assert(await page.locator('.np-tabs').isVisible(), 'details tabs are not visible');
-    const box = await page.locator('.now-panel').boundingBox();
-    assert(box, 'now playing panel has no box');
-    assert(box.width >= 340 && box.width <= 420, `panel width is ${box.width}, expected ~380`);
-    assert(box.x > 800, `panel is not on the right (x=${box.x})`);
+    await page.locator('.now-panel').first().waitFor({ state: 'visible', timeout: 10000 });
+    assert(
+      (await page.locator('.now-panel .np-details, .now-panel .np-controls').count()) === 2,
+      'expected two stacked panels',
+    );
+    assert(await page.locator('.np-details .np-tabs').isVisible(), 'details tabs are not visible');
+    assert(await page.locator('.np-controls').isVisible(), 'controls panel is not visible');
+
+    const details = await page.locator('.np-details').boundingBox();
+    const controls = await page.locator('.np-controls').boundingBox();
+    assert(details && controls, 'now playing panel has no box');
+    assert(details.width >= 340 && details.width <= 420, `panel width is ${details.width}, expected ~380`);
+    assert(controls.width >= 340 && controls.width <= 420, `controls width is ${controls.width}, expected ~380`);
+    assert(details.x > 800 && controls.x > 800, 'panels are not on the right');
+    assert(controls.y >= details.y + details.height, 'controls panel is not below the details panel');
     assert(await page.locator('.now-art').isVisible(), 'cover is not visible');
+
+    const seek = page.locator('.np-controls .np-progress .seek');
+    assert(await seek.isVisible(), 'seek bar is not visible in the controls panel');
+    const seekBox = await seek.boundingBox();
+    assert(seekBox && seekBox.width > 200, 'seek bar has no usable width');
+
+    const play = page.locator('.np-controls .playbtn');
+    await page.waitForFunction(
+      () => document.querySelector('.np-controls .playbtn')?.getAttribute('aria-label') === 'Pause',
+      null,
+      { timeout: 10000 },
+    );
+    await play.click();
+    await page.waitForFunction(
+      () => document.querySelector('.np-controls .playbtn')?.getAttribute('aria-label') === 'Play',
+      null,
+      { timeout: 5000 },
+    );
+    await play.click();
+    await page.waitForFunction(
+      () => document.querySelector('.np-controls .playbtn')?.getAttribute('aria-label') === 'Pause',
+      null,
+      { timeout: 5000 },
+    );
+
+    const plate = page.locator('.now-plate');
+    assert(await plate.isVisible(), 'accent plate is not visible');
+    const plateBox = await plate.boundingBox();
+    assert(plateBox, 'accent plate has no box');
+    assert(plateBox.width >= 390 && plateBox.width <= 420, `plate width is ${plateBox.width}, expected ~404`);
+    assert(
+      plateBox.x + plateBox.width >= 1350,
+      `plate does not reach the right edge (x=${plateBox.x}, right=${plateBox.x + plateBox.width})`,
+    );
+
+    assert(await page.locator('.np-controls .np-volume-range').isVisible(), 'volume control is not visible');
     await page.keyboard.press('Escape');
     await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
     assert(await page.locator('.desktop-player').isVisible(), 'player bar disappeared after closing Now playing');
