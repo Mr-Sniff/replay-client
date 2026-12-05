@@ -16,6 +16,8 @@ export interface Settings {
   scrobbleMaxSeconds: number;
   wifiOnly: boolean;
   limitBytes: number;
+  /** Unfollowing an auto-download source also deletes its downloaded files (default off). */
+  deleteDownloadsOnUnfollow: boolean;
   deviceName: string;
   /** Full-screen lyrics on the current accent colour instead of off-white. */
   lyricsAccent: boolean;
@@ -32,6 +34,7 @@ export function defaultSettings(): Settings {
     scrobbleMaxSeconds: 240,
     wifiOnly: true,
     limitBytes: 0,
+    deleteDownloadsOnUnfollow: false,
     deviceName: 'my phone',
     lyricsAccent: false,
   };

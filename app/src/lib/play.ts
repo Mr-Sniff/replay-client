@@ -117,7 +117,9 @@ export async function addSongToPlaylist(playlistId: string, songId: string): Pro
 export async function downloadSongs(songs: Song[], group: DownloadGroup): Promise<void> {
   if (!songs.length) return;
   try {
-    await ReplayPlayer.download({ items: tracksOf(songs), group });
+    const items = tracksOf(songs);
+    await ReplayPlayer.download({ items, group });
+    downloads.noteBatch(items.map((item) => item.id));
     toast.show(`Downloading ${group.name}`);
   } catch (err) {
     toast.error(friendlyError(err));
@@ -151,9 +153,23 @@ export async function downloadTrack(song: Song): Promise<void> {
 }
 
 export async function removeDownloads(ids: string[]): Promise<void> {
+  if (!ids.length) return;
   try {
     await ReplayPlayer.deleteDownloads({ ids });
     await downloads.refresh();
+    toast.show(ids.length === 1 ? 'Download removed' : `${ids.length} downloads removed`);
+  } catch (err) {
+    toast.error(friendlyError(err));
+  }
+}
+
+/** Cancel queued or in-progress downloads without treating them as failures. */
+export async function cancelDownloads(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  try {
+    await ReplayPlayer.deleteDownloads({ ids });
+    await downloads.refresh();
+    toast.show(ids.length === 1 ? 'Download cancelled' : `${ids.length} downloads cancelled`);
   } catch (err) {
     toast.error(friendlyError(err));
   }

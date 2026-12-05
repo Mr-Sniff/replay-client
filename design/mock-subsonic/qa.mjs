@@ -961,6 +961,106 @@ try {
     await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
   });
 
+  /* ---------------- download manager ---------------- */
+  await check('download manager opens with a storage summary', async () => {
+    await page.click('button[aria-label="Manage downloads"]');
+    await page.locator('.dl-summary').waitFor({ state: 'visible', timeout: 10000 });
+    await settle(350);
+    const used = ((await page.locator('.dl-used').textContent()) ?? '').trim();
+    assert(/\d/.test(used), `storage used is missing: "${used}"`);
+    const count = ((await page.locator('.dl-count').textContent()) ?? '').trim();
+    assertIncludes(count, 'song', `song count label: "${count}"`);
+    await page.click('button[aria-label="Back"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  await check('downloading an album lists it with a size', async () => {
+    await settle(350);
+    await page.click('button[aria-label="Back"]');
+    await settle(350);
+    await page.click(tab('Home'));
+    await settle(300);
+    await page.click(tab('Library'));
+    await settle(300);
+    await page.click(segment('Albums'));
+    await page.locator('button.gcard[aria-label^="Low Tide by"]').click();
+    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Download album"]');
+    await settle(400);
+    await page.click('button[aria-label="Back"]');
+    await settle(350);
+    await page.click(tab('Home'));
+    await settle(300);
+    await page.click('button[aria-label="Settings"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Manage downloads"]');
+    await page.locator('.dl-summary').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click(segment('Albums'));
+    const group = page.locator('.dl-group', { hasText: 'Low Tide' }).first();
+    await group.waitFor({ state: 'visible', timeout: 15000 });
+    const text = ((await group.textContent()) ?? '').trim();
+    assertIncludes(text, 'Low Tide');
+    assert(/\d+(\.\d+)?\s*(B|kB|MB|GB)/i.test(text), `album group shows no size: "${text}"`);
+    await page.click('button[aria-label="Back"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  await check('removing a downloaded song removes it from the list', async () => {
+    await page.click('button[aria-label="Manage downloads"]');
+    await page.locator('.dl-summary').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click(segment('Songs'));
+    await page.waitForFunction(
+      () => /Idle/.test(document.querySelector('.dl-active .mini-note')?.textContent ?? ''),
+      null,
+      { timeout: 15000 },
+    );
+    const rows = page.locator('.dl-row');
+    await rows.first().waitFor({ state: 'visible', timeout: 10000 });
+    const before = await rows.count();
+    assert(before > 0, 'no downloaded songs to remove');
+    const title = ((await rows.first().locator('.track-title').textContent()) ?? '').trim();
+    await page.click(`button[aria-label="Remove download ${title}"]`);
+    await settle(700);
+    assert((await rows.count()) === before - 1, 'removing a download did not shrink the song list');
+    const text = ((await page.locator('.dl-summary').textContent()) ?? '').trim();
+    assert(/\d/.test(text), 'storage summary lost its numbers after removal');
+    await page.click('button[aria-label="Back"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  await check('following a playlist lists it in the manager', async () => {
+    await page.click('button[aria-label="Manage downloads"]');
+    await page.locator('.dl-summary').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button:has-text("Add playlist")');
+    const sheet = page.locator('.sheet-panel[aria-label="Follow playlists"]');
+    await sheet.waitFor({ state: 'visible', timeout: 10000 });
+    await sheet.locator('button.pl-row', { hasText: 'Empty Shelf' }).first().click();
+    await settle(700);
+    const followed = page.locator('.dl-follow', { hasText: 'Empty Shelf' }).first();
+    await followed.waitFor({ state: 'visible', timeout: 10000 });
+    const text = ((await followed.textContent()) ?? '').trim();
+    assertIncludes(text, 'Playlist');
+    assertIncludes(text, 'song');
+  });
+
+  await check('check now downloads songs added to a followed playlist', async () => {
+    const authQuery = 'u=demo&t=qa&s=qa&v=1.16.1&c=replay-player&f=json';
+    const update = await fetch(
+      `${SERVER}/rest/updatePlaylist?${authQuery}&playlistId=pl-3&songIdToAdd=s-13`,
+    );
+    const body = await update.json();
+    assert(body?.['subsonic-response']?.status === 'ok', 'mock updatePlaylist did not return ok');
+    await page.click('button:has-text("Check now")');
+    await settle(1200);
+    await page.click(segment('Songs'));
+    await page.locator('.dl-row', { hasText: 'Late Ferry' }).first().waitFor({
+      state: 'visible',
+      timeout: 15000,
+    });
+    await page.click('button[aria-label="Back"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
   await check('settings toggles and selects', async () => {
     const scrobble = page.locator('button[aria-label="Send Navidrome scrobbles"]');
     const before = await scrobble.getAttribute('aria-checked');
@@ -1010,7 +1110,7 @@ try {
     const lines = await page.locator('.diag-line').allTextContents();
     assert(lines.length > 0, 'diagnostics log is empty after a rejected download');
     const text = lines.join('\n');
-    assert(/ReplayPlayer\.download rejected|cover failed|window\.error/.test(text), `no captured event in: ${text.slice(0, 400)}`);
+    assert(/web download|ReplayPlayer\.download rejected|cover failed|window\.error/.test(text), `no captured event in: ${text.slice(0, 400)}`);
   });
 
   await check('diagnostics copy all', async () => {

@@ -3,14 +3,16 @@
  * the same tracking rules (msPlayed only while playing, reasons, seeks, ULID ids) kept in
  * localStorage. Lets the UI run with `npm run dev` without Android.
  *
- * Downloads are not supported here and reject with a friendly message.
+ * Downloads are fetched into memory (bytes only, no playback from the local copy) so the download
+ * manager and the QA click-through can be exercised in a browser. They last until reload.
  */
 
 import { WebPlugin } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
-import { clearDiagLines, diagLines } from '../diag';
+import { clearDiagLines, diagLines, diagLog, stripQuery } from '../diag';
 import type {
   AudioLevels,
+  DownloadGroup,
   DownloadSettings,
   DownloadedTrack,
   NetworkState,
@@ -89,6 +91,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private saveTick = 0;
   private downloadSettings: DownloadSettings = { wifiOnly: true, limitBytes: 0 };
+
+  /* Browser downloads: metadata + bytes kept in memory, fetches can be aborted. */
+  private webDownloads = new Map<string, DownloadedTrack>();
+  private webTransfers = new Map<string, AbortController>();
 
   /* Visualizer: an AnalyserNode on the <audio> element when possible, a gentle synthetic signal
      otherwise, so `npm run dev` shows the audio-reactive dots without a native bridge. */
@@ -903,8 +909,107 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     return { pending: 0 };
   }
 
-  async download(): Promise<void> {
-    throw new Error('Downloads are not supported in the browser.');
+  async download(opts: { items: TrackItem[]; group: DownloadGroup }): Promise<void> {
+    for (const item of opts.items) {
+      if (!item.id) continue;
+      const existing = this.webDownloads.get(item.id);
+      if (existing) {
+        if (!existing.groups.some((g) => g.type === opts.group.type && g.id === opts.group.id)) {
+          existing.groups = [...existing.groups, opts.group];
+          this.emitDownload(existing);
+        }
+        if (existing.status === 'failed') {
+          existing.status = 'queued';
+          existing.bytes = 0;
+          existing.totalBytes = 0;
+          existing.error = undefined;
+          this.emitDownload(existing);
+          void this.runWebDownload(existing.item);
+        }
+        continue;
+      }
+      const track: DownloadedTrack = {
+        id: item.id,
+        status: 'queued',
+        bytes: 0,
+        totalBytes: 0,
+        item,
+        groups: [opts.group],
+        addedAt: new Date().toISOString(),
+      };
+      this.webDownloads.set(item.id, track);
+      this.emitDownload(track);
+      void this.runWebDownload(item);
+    }
+  }
+
+  /** Fetch one track, emitting the same 'downloads' progress events as the native manager. */
+  private async runWebDownload(item: TrackItem): Promise<void> {
+    const track = this.webDownloads.get(item.id);
+    if (!track) return;
+    const source = item.downloadUrl?.trim() || item.streamUrl;
+    if (!source) {
+      track.status = 'failed';
+      track.error = 'no download URL';
+      this.emitDownload(track);
+      return;
+    }
+    const controller = new AbortController();
+    this.webTransfers.set(item.id, controller);
+    track.status = 'downloading';
+    track.bytes = 0;
+    track.totalBytes = 0;
+    this.emitDownload(track);
+    diagLog(`web download started id=${item.id} url=${stripQuery(source)}`);
+
+    let lastEmit = 0;
+    let received = 0;
+    try {
+      const res = await fetch(source, { signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const total = Number(res.headers.get('content-length') || 0);
+      track.totalBytes = total;
+      if (res.body) {
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          received += value.byteLength;
+          const now = Date.now();
+          if (now - lastEmit >= 250) {
+            lastEmit = now;
+            track.bytes = received;
+            this.emitDownload(track);
+          }
+        }
+      } else {
+        const blob = await res.blob();
+        received = blob.size;
+      }
+      if (!this.webDownloads.has(item.id)) return;
+      track.status = 'done';
+      track.bytes = received;
+      track.totalBytes = Math.max(total, received);
+      this.emitDownload(track);
+      diagLog(`web download done id=${item.id} bytes=${received}`);
+    } catch (err) {
+      if (!this.webDownloads.has(item.id) || controller.signal.aborted) return;
+      track.status = 'failed';
+      track.error = err instanceof Error ? err.message : 'download failed';
+      this.emitDownload(track);
+      diagLog(`web download failed id=${item.id}: ${track.error}`);
+    } finally {
+      this.webTransfers.delete(item.id);
+    }
+  }
+
+  private emitDownload(track: DownloadedTrack): void {
+    this.notifyListeners('downloads', {
+      track: {
+        ...track,
+        groups: track.groups.map((g) => ({ ...g })),
+      },
+    });
   }
 
   async getDownloads(): Promise<{
@@ -912,15 +1017,27 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     usedBytes: number;
     freeBytes: number;
   }> {
-    return { tracks: [], usedBytes: 0, freeBytes: 0 };
+    const tracks = [...this.webDownloads.values()].sort((a, b) =>
+      a.addedAt < b.addedAt ? -1 : a.addedAt > b.addedAt ? 1 : 0,
+    );
+    const usedBytes = tracks
+      .filter((t) => t.status === 'done')
+      .reduce((sum, t) => sum + (t.bytes || 0), 0);
+    return { tracks, usedBytes, freeBytes: 0 };
   }
 
-  async deleteDownloads(): Promise<void> {
-    // nothing stored in the browser
+  async deleteDownloads(opts: { ids: string[] }): Promise<void> {
+    for (const id of opts.ids) {
+      this.webTransfers.get(id)?.abort();
+      this.webTransfers.delete(id);
+      this.webDownloads.delete(id);
+    }
   }
 
   async deleteAllDownloads(): Promise<void> {
-    // nothing stored in the browser
+    for (const controller of this.webTransfers.values()) controller.abort();
+    this.webTransfers.clear();
+    this.webDownloads.clear();
   }
 
   async setDownloadSettings(settings: DownloadSettings): Promise<void> {

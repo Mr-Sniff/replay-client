@@ -6,6 +6,7 @@
   import { plays } from '../stores/plays.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { autoDownload } from '../stores/auto-download.svelte';
   import { albumArt, artistArt } from '../api/art';
   import { humanDuration, plural } from '../format';
   import { playSongs } from '../play';
@@ -26,6 +27,7 @@
   const roundArt = $derived(albumArt(albums[0], 400) || artistArt(artist, 400));
   const trackCount = $derived(albums.reduce((sum, album) => sum + (album.songCount ?? 0), 0));
   const albumCount = $derived(artist?.albumCount ?? albums.length);
+  const following = $derived(artist ? autoDownload.isFollowing('artist', artist.id) : false);
   const stats = $derived.by(() => {
     const all = plays.merged(player.currentPlay);
     let ms = 0;
@@ -76,6 +78,31 @@
       starting = false;
     }
   }
+
+  async function toggleAutoDownload(): Promise<void> {
+    if (!artist) return;
+    starting = true;
+    try {
+      if (following) {
+        await autoDownload.unfollow('artist', artist.id);
+        toast.show('Auto-download off');
+      } else {
+        const added = await autoDownload.follow({
+          type: 'artist',
+          id: artist.id,
+          name: artist.name,
+          songCount: trackCount,
+        });
+        toast.show(
+          added ? `Auto-download on · ${added} ${plural(added, 'song')} queued` : 'Auto-download on',
+        );
+      }
+    } catch (err) {
+      toast.error(friendlyError(err));
+    } finally {
+      starting = false;
+    }
+  }
 </script>
 
 <main class="screen active">
@@ -97,6 +124,16 @@
         <div class="album-actions">
           <button class="pill" onclick={playAll} disabled={starting || !albums.length}>
             <Icon name="play" size={16} /> {starting ? 'Collecting…' : 'Play'}
+          </button>
+          <button
+            class="iconbtn soft"
+            class:on={following}
+            aria-label="Auto-download artist"
+            title={following ? 'Auto-download on' : 'Auto-download new songs'}
+            onclick={toggleAutoDownload}
+            disabled={starting}
+          >
+            <Icon name="refresh" size={20} />
           </button>
           <span class="mini-note">{stats.ms ? humanDuration(stats.ms) : 'No plays yet'}</span>
         </div>

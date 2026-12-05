@@ -5,6 +5,7 @@
   import { ui } from '../stores/ui.svelte';
   import { library } from '../stores/library.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { autoDownload } from '../stores/auto-download.svelte';
   import { albumArt } from '../api/art';
   import { humanDuration, plural } from '../format';
   import { addToQueue, downloadAlbum, playSongs, setAlbumStar, shuffleSongs } from '../play';
@@ -22,6 +23,7 @@
   const songs = $derived(album?.song ?? []);
   const coverUrl = $derived(albumArt(album, 800));
   const starred = $derived(album ? library.isStarred(album.id, Boolean(album.starred)) : false);
+  const following = $derived(album ? autoDownload.isFollowing('album', album.id) : false);
   const totalMs = $derived(songs.reduce((sum, song) => sum + (song.duration ?? 0) * 1000, 0));
 
   $effect(() => {
@@ -62,6 +64,31 @@
     starting = true;
     try {
       await downloadAlbum(album);
+    } finally {
+      starting = false;
+    }
+  }
+
+  async function toggleAutoDownload(): Promise<void> {
+    if (!album) return;
+    starting = true;
+    try {
+      if (following) {
+        await autoDownload.unfollow('album', album.id);
+        toast.show('Auto-download off');
+      } else {
+        const added = await autoDownload.follow({
+          type: 'album',
+          id: album.id,
+          name: album.name,
+          songCount: songs.length,
+        });
+        toast.show(
+          added ? `Auto-download on · ${added} ${plural(added, 'song')} queued` : 'Auto-download on',
+        );
+      }
+    } catch (err) {
+      toast.error(friendlyError(err));
     } finally {
       starting = false;
     }
@@ -113,6 +140,16 @@
           </button>
           <button class="iconbtn soft" aria-label={starred ? 'Unstar album' : 'Star album'} class:on={starred} onclick={toggleStar}>
             <Icon name={starred ? 'heartFilled' : 'heart'} size={20} />
+          </button>
+          <button
+            class="iconbtn soft"
+            class:on={following}
+            aria-label="Auto-download album"
+            title={following ? 'Auto-download on' : 'Auto-download new songs'}
+            onclick={toggleAutoDownload}
+            disabled={starting}
+          >
+            <Icon name="refresh" size={20} />
           </button>
           <button class="iconbtn soft" aria-label="Download album" onclick={download} disabled={starting}>
             <Icon name="download" size={20} />

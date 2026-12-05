@@ -14,7 +14,8 @@ export type Route =
   | { kind: 'album'; id: string }
   | { kind: 'playlist'; id: string }
   | { kind: 'settings' }
-  | { kind: 'diagnostics' };
+  | { kind: 'diagnostics' }
+  | { kind: 'downloads' };
 
 export type LibrarySegment = 'playlists' | 'albums' | 'artists' | 'tracks';
 
@@ -32,6 +33,8 @@ export function hrefFor(route: Route): string {
       return '#/settings';
     case 'diagnostics':
       return '#/diagnostics';
+    case 'downloads':
+      return '#/downloads';
   }
 }
 
@@ -58,6 +61,8 @@ function parseHash(hash: string): Route {
       return { kind: 'settings' };
     case 'diagnostics':
       return { kind: 'diagnostics' };
+    case 'downloads':
+      return { kind: 'downloads' };
     default:
       break;
   }
@@ -80,7 +85,9 @@ function plainRoute(route: Route): Route {
         ? { kind: 'settings' }
         : route.kind === 'diagnostics'
           ? { kind: 'diagnostics' }
-          : { kind: route.kind, id: route.id };
+          : route.kind === 'downloads'
+            ? { kind: 'downloads' }
+            : { kind: route.kind, id: route.id };
   // A second pass removes any proxy wrapper the compiler may have left around nested values.
   return JSON.parse(JSON.stringify(plain)) as Route;
 }
@@ -131,7 +138,11 @@ class UiStore {
   }
 
   get showDock(): boolean {
-    return this.route.kind !== 'settings' && this.route.kind !== 'diagnostics';
+    return (
+      this.route.kind !== 'settings' &&
+      this.route.kind !== 'diagnostics' &&
+      this.route.kind !== 'downloads'
+    );
   }
 
   init(): void {
@@ -235,6 +246,10 @@ class UiStore {
 
   openDiagnostics(): void {
     this.navigate({ kind: 'diagnostics' });
+  }
+
+  openDownloads(): void {
+    this.navigate({ kind: 'downloads' });
   }
 
   openNowPlaying(): void {

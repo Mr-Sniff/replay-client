@@ -5,6 +5,7 @@
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { autoDownload } from '../stores/auto-download.svelte';
   import { playlistManager } from '../stores/playlist-manager.svelte';
   import { untrack } from 'svelte';
   import { playlistCoverUrls } from '../api/art';
@@ -24,6 +25,7 @@
   let busy = $state(false);
 
   const songs = $derived<Song[]>(playlist?.entry ?? []);
+  const following = $derived(playlist ? autoDownload.isFollowing('playlist', playlist.id) : false);
   const coverUrls = $derived(playlistCoverUrls(playlist, songs, 600));
   const totalMs = $derived(songs.reduce((sum, song) => sum + (song.duration ?? 0) * 1000, 0));
   const updated = $derived(
@@ -111,6 +113,31 @@
     }
   }
 
+  async function toggleAutoDownload(): Promise<void> {
+    if (!playlist) return;
+    busy = true;
+    try {
+      if (following) {
+        await autoDownload.unfollow('playlist', playlist.id);
+        toast.show('Auto-download off');
+      } else {
+        const added = await autoDownload.follow({
+          type: 'playlist',
+          id: playlist.id,
+          name: playlist.name,
+          songCount: songs.length,
+        });
+        toast.show(
+          added ? `Auto-download on · ${added} ${plural(added, 'song')} queued` : 'Auto-download on',
+        );
+      }
+    } catch (err) {
+      toast.error(friendlyError(err));
+    } finally {
+      busy = false;
+    }
+  }
+
   async function queueAll(): Promise<void> {
     if (songs.length) await addToQueue(songs);
   }
@@ -159,6 +186,16 @@
           </button>
           <button class="iconbtn soft" aria-label="Add playlist to queue" onclick={queueAll} disabled={!songs.length}>
             <Icon name="queue" size={20} />
+          </button>
+          <button
+            class="iconbtn soft"
+            class:on={following}
+            aria-label="Auto-download playlist"
+            title={following ? 'Auto-download on' : 'Auto-download new songs'}
+            onclick={toggleAutoDownload}
+            disabled={busy}
+          >
+            <Icon name="refresh" size={20} />
           </button>
           <button class="iconbtn soft" aria-label="Download playlist" onclick={download} disabled={busy || !songs.length}>
             <Icon name="download" size={20} />

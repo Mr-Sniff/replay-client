@@ -7,6 +7,7 @@
   import { settings } from './lib/stores/settings.svelte';
   import { player } from './lib/stores/player.svelte';
   import { downloads } from './lib/stores/downloads.svelte';
+  import { autoDownload } from './lib/stores/auto-download.svelte';
   import { plays } from './lib/stores/plays.svelte';
   import { libraryData } from './lib/stores/library-data.svelte';
   import { ui, type NavDirection } from './lib/stores/ui.svelte';
@@ -28,6 +29,7 @@
   import ArtistScreen from './lib/screens/ArtistScreen.svelte';
   import PlaylistScreen from './lib/screens/PlaylistScreen.svelte';
   import DiagnosticsScreen from './lib/screens/DiagnosticsScreen.svelte';
+  import DownloadsScreen from './lib/screens/DownloadsScreen.svelte';
   import NowPlayingScreen from './lib/screens/NowPlayingScreen.svelte';
   import MiniBar from './lib/components/MiniBar.svelte';
   import TabBar from './lib/components/TabBar.svelte';
@@ -136,11 +138,19 @@
     try {
       await Promise.all([settings.init(), auth.init()]);
       await downloads.init();
+      await autoDownload.init();
       await player.init();
     } finally {
       booted = true;
     }
   }
+
+  // A signed-in session turns on the auto-download foreground/30-minute checks.
+  $effect(() => {
+    const session = auth.session;
+    if (!booted || !session) return;
+    untrack(() => autoDownload.start());
+  });
 
   // Push settings / login changes to the native player.
   $effect(() => {
@@ -238,6 +248,8 @@
           <SettingsScreen />
         {:else if ui.route.kind === 'diagnostics'}
           <DiagnosticsScreen />
+        {:else if ui.route.kind === 'downloads'}
+          <DownloadsScreen />
         {/if}
       </div>
     {/key}

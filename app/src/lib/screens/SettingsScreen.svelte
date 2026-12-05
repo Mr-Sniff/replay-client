@@ -203,6 +203,14 @@
 
   <section class="settings-card">
     <h2 class="h2">Downloads</h2>
+    <button class="setting-row setting-link" aria-label="Manage downloads" onclick={() => ui.openDownloads()}>
+      <span class="setting-name">Download manager</span>
+      <span class="setting-value">
+        {formatBytes(downloads.usedBytes)} · {downloads.done.length}
+        {plural(downloads.done.length, 'song')}
+        <Icon name="chevronRight" size={14} />
+      </span>
+    </button>
     <div class="setting-row">
       <span class="setting-name">Wi-Fi only</span>
       <button class="switch" class:on={settings.s.wifiOnly} role="switch" aria-checked={settings.s.wifiOnly} aria-label="Download on Wi-Fi only" onclick={() => settings.patch({ wifiOnly: !settings.s.wifiOnly })}>

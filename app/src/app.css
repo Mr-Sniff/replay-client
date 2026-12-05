@@ -2637,6 +2637,92 @@ code { font-family: var(--mono); }
   filter: brightness(1.14);
 }
 
+/* ---------- download manager ---------- */
+.setting-link {
+  width: 100%;
+  text-align: left;
+  border-radius: 8px;
+}
+.setting-link:active { background: var(--panel-2); }
+.setting-link .setting-value { display: inline-flex; align-items: center; gap: 6px; }
+.setting-link .ic { color: var(--text-2); }
+.dl-figures {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.dl-figure-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.dl-figure {
+  font-size: 26px;
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.dl-figure-block .eyebrow { white-space: nowrap; }
+.dl-summary .storage-bar { margin-top: 14px; }
+.dl-used-line { margin-top: 10px; font-size: var(--fs-11); }
+.dl-active .sec-head,
+.dl-follows .sec-head {
+  margin: 0 0 8px;
+}
+.dl-progress {
+  padding: 10px 0;
+  border-top: 1px solid var(--hairline);
+}
+.dl-progress:first-of-type { border-top: 0; }
+.dl-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dl-bar { height: 6px; margin-top: 8px; }
+.dl-progress .text-btn { margin-top: 2px; }
+.dl-progress .mini-note { max-width: 140px; white-space: normal; text-align: right; }
+.dl-empty { margin-top: 8px; padding: 18px 16px; }
+.dl-follow .setting-name { flex: 1; min-width: 0; }
+.dl-follow .setting-inline { gap: 2px; }
+.dl-follow-meta {
+  display: block;
+  margin-top: 4px;
+  white-space: normal;
+  font-weight: 500;
+}
+.dl-tools {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.dl-search {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+}
+.dl-sort {
+  flex: none;
+  width: auto;
+  height: 40px;
+  font-size: var(--fs-11);
+}
+.dl-group {
+  min-height: 52px;
+  padding: 10px 12px 10px 16px;
+  gap: 12px;
+}
+.dl-group-main { flex: 1; min-width: 0; }
+.dl-group .text-btn { flex: none; }
+.dl-row .track-more { margin-right: 4px; }
+.dl-row .cover.s40 { width: 40px; height: 40px; flex: 0 0 40px; }
+.pl-row:disabled { opacity: .6; }
+
 /* ---------- reduced motion ---------- */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

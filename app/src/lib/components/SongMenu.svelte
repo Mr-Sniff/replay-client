@@ -8,13 +8,15 @@
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
   import { friendlyError } from '../api/subsonic';
-  import { addToQueue, downloadTrack, playNext, rateSong, setSongStar, tracksOf } from '../play';
+  import { addToQueue, downloadTrack, playNext, rateSong, removeDownloads, setSongStar, tracksOf } from '../play';
   import { ReplayPlayer } from '../native/player';
   import { player } from '../stores/player.svelte';
 
   const song = $derived(songMenu.song);
   const starred = $derived(song ? library.isStarred(song.id, Boolean(song.starred)) : false);
   const downloaded = $derived(song ? Boolean(downloads.byId(song.id)) : false);
+  const downloadState = $derived(song ? downloads.statusOf(song.id) : undefined);
+  const downloading = $derived(downloadState === 'queued' || downloadState === 'downloading');
 
   function close(): void {
     songMenu.close();
@@ -73,9 +75,14 @@
       </button>
       <button
         onclick={() =>
-          run(() => downloadTrack(song))}
+          run(() =>
+            downloaded
+              ? removeDownloads([song.id])
+              : downloadTrack(song),
+          )}
       >
-        <Icon name="download" /> {downloaded ? 'Downloaded' : 'Download'}
+        <Icon name={downloaded ? 'trash' : 'download'} />
+        {downloaded ? 'Remove download' : downloading ? 'Downloading…' : 'Download'}
       </button>
     </div>
 
