@@ -24,7 +24,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 echo "Downloading Replay Player from $HOST…"
 # Plain `ssh … cat` instead of scp: Tailscale SSH may close extra scp/sftp sessions.
-ssh "$HOST" "cat '$REMOTE'" > "$tmp/replay-player.tar.gz"
+ssh -n "$HOST" "cat '$REMOTE'" > "$tmp/replay-player.tar.gz"
 tar -xzf "$tmp/replay-player.tar.gz" -C "$tmp"
 src="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
 [ -x "$src/replay-player" ] || { echo "The archive has no replay-player binary." >&2; exit 1; }
@@ -49,7 +49,7 @@ LAUNCHER
 chmod +x "$BIN/replay-player"
 
 # App-menu entry with the icon from the build server.
-ssh "$HOST" "cat /mnt/main/dev/replay-player/desktop/build/icon.png" > "$ICONS/replay-player.png" 2>/dev/null || true
+ssh -n "$HOST" "cat /mnt/main/dev/replay-player/desktop/build/icon.png" > "$ICONS/replay-player.png" 2>/dev/null || true
 cat > "$APPS/replay-player.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
