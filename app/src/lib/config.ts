@@ -20,6 +20,9 @@ export async function applyPlayerConfig(): Promise<void> {
     scrobbleMaxSeconds: s.scrobbleMaxSeconds,
     replayGain: s.replayGain,
     replayGainPreampDb: s.preampDb,
+    playbackSpeed: s.playbackSpeed,
+    crossfadeSeconds: s.crossfadeSeconds,
+    crossfadeSkipAlbums: s.crossfadeSkipAlbums,
   });
   await ReplayPlayer.setDownloadSettings({
     wifiOnly: s.wifiOnly,

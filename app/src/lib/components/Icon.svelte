@@ -39,6 +39,7 @@
       '<path d="M12 20s-7.2-4.4-7.2-9.4A4.1 4.1 0 0 1 12 7.7a4.1 4.1 0 0 1 7.2 2.9C19.2 15.6 12 20 12 20z" fill="currentColor" stroke="none"/>',
     more: '<circle cx="5.4" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.6" cy="12" r="1.5" fill="currentColor" stroke="none"/>',
     clock: '<circle cx="12" cy="12" r="8.4"/><path d="M12 7.4V12l3 1.9"/>',
+    moon: '<path d="M20 14.6A8.2 8.2 0 0 1 9.4 4 8.4 8.4 0 1 0 20 14.6z"/>',
     offline:
       '<path d="M4 4l16 16"/><path d="M3.4 9.4a13 13 0 0 1 6.5-3M14.6 6.7a13 13 0 0 1 6 2.7M6.4 12.6a8.4 8.4 0 0 1 3.2-1.8M14.6 11a8.4 8.4 0 0 1 3 1.6M9.4 15.8a4 4 0 0 1 5.2 0"/><circle cx="12" cy="19" r="1.1" fill="currentColor" stroke="none"/>',
     wifi: '<path d="M3.5 9.5a13 13 0 0 1 17 0M6.5 12.5a8.5 8.5 0 0 1 11 0M9.5 15.5a4 4 0 0 1 5 0"/><circle cx="12" cy="18.5" r="1" fill="currentColor" stroke="none"/>',

@@ -6,12 +6,14 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -37,6 +39,9 @@ class PlaybackService : MediaSessionService() {
 
         /** 'levels' is polled at ~30 Hz while an audio-reactive screen is open. */
         private const val LEVELS_INTERVAL_MS = 33L
+
+        /** Sleep timer fades the volume out over its final seconds. */
+        private const val SLEEP_FADE_MS = 10_000L
 
         /**
          * When the tap starts mid-stream the frames it sees now will reach the speaker a sink
@@ -88,6 +93,31 @@ class PlaybackService : MediaSessionService() {
     private var pendingEndReason: ReasonEnd? = null
     private var lastMediaIndex = -1
 
+    /* Playback speed and ReplayGain share the main player's volume. */
+    private val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
+    private var baseVolume = 1f
+
+    /* Crossfade: a second lightweight ExoPlayer plays the outgoing tail. */
+    private var tailPlayer: ExoPlayer? = null
+    private var crossfading = false
+    private var crossfadeStartedRt = 0L
+    private var crossfadeDurationMs = 0L
+    private var crossfadeTailVolume = 1f
+
+    /* Sleep timer. Timers use elapsedRealtime; endsAtMs reported to the UI is wall-clock. */
+    private var sleepEndRt = 0L
+    private var sleepEndsAtMs: Long? = null
+    private var sleepFinishSong = false
+    private var sleepWaitingForSongEnd = false
+    private var sleepRunnable: Runnable? = null
+    private var sleepFadeStartRunnable: Runnable? = null
+    private var sleepFading = false
+    private var sleepFadeStartedRt = 0L
+    private var sleepFadeDurationMs = SLEEP_FADE_MS
+
     private val networkListener: (NetworkState) -> Unit = { state ->
         if (state.online) scrobbler.retryPending()
         emitState()
@@ -105,16 +135,14 @@ class PlaybackService : MediaSessionService() {
 
         player = ExoPlayer.Builder(this, LevelsRenderersFactory(this, levelTap))
             .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
+                audioAttributes,
                 /* handleAudioFocus= */ true
             )
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.repeatMode = Player.REPEAT_MODE_OFF
+        applySpeed(config.playbackSpeed)
 
         scrobbler = Scrobbler(db) { config }
         tracker = PlayTracker(player, db, { config }, scrobbler) { event ->
@@ -175,6 +203,17 @@ class PlaybackService : MediaSessionService() {
 
             val track = trackOf(mediaItem)
             if (track == null) return
+
+            // A sleep timer waiting for the song to end only stops because of a user skip or a
+            // queue edit: stop now instead of letting the whole next song play.
+            if (sleepWaitingForSongEnd) {
+                main.post {
+                    if (sleepWaitingForSongEnd) {
+                        finishSleepWait()
+                        pause()
+                    }
+                }
+            }
 
             // A queue edit / remote skip that only makes an item current while nothing is
             // playing must not open a play record.
@@ -248,6 +287,9 @@ class PlaybackService : MediaSessionService() {
                 )
                 tracker.onPlayingStarted()
             } else {
+                if (crossfading && (!player.playWhenReady || player.playbackState == Player.STATE_IDLE)) {
+                    cancelCrossfade()
+                }
                 tracker.onPlayingStopped()
                 saveSession()
             }
@@ -264,6 +306,11 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady && sleepWaitingForSongEnd &&
+                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+            ) {
+                finishSleepWait()
+            }
             emitState()
         }
 
@@ -274,7 +321,10 @@ class PlaybackService : MediaSessionService() {
             )
             when (playbackState) {
                 Player.STATE_READY -> lastError = null
-                Player.STATE_ENDED -> tracker.close(ReasonEnd.TRACKDONE)
+                Player.STATE_ENDED -> {
+                    if (sleepWaitingForSongEnd) finishSleepWait()
+                    tracker.close(ReasonEnd.TRACKDONE)
+                }
             }
             emitState()
         }
@@ -338,6 +388,7 @@ class PlaybackService : MediaSessionService() {
 
     fun updateConfig(newConfig: PlayerConfig) {
         config = newConfig
+        applySpeed(newConfig.playbackSpeed)
         refreshRestoredUrls()
         applyReplayGain(lastTrack ?: currentTrack())
         emitState()
@@ -358,6 +409,7 @@ class PlaybackService : MediaSessionService() {
         lastError = null
         sessionRestored = false
         sessionTracks = emptyList()
+        cancelCrossfade()
         try {
             tracker.close(ReasonEnd.FWDBTN)
             if (items.isEmpty()) {
@@ -411,6 +463,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun play() {
+        cancelCrossfade()
         if (player.mediaItemCount == 0) return
         if (player.playbackState == Player.STATE_ENDED) {
             pendingStartReason = ReasonStart.UNKNOWN
@@ -432,6 +485,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun pause() {
+        cancelCrossfade()
         player.pause()
         saveSession()
         emitState()
@@ -447,6 +501,7 @@ class PlaybackService : MediaSessionService() {
                 "hasNext=${player.hasNextMediaItem()} playing=${player.isPlaying} " +
                 "shuffle=${player.shuffleModeEnabled} repeat=${repeatName(player.repeatMode)}"
         )
+        cancelCrossfade()
         if (player.mediaItemCount == 0) return
         // Walk the play order ourselves. seekToNextMediaItem() returns the same item when
         // repeat is ONE, so a manual "next" looked like it did nothing on a phone.
@@ -479,6 +534,7 @@ class PlaybackService : MediaSessionService() {
                 "position=${player.currentPosition} hasNext=${player.hasNextMediaItem()} " +
                 "hasPrevious=${player.hasPreviousMediaItem()} shuffle=${player.shuffleModeEnabled}"
         )
+        cancelCrossfade()
         if (player.mediaItemCount == 0) return
         if (player.currentPosition > 3000L) {
             // Restarting the song is a seek, not a new play record.
@@ -517,6 +573,7 @@ class PlaybackService : MediaSessionService() {
                 "index=${player.currentMediaItemIndex} hasNext=${player.hasNextMediaItem()} " +
                 "duration=${player.duration}"
         )
+        cancelCrossfade()
         player.seekTo(positionMs.coerceAtLeast(0L))
         emitState()
     }
@@ -526,6 +583,7 @@ class PlaybackService : MediaSessionService() {
             "skipTo($index) count=${player.mediaItemCount} " +
                 "mediaIndex=${player.currentMediaItemIndex} shuffle=${player.shuffleModeEnabled}"
         )
+        cancelCrossfade()
         val order = playOrderIndices()
         if (index !in order.indices) return
         val mediaIndex = order[index]
@@ -606,6 +664,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     fun removeAt(index: Int) {
+        cancelCrossfade()
         val order = playOrderIndices()
         if (index !in order.indices) return
         sessionRestored = false
@@ -655,6 +714,7 @@ class PlaybackService : MediaSessionService() {
         suppressTransition = true
         sessionRestored = false
         sessionTracks = emptyList()
+        cancelCrossfade()
         main.removeCallbacks(saveRunnable)
         saveScheduled = false
         try {
@@ -683,6 +743,157 @@ class PlaybackService : MediaSessionService() {
             "all" -> Player.REPEAT_MODE_ALL
             else -> Player.REPEAT_MODE_OFF
         }
+        emitState()
+    }
+
+    /** Playback rate, pitch untouched (PlaybackParameters(speed, 1f)). */
+    fun setSpeed(speed: Float) {
+        applySpeed(speed.toDouble())
+        emitState()
+    }
+
+    private fun applySpeed(speed: Double) {
+        if (!::player.isInitialized) return
+        val clamped = speed.coerceIn(0.5, 2.0).toFloat()
+        player.playbackParameters = PlaybackParameters(clamped, 1f)
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Sleep timer                                                            */
+    /* --------------------------------------------------------------------- */
+
+    /**
+     * Native sleep timer. minutes 0 = off. finishSong pauses at the end of the current media item
+     * instead of right away. Not persisted across process death.
+     */
+    fun setSleepTimer(minutes: Int, finishSong: Boolean) {
+        clearSleepTimer(true)
+        if (minutes <= 0) {
+            emitState()
+            return
+        }
+        val mins = minutes.coerceIn(1, 180)
+        sleepFinishSong = finishSong
+        sleepEndRt = SystemClock.elapsedRealtime() + mins * 60_000L
+        sleepEndsAtMs = System.currentTimeMillis() + mins * 60_000L
+        scheduleSleepTimer(sleepEndRt - SystemClock.elapsedRealtime())
+        emitState()
+    }
+
+    fun extendSleepTimer(minutes: Int) {
+        val extra = minutes.coerceIn(1, 180)
+        if (sleepWaitingForSongEnd) {
+            // Extending a timer that is already waiting goes back to a normal countdown.
+            sleepWaitingForSongEnd = false
+            sleepFinishSong = false
+            player.pauseAtEndOfMediaItems = false
+            sleepEndRt = SystemClock.elapsedRealtime() + extra * 60_000L
+            sleepEndsAtMs = System.currentTimeMillis() + extra * 60_000L
+            scheduleSleepTimer(sleepEndRt - SystemClock.elapsedRealtime())
+        } else if (sleepEndsAtMs != null && sleepEndRt > 0L) {
+            sleepEndRt += extra * 60_000L
+            sleepEndsAtMs = sleepEndsAtMs!! + extra * 60_000L
+            scheduleSleepTimer(sleepEndRt - SystemClock.elapsedRealtime())
+        } else {
+            sleepFinishSong = false
+            sleepEndRt = SystemClock.elapsedRealtime() + extra * 60_000L
+            sleepEndsAtMs = System.currentTimeMillis() + extra * 60_000L
+            scheduleSleepTimer(sleepEndRt - SystemClock.elapsedRealtime())
+        }
+        emitState()
+    }
+
+    fun cancelSleepTimer() {
+        clearSleepTimer(true)
+        emitState()
+    }
+
+    private fun scheduleSleepTimer(delayMs: Long) {
+        sleepRunnable?.let { main.removeCallbacks(it) }
+        sleepRunnable = null
+        sleepFadeStartRunnable?.let { main.removeCallbacks(it) }
+        sleepFadeStartRunnable = null
+        stopSleepFade(true)
+        if (!sleepFinishSong) {
+            // The fade belongs to the last 10 seconds before the pause.
+            val fadeStart = Runnable { startSleepFade(delayMs.coerceAtMost(SLEEP_FADE_MS)) }
+            sleepFadeStartRunnable = fadeStart
+            main.postDelayed(fadeStart, (delayMs - SLEEP_FADE_MS).coerceAtLeast(0L))
+        }
+        val expire = Runnable { onSleepExpired() }
+        sleepRunnable = expire
+        main.postDelayed(expire, delayMs.coerceAtLeast(0L))
+    }
+
+    private fun clearSleepTimer(restoreVolume: Boolean) {
+        sleepRunnable?.let { main.removeCallbacks(it) }
+        sleepRunnable = null
+        sleepFadeStartRunnable?.let { main.removeCallbacks(it) }
+        sleepFadeStartRunnable = null
+        stopSleepFade(restoreVolume)
+        sleepEndRt = 0L
+        sleepEndsAtMs = null
+        sleepFinishSong = false
+        sleepWaitingForSongEnd = false
+        if (::player.isInitialized) player.pauseAtEndOfMediaItems = false
+    }
+
+    private fun startSleepFade(durationMs: Long) {
+        if (!player.isPlaying) return
+        cancelCrossfade()
+        sleepFading = true
+        sleepFadeStartedRt = SystemClock.elapsedRealtime()
+        sleepFadeDurationMs = durationMs.coerceIn(200L, SLEEP_FADE_MS)
+        main.removeCallbacks(sleepFadeTicker)
+        main.post(sleepFadeTicker)
+    }
+
+    private fun stopSleepFade(restoreVolume: Boolean) {
+        sleepFading = false
+        main.removeCallbacks(sleepFadeTicker)
+        if (restoreVolume && ::player.isInitialized) player.volume = baseVolume
+    }
+
+    private fun onSleepExpired() {
+        sleepRunnable = null
+        sleepFadeStartRunnable = null
+        val now = SystemClock.elapsedRealtime()
+        if (sleepEndRt > now + 250L) {
+            // Fired early; keep counting with the monotonic clock.
+            scheduleSleepTimer(sleepEndRt - now)
+            return
+        }
+        if (!player.isPlaying) {
+            stopSleepFade(true)
+            sleepEndsAtMs = null
+            sleepFinishSong = false
+            emitState()
+            return
+        }
+        cancelCrossfade()
+        if (sleepFinishSong) {
+            stopSleepFade(true)
+            sleepEndsAtMs = null
+            sleepWaitingForSongEnd = true
+            player.pauseAtEndOfMediaItems = true
+            emitState()
+            return
+        }
+        sleepEndsAtMs = null
+        sleepFinishSong = false
+        // Same path as a user pause: PlayTracker records the pause (and the 30 min timeout).
+        pause()
+        stopSleepFade(true)
+        emitState()
+    }
+
+    private fun finishSleepWait() {
+        if (!sleepWaitingForSongEnd) return
+        sleepWaitingForSongEnd = false
+        sleepFinishSong = false
+        sleepEndsAtMs = null
+        player.pauseAtEndOfMediaItems = false
+        stopSleepFade(true)
         emitState()
     }
 
@@ -748,6 +959,12 @@ class PlaybackService : MediaSessionService() {
             put("shuffle", player.shuffleModeEnabled)
             put("repeat", repeatName(player.repeatMode))
             put("fromDownload", item?.let { isDownloaded(it) } ?: false)
+            put("speed", player.playbackParameters.speed)
+            put("sleep", JSONObject().apply {
+                put("endsAtMs", sleepEndsAtMs ?: JSONObject.NULL)
+                put("finishSong", sleepFinishSong)
+                put("waitingForSongEnd", sleepWaitingForSongEnd)
+            })
             lastError?.let { put("error", it) }
         }
     }
@@ -802,6 +1019,154 @@ class PlaybackService : MediaSessionService() {
     /* --------------------------------------------------------------------- */
 
     /* --------------------------------------------------------------------- */
+    /* Crossfade                                                              */
+    /* --------------------------------------------------------------------- */
+
+    private fun nextMediaIndexForCrossfade(): Int {
+        if (player.mediaItemCount == 0 || player.repeatMode == Player.REPEAT_MODE_ONE) return -1
+        val order = playOrderIndices()
+        val position = order.indexOf(player.currentMediaItemIndex)
+        if (position < 0) return -1
+        if (position + 1 < order.size) return order[position + 1]
+        if (player.repeatMode == Player.REPEAT_MODE_ALL && order.size > 1) return order[0]
+        return -1
+    }
+
+    private fun sameAlbum(a: TrackItem?, b: TrackItem?): Boolean {
+        if (a == null || b == null) return false
+        if (!a.albumId.isNullOrBlank() && !b.albumId.isNullOrBlank()) {
+            return a.albumId == b.albumId
+        }
+        return a.album.isNotBlank() &&
+            a.album.equals(b.album, ignoreCase = true) &&
+            a.artist.equals(b.artist, ignoreCase = true)
+    }
+
+    private fun tickCrossfade() {
+        if (crossfading) {
+            val elapsed = SystemClock.elapsedRealtime() - crossfadeStartedRt
+            val progress = (elapsed.toFloat() / crossfadeDurationMs.toFloat()).coerceIn(0f, 1f)
+            if (crossfadeDurationMs > 0L) {
+                player.volume = baseVolume * progress
+                tailPlayer?.volume = crossfadeTailVolume * (1f - progress)
+            }
+            if (progress >= 1f) endCrossfade()
+            return
+        }
+        if (sleepWaitingForSongEnd) {
+            // Fade the last 10 s of the song the sleep timer is waiting for.
+            if (!sleepFading && player.isPlaying) {
+                val duration = player.duration
+                if (duration != C.TIME_UNSET && duration > 0L) {
+                    val remaining = duration - player.currentPosition
+                    if (remaining > 0L && remaining <= SLEEP_FADE_MS) {
+                        startSleepFade(remaining)
+                    }
+                }
+            }
+            return
+        }
+        val seconds = config.crossfadeSeconds
+        if (seconds <= 0.0 || !player.isPlaying || sleepFading) return
+        val duration = player.duration
+        if (duration == C.TIME_UNSET || duration <= 0L) return
+        val speed = player.playbackParameters.speed.coerceAtLeast(0.5f)
+        val remainingMedia = duration - player.currentPosition
+        val remainingWall = remainingMedia / speed.toDouble()
+        val crossMs = seconds * 1000.0
+        if (remainingWall > crossMs || remainingMedia <= 250L) return
+
+        val nextIndex = nextMediaIndexForCrossfade()
+        if (nextIndex < 0) return
+        val outgoing = currentTrack()
+        val incoming = trackOf(player.getMediaItemAt(nextIndex))
+        if (config.crossfadeSkipAlbums && sameAlbum(outgoing, incoming)) return
+        startCrossfade(nextIndex, remainingWall.toLong())
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun startCrossfade(nextIndex: Int, remainingWallMs: Long) {
+        val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
+        val tail = try {
+            ExoPlayer.Builder(this)
+                // The tail must not fight the main player for audio focus.
+                .setAudioAttributes(audioAttributes, /* handleAudioFocus= */ false)
+                .build()
+        } catch (_: Exception) {
+            return
+        }
+        tail.repeatMode = Player.REPEAT_MODE_OFF
+        tail.playbackParameters = player.playbackParameters
+        tail.setMediaItem(MediaItem.fromUri(uri))
+        tail.prepare()
+        tail.seekTo(player.currentPosition)
+        tail.volume = baseVolume
+        crossfadeTailVolume = baseVolume
+        tail.playWhenReady = true
+        tailPlayer = tail
+
+        // The outgoing play ends because the song finished (the tail plays the rest).
+        tracker.creditExtra(remainingWallMs)
+        pendingEndReason = ReasonEnd.TRACKDONE
+        pendingStartReason = ReasonStart.TRACKDONE
+        player.seekTo(nextIndex, 0L)
+        if (pendingStartReason != null) {
+            // No transition happened (the next item was already current).
+            pendingStartReason = null
+            pendingEndReason = null
+            tail.release()
+            tailPlayer = null
+            return
+        }
+        player.volume = 0f
+        crossfadeDurationMs = remainingWallMs
+            .coerceAtMost((config.crossfadeSeconds * 1000.0).toLong())
+            .coerceAtLeast(1L)
+        crossfadeStartedRt = SystemClock.elapsedRealtime()
+        crossfading = true
+        emitState()
+    }
+
+    private fun endCrossfade() {
+        tailPlayer?.let { tail ->
+            tailPlayer = null
+            tail.release()
+        }
+        crossfading = false
+        if (::player.isInitialized) player.volume = baseVolume
+    }
+
+    private fun cancelCrossfade() {
+        if (!crossfading && tailPlayer == null) return
+        endCrossfade()
+    }
+
+    private val crossfadeTicker = object : Runnable {
+        override fun run() {
+            try {
+                tickCrossfade()
+            } catch (_: Throwable) {
+                // Never let the crossfade ticker die.
+            }
+            // Fast only while a fade runs or one may start soon; otherwise a slow idle check.
+            val busy = ::player.isInitialized && player.isPlaying &&
+                (config.crossfadeSeconds > 0.0 || sleepWaitingForSongEnd)
+            main.postDelayed(this, if (crossfading) 50L else if (busy) 250L else 1000L)
+        }
+    }
+
+    private val sleepFadeTicker = object : Runnable {
+        override fun run() {
+            if (!sleepFading) return
+            val elapsed = SystemClock.elapsedRealtime() - sleepFadeStartedRt
+            val progress = (elapsed.toFloat() / sleepFadeDurationMs.toFloat()).coerceIn(0f, 1f)
+            player.volume = baseVolume * (1f - progress)
+            if (progress < 1f) main.postDelayed(this, 100L)
+        }
+    }
+
+
+    /* --------------------------------------------------------------------- */
     /* Session persistence                                                    */
     /* --------------------------------------------------------------------- */
 
@@ -837,6 +1202,7 @@ class PlaybackService : MediaSessionService() {
             lastTrack = tracks[index]
             lastMediaIndex = index
             applyReplayGain(tracks[index])
+            applySpeed(config.playbackSpeed)
             sessionTracks = tracks
             sessionRestored = true
             DiagLog.log(
@@ -1022,7 +1388,8 @@ class PlaybackService : MediaSessionService() {
 
     private fun applyReplayGain(track: TrackItem?) {
         if (track == null) {
-            player.volume = 1f
+            baseVolume = 1f
+            if (!crossfading && !sleepFading) player.volume = baseVolume
             return
         }
         val gainDb = when (config.replayGain) {
@@ -1030,12 +1397,13 @@ class PlaybackService : MediaSessionService() {
             "album" -> track.replayGainAlbum ?: track.replayGainTrack
             else -> null
         }
-        player.volume = if (gainDb == null) {
+        baseVolume = if (gainDb == null) {
             1f
         } else {
             val linear = 10.0.pow((gainDb + config.replayGainPreampDb) / 20.0)
             linear.coerceIn(0.0, 1.0).toFloat()
         }
+        if (!crossfading && !sleepFading) player.volume = baseVolume
     }
 
     /** The queue in play order: identity when unshuffled, the ExoPlayer shuffle order otherwise. */
@@ -1255,8 +1623,10 @@ class PlaybackService : MediaSessionService() {
     private fun startTickers() {
         main.removeCallbacks(ticker)
         main.removeCallbacks(retryTicker)
+        main.removeCallbacks(crossfadeTicker)
         main.postDelayed(ticker, 1000L)
         main.postDelayed(retryTicker, 180_000L)
+        main.postDelayed(crossfadeTicker, 250L)
     }
 
     /* --------------------------------------------------------------------- */
@@ -1281,7 +1651,17 @@ class PlaybackService : MediaSessionService() {
         main.removeCallbacks(ticker)
         main.removeCallbacks(retryTicker)
         main.removeCallbacks(levelsTicker)
+        main.removeCallbacks(crossfadeTicker)
+        main.removeCallbacks(sleepFadeTicker)
         main.removeCallbacks(saveRunnable)
+        sleepRunnable?.let { main.removeCallbacks(it) }
+        sleepFadeStartRunnable?.let { main.removeCallbacks(it) }
+        sleepRunnable = null
+        sleepFadeStartRunnable = null
+        tailPlayer?.let {
+            tailPlayer = null
+            runCatching { it.release() }
+        }
         levelsEnabled = false
         levelsPolling = false
         levelTap.setEnabled(false)

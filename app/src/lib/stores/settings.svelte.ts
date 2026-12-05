@@ -21,6 +21,14 @@ export interface Settings {
   deviceName: string;
   /** Full-screen lyrics on the current accent colour instead of off-white. */
   lyricsAccent: boolean;
+  /** Playback rate 0.5–2.0, pitch preserved (default 1). */
+  playbackSpeed: number;
+  /** Crossfade length in seconds, 0 = off (gapless), up to 12. */
+  crossfadeSeconds: number;
+  /** Keep same-album consecutive tracks gapless even when crossfade is on. */
+  crossfadeSkipAlbums: boolean;
+  /** Default for the sleep timer's "Finish the current song" toggle. */
+  sleepFinishSong: boolean;
 }
 
 export function defaultSettings(): Settings {
@@ -37,6 +45,10 @@ export function defaultSettings(): Settings {
     deleteDownloadsOnUnfollow: false,
     deviceName: 'my phone',
     lyricsAccent: false,
+    playbackSpeed: 1,
+    crossfadeSeconds: 0,
+    crossfadeSkipAlbums: true,
+    sleepFinishSong: false,
   };
 }
 

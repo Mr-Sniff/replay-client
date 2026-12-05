@@ -19,6 +19,8 @@ const EMPTY_STATE: PlayerState = {
   shuffle: false,
   repeat: 'off',
   fromDownload: false,
+  speed: 1,
+  sleep: { endsAtMs: null, finishSong: false, waitingForSongEnd: false },
 };
 
 class PlayerStore {

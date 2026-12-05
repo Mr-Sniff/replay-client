@@ -71,6 +71,8 @@ function idleState(): PlayerState {
     shuffle: false,
     repeat: 'off',
     fromDownload: false,
+    speed: 1,
+    sleep: { endsAtMs: null, finishSong: false, waitingForSongEnd: false },
   };
 }
 
@@ -153,6 +155,29 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private saveTick = 0;
   private downloadSettings: DownloadSettings = { wifiOnly: true, limitBytes: 0 };
 
+  /* Playback rate (pitch preserved) and crossfade/gapless configuration. */
+  private playbackSpeed = 1;
+  private crossfadeSeconds = 0;
+  private crossfadeSkipAlbums = true;
+
+  /* Sleep timer: not persisted, mirror of the native service. */
+  private sleepEndsAtMs: number | null = null;
+  private sleepFinishSong = false;
+  private sleepWaitingForSongEnd = false;
+  private sleepTimer: ReturnType<typeof setTimeout> | null = null;
+  private sleepFadeStartTimer: ReturnType<typeof setTimeout> | null = null;
+  private sleepFadeTimer: ReturnType<typeof setInterval> | null = null;
+  private sleepFadeStartedAt = 0;
+  private sleepFadeDurationMs = 0;
+  private sleepFadeDone = false;
+
+  /* Web crossfade: a second <audio> plays the outgoing tail while the main one starts the next. */
+  private crossfadeTail: HTMLAudioElement | null = null;
+  private crossfadeActive = false;
+  private crossfadeStartedAt = 0;
+  private crossfadeDurationMs = 0;
+  private crossfadeTickTimer: ReturnType<typeof setInterval> | null = null;
+
   /* Browser downloads: metadata + bytes kept in memory, fetches can be aborted. */
   private webDownloads = new Map<string, DownloadedTrack>();
   private webTransfers = new Map<string, AbortController>();
@@ -185,6 +210,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       window.addEventListener('online', () => this.emitNetwork());
       window.addEventListener('offline', () => this.emitNetwork());
       this.tickTimer = setInterval(() => this.tick(), 1000);
+      this.crossfadeTickTimer = setInterval(() => this.tickCrossfade(), 250);
       this.restoreSession();
     }
   }
@@ -195,6 +221,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (!this.audio) {
       const audio = new Audio();
       audio.preload = 'auto';
+      audio.volume = 1;
+      this.applyPlaybackRate(audio);
       audio.addEventListener('timeupdate', () => this.onTimeUpdate());
       audio.addEventListener('play', () => {
         this.state.playing = true;
@@ -394,7 +422,9 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.lastMediaTime = t;
     if (this.settingSrc) return;
     if (this.state.playing && delta > 0 && delta < 2.5) {
-      this.msPlayed += delta * 1000;
+      // msPlayed is real listening time, so media time at a higher rate counts less.
+      const rate = audio.playbackRate > 0 ? audio.playbackRate : 1;
+      this.msPlayed += (delta / rate) * 1000;
       play.msPlayed = Math.round(this.msPlayed);
     }
     this.state.positionMs = Math.round(t * 1000);
@@ -424,6 +454,21 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   private onEnded(): void {
     const play = this.currentPlay;
+    // Sleep timer waiting for the end of the current song: stop here, keep the item, don't advance.
+    if (this.sleepWaitingForSongEnd) {
+      this.sleepWaitingForSongEnd = false;
+      this.sleepFinishSong = false;
+      this.sleepEndsAtMs = null;
+      this.stopSleepFade(true);
+      if (play) this.closePlay('trackdone');
+      this.state = {
+        ...this.state,
+        playing: false,
+        positionMs: this.state.durationMs,
+      };
+      this.emitState();
+      return;
+    }
     if (play) {
       if (this.repeat === 'one') {
         this.closePlay('trackdone');
@@ -632,10 +677,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   /* ---------- queue ---------- */
 
-  private startTrack(index: number, reason: ReasonStart, positionMs = 0): void {
+  private startTrack(index: number, reason: ReasonStart, positionMs = 0, endReason: ReasonEnd = 'fwdbtn'): void {
     const item = this.queue[index];
     if (!item) return;
-    if (this.currentPlay) this.closePlay('fwdbtn');
+    if (this.currentPlay) this.closePlay(endReason);
     this.clearPauseTimer();
     this.index = index;
     this.reasonStart = reason;
@@ -654,6 +699,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     };
     this.emitState();
     const audio = this.getAudio();
+    this.applyPlaybackRate(audio);
     this.settingSrc = true;
     this.msPlayed = 0;
     this.scrobbled = false;
@@ -699,8 +745,14 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   private emitState(): void {
+    this.state.speed = this.playbackSpeed;
+    this.state.sleep = {
+      endsAtMs: this.sleepEndsAtMs,
+      finishSong: this.sleepFinishSong,
+      waitingForSongEnd: this.sleepWaitingForSongEnd,
+    };
     this.state = { ...this.state };
-    this.notifyListeners('state', { ...this.state });
+    this.notifyListeners('state', { ...this.state, sleep: { ...this.state.sleep } });
   }
 
   private emitQueue(): void {
@@ -720,11 +772,227 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     return { online: typeof navigator === 'undefined' ? true : navigator.onLine, wifi };
   }
 
+  /* ---------- playback speed ---------- */
+
+  private applyPlaybackRate(audio: HTMLAudioElement): void {
+    const legacy = audio as HTMLAudioElement & {
+      mozPreservesPitch?: boolean;
+      webkitPreservesPitch?: boolean;
+    };
+    audio.preservesPitch = true;
+    legacy.mozPreservesPitch = true;
+    legacy.webkitPreservesPitch = true;
+    audio.playbackRate = this.playbackSpeed;
+  }
+
+  /* ---------- sleep timer ---------- */
+
+  private scheduleSleepTimer(delayMs: number): void {
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = null;
+    }
+    if (this.sleepFadeStartTimer) {
+      clearTimeout(this.sleepFadeStartTimer);
+      this.sleepFadeStartTimer = null;
+    }
+    this.stopSleepFade(true);
+    // With "finish the current song" the fade belongs to the last 10 s of the song, not the timer.
+    if (!this.sleepFinishSong) {
+      this.sleepFadeStartTimer = setTimeout(
+        () => this.startSleepFade(delayMs),
+        Math.max(0, delayMs - 10_000),
+      );
+    }
+    this.sleepTimer = setTimeout(() => this.onSleepExpired(), Math.max(0, delayMs));
+  }
+
+  private clearSleepTimer(restoreVolume: boolean): void {
+    if (this.sleepTimer) {
+      clearTimeout(this.sleepTimer);
+      this.sleepTimer = null;
+    }
+    if (this.sleepFadeStartTimer) {
+      clearTimeout(this.sleepFadeStartTimer);
+      this.sleepFadeStartTimer = null;
+    }
+    this.stopSleepFade(restoreVolume);
+    this.sleepEndsAtMs = null;
+    this.sleepFinishSong = false;
+    this.sleepWaitingForSongEnd = false;
+  }
+
+  private startSleepFade(delayMs: number): void {
+    if (!this.state.playing || !this.audio) return;
+    this.cancelCrossfade();
+    this.sleepFadeStartedAt = Date.now();
+    this.sleepFadeDurationMs = Math.max(200, Math.min(10_000, delayMs || 10_000));
+    this.sleepFadeDone = false;
+    if (this.sleepFadeTimer) clearInterval(this.sleepFadeTimer);
+    this.sleepFadeTimer = setInterval(() => {
+      const audio = this.audio;
+      if (!audio) {
+        this.stopSleepFade(true);
+        return;
+      }
+      const progress = Math.min(
+        1,
+        (Date.now() - this.sleepFadeStartedAt) / this.sleepFadeDurationMs,
+      );
+      audio.volume = Math.max(0, 1 - progress);
+      if (progress >= 1) {
+        this.sleepFadeDone = true;
+        if (this.sleepFadeTimer) {
+          clearInterval(this.sleepFadeTimer);
+          this.sleepFadeTimer = null;
+        }
+      }
+    }, 100);
+  }
+
+  private stopSleepFade(restoreVolume: boolean): void {
+    if (this.sleepFadeTimer) {
+      clearInterval(this.sleepFadeTimer);
+      this.sleepFadeTimer = null;
+    }
+    this.sleepFadeDone = false;
+    if (restoreVolume && this.audio) this.audio.volume = 1;
+  }
+
+  private onSleepExpired(): void {
+    this.sleepTimer = null;
+    this.sleepFadeStartTimer = null;
+    if (!this.state.playing) {
+      this.stopSleepFade(true);
+      this.sleepEndsAtMs = null;
+      this.sleepFinishSong = false;
+      this.emitState();
+      return;
+    }
+    this.cancelCrossfade();
+    if (this.sleepFinishSong) {
+      this.stopSleepFade(true);
+      this.sleepEndsAtMs = null;
+      this.sleepWaitingForSongEnd = true;
+      this.emitState();
+      return;
+    }
+    this.sleepEndsAtMs = null;
+    this.sleepFinishSong = false;
+    void this.pause().then(() => {
+      this.stopSleepFade(true);
+      this.emitState();
+    });
+  }
+
+  /* ---------- web crossfade ---------- */
+
+  private sameAlbum(a: TrackItem | undefined, b: TrackItem | undefined): boolean {
+    if (!a || !b) return false;
+    if (a.albumId && b.albumId) return a.albumId === b.albumId;
+    return (
+      a.album.trim().toLowerCase() === b.album.trim().toLowerCase() &&
+      a.artist.trim().toLowerCase() === b.artist.trim().toLowerCase()
+    );
+  }
+
+  private nextIndexForCrossfade(): number {
+    if (this.repeat === 'one' || this.queue.length === 0) return -1;
+    if (this.index + 1 < this.queue.length) return this.index + 1;
+    if (this.repeat === 'all' && this.queue.length > 1) return 0;
+    return -1;
+  }
+
+  private tickCrossfade(): void {
+    if (this.crossfadeActive) {
+      const progress = Math.min(
+        1,
+        (Date.now() - this.crossfadeStartedAt) / this.crossfadeDurationMs,
+      );
+      if (this.audio) this.audio.volume = progress;
+      if (this.crossfadeTail) this.crossfadeTail.volume = Math.max(0, 1 - progress);
+      if (progress >= 1) this.endCrossfade();
+      return;
+    }
+    if (this.sleepWaitingForSongEnd) {
+      // Fade the last 10 s of the song the sleep timer is waiting for.
+      const audio = this.audio;
+      if (this.state.playing && audio && !this.sleepFadeTimer && !this.sleepFadeDone) {
+        const duration = audio.duration;
+        if (Number.isFinite(duration) && duration > 0) {
+          const remaining = (duration - audio.currentTime) * 1000;
+          if (remaining > 0 && remaining <= 10_000) this.startSleepFade(remaining);
+        }
+      }
+      return;
+    }
+    if (!this.state.playing || this.crossfadeSeconds <= 0 || this.sleepFadeTimer) return;
+    const audio = this.audio;
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    const rate = audio.playbackRate > 0 ? audio.playbackRate : 1;
+    const remainingMs = (audio.duration - audio.currentTime) * 1000;
+    const remainingWall = remainingMs / rate;
+    const crossMs = this.crossfadeSeconds * 1000;
+    if (remainingWall > crossMs || remainingMs <= 300) return;
+    const nextIndex = this.nextIndexForCrossfade();
+    if (nextIndex < 0) return;
+    if (this.crossfadeSkipAlbums && this.sameAlbum(this.queue[this.index], this.queue[nextIndex])) {
+      return;
+    }
+    this.startCrossfade(remainingWall, nextIndex);
+  }
+
+  private startCrossfade(remainingWallMs: number, nextIndex: number): void {
+    const audio = this.audio;
+    if (!audio) return;
+    // The tail plays the rest of the outgoing track, so its record counts as played to the end.
+    this.msPlayed += remainingWallMs;
+    const tail = new Audio(audio.src);
+    this.applyPlaybackRate(tail);
+    tail.volume = 1;
+    try {
+      tail.currentTime = audio.currentTime;
+    } catch {
+      // The seek lands on the metadata once it is ready.
+    }
+    this.crossfadeTail = tail;
+    this.crossfadeStartedAt = Date.now();
+    this.crossfadeDurationMs = Math.min(remainingWallMs, this.crossfadeSeconds * 1000);
+    this.crossfadeActive = true;
+    void tail.play().catch(() => undefined);
+    this.startTrack(nextIndex, 'trackdone', 0, 'trackdone');
+    if (this.audio) this.audio.volume = 0;
+  }
+
+  private endCrossfade(): void {
+    if (this.crossfadeTail) {
+      this.crossfadeTail.pause();
+      this.crossfadeTail.removeAttribute('src');
+      this.crossfadeTail = null;
+    }
+    this.crossfadeActive = false;
+    if (this.audio) this.audio.volume = 1;
+  }
+
+  private cancelCrossfade(): void {
+    if (!this.crossfadeActive && !this.crossfadeTail) return;
+    this.endCrossfade();
+  }
+
   /* ---------- plugin API ---------- */
 
   async configure(config: PlayerConfig): Promise<void> {
     this.config = config;
+    const speed = Number(config.playbackSpeed);
+    this.playbackSpeed = Number.isFinite(speed) ? Math.max(0.5, Math.min(2, speed)) : 1;
+    const crossfade = Number(config.crossfadeSeconds);
+    this.crossfadeSeconds = Number.isFinite(crossfade)
+      ? Math.max(0, Math.min(12, crossfade))
+      : 0;
+    this.crossfadeSkipAlbums = config.crossfadeSkipAlbums !== false;
+    if (this.audio) this.applyPlaybackRate(this.audio);
     this.emitNetwork();
+    this.emitState();
   }
 
   async setQueue(opts: {
@@ -734,6 +1002,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     shuffle?: boolean;
     reason?: ReasonStart;
   }): Promise<void> {
+    this.cancelCrossfade();
     const items = [...opts.items];
     if (items.length === 0) {
       await this.clearQueue();
@@ -759,6 +1028,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async play(): Promise<void> {
+    this.cancelCrossfade();
     if (this.audio?.ended && this.queue.length) {
       this.startTrack(Math.max(0, this.index), 'appload');
       return;
@@ -785,6 +1055,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async pause(): Promise<void> {
+    this.cancelCrossfade();
     this.audio?.pause();
     this.state.playing = false;
     this.saveSession();
@@ -797,6 +1068,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async next(): Promise<void> {
+    this.cancelCrossfade();
     if (!this.queue.length) return;
     if (this.index + 1 < this.queue.length) this.startTrack(this.index + 1, 'fwdbtn');
     else if (this.repeat === 'all') this.startTrack(0, 'fwdbtn');
@@ -810,16 +1082,18 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async previous(): Promise<void> {
+    this.cancelCrossfade();
     if (!this.state.current) return;
     if ((this.state.positionMs || 0) > 3000 || this.index <= 0) {
       await this.seekTo({ positionMs: 0 });
       return;
     }
-    this.startTrack(this.index - 1, 'backbtn');
+    this.startTrack(this.index - 1, 'backbtn', 0, 'backbtn');
     this.emitQueue();
   }
 
   async seekTo(opts: { positionMs: number }): Promise<void> {
+    this.cancelCrossfade();
     if (!this.audio || !this.currentPlay) return;
     const seconds = Math.max(0, opts.positionMs / 1000);
     this.audio.currentTime = seconds;
@@ -831,6 +1105,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async skipTo(opts: { index: number }): Promise<void> {
+    this.cancelCrossfade();
     if (opts.index < 0 || opts.index >= this.queue.length) return;
     this.startTrack(opts.index, 'clickrow');
     this.emitQueue();
@@ -850,6 +1125,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async removeAt(opts: { index: number }): Promise<void> {
+    this.cancelCrossfade();
     if (opts.index < 0 || opts.index >= this.queue.length) return;
     const removingCurrent = opts.index === this.index;
     const wasPlaying = this.state.playing;
@@ -890,6 +1166,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   async clearQueue(): Promise<void> {
+    this.cancelCrossfade();
     this.audio?.pause();
     this.closePlay('endplay');
     this.queue = [];
@@ -929,6 +1206,52 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.emitState();
   }
 
+  async setSpeed(opts: { speed: number }): Promise<void> {
+    const speed = Number(opts.speed);
+    this.playbackSpeed = Number.isFinite(speed) ? Math.max(0.5, Math.min(2, speed)) : 1;
+    if (this.audio) this.applyPlaybackRate(this.audio);
+    if (this.crossfadeTail) this.applyPlaybackRate(this.crossfadeTail);
+    this.emitState();
+  }
+
+  async setSleepTimer(opts: { minutes: number; finishSong: boolean }): Promise<void> {
+    this.clearSleepTimer(true);
+    const minutes = Number(opts.minutes);
+    if (!Number.isFinite(minutes) || minutes <= 0) {
+      this.emitState();
+      return;
+    }
+    const clamped = Math.max(1, Math.min(180, Math.round(minutes)));
+    this.sleepFinishSong = Boolean(opts.finishSong);
+    this.sleepEndsAtMs = Date.now() + clamped * 60_000;
+    this.scheduleSleepTimer(clamped * 60_000);
+    this.emitState();
+  }
+
+  async extendSleepTimer(opts: { minutes: number }): Promise<void> {
+    const minutes = Number(opts.minutes);
+    const extra = Math.max(1, Math.min(180, Math.round(Number.isFinite(minutes) ? minutes : 5)));
+    if (this.sleepWaitingForSongEnd) {
+      this.sleepWaitingForSongEnd = false;
+      this.sleepFinishSong = false;
+      this.sleepEndsAtMs = Date.now() + extra * 60_000;
+      this.scheduleSleepTimer(extra * 60_000);
+    } else if (this.sleepEndsAtMs != null) {
+      this.sleepEndsAtMs += extra * 60_000;
+      this.scheduleSleepTimer(Math.max(0, this.sleepEndsAtMs - Date.now()));
+    } else {
+      this.sleepFinishSong = false;
+      this.sleepEndsAtMs = Date.now() + extra * 60_000;
+      this.scheduleSleepTimer(extra * 60_000);
+    }
+    this.emitState();
+  }
+
+  async cancelSleepTimer(): Promise<void> {
+    this.clearSleepTimer(true);
+    this.emitState();
+  }
+
   async getState(): Promise<PlayerState> {
     if (this.audio) {
       this.state.positionMs = Math.round((this.audio.currentTime || 0) * 1000);
@@ -936,7 +1259,13 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         this.state.durationMs = Math.round(this.audio.duration * 1000);
       }
     }
-    return { ...this.state };
+    this.state.speed = this.playbackSpeed;
+    this.state.sleep = {
+      endsAtMs: this.sleepEndsAtMs,
+      finishSong: this.sleepFinishSong,
+      waitingForSongEnd: this.sleepWaitingForSongEnd,
+    };
+    return { ...this.state, sleep: { ...this.state.sleep } };
   }
 
   async getQueue(): Promise<QueueState> {

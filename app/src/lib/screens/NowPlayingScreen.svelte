@@ -7,6 +7,7 @@
   import { player } from '../stores/player.svelte';
   import { auth } from '../stores/auth.svelte';
   import { ui } from '../stores/ui.svelte';
+  import { settings } from '../stores/settings.svelte';
   import { songMenu } from '../stores/song-menu.svelte';
   import { toast } from '../stores/toast.svelte';
   import { registerBack } from '../stores/back.svelte';
@@ -20,13 +21,22 @@
   import Icon from '../components/Icon.svelte';
   import LyricsFullscreen from '../components/LyricsFullscreen.svelte';
 
-  type NowTab = 'info' | 'queue' | 'lyrics';
+  type NowTab = 'info' | 'queue' | 'lyrics' | 'playback';
 
   const TABS: { id: NowTab; label: string }[] = [
     { id: 'info', label: 'Info' },
     { id: 'queue', label: 'Queue' },
     { id: 'lyrics', label: 'Lyrics' },
+    { id: 'playback', label: 'Playback' },
   ];
+
+  const SLEEP_PRESETS = [5, 15, 30, 45, 60];
+  const SPEED_CHIPS = [0.75, 1, 1.25, 1.5, 2];
+
+  let now = $state(Date.now());
+  let customSleep = $state(false);
+  let customMinutes = $state(20);
+  let speedDraft = $state(settings.s.playbackSpeed ?? 1);
 
   let canvas = $state<HTMLCanvasElement | null>(null);
   let matrix: DotMatrix | null = null;
@@ -108,6 +118,14 @@
   const openPlay = $derived(player.currentPlay && player.currentPlay.end === null ? player.currentPlay : null);
   const duration = $derived(player.state.durationMs || current?.durationMs || 0);
   const position = $derived(player.state.positionMs);
+  const sleep = $derived(
+    player.state.sleep ?? { endsAtMs: null, finishSong: false, waitingForSongEnd: false },
+  );
+  const sleepActive = $derived(sleep.waitingForSongEnd || sleep.endsAtMs !== null);
+  const sleepRemainingMs = $derived(sleep.endsAtMs ? Math.max(0, sleep.endsAtMs - now) : 0);
+  const appliedSpeed = $derived(player.state.speed || settings.s.playbackSpeed || 1);
+  const crossfade = $derived(settings.s.crossfadeSeconds ?? 0);
+  const gapless = $derived(crossfade <= 0);
   const coverUrl = $derived(
     current?.coverUrl || coverArt(current?.albumId ?? current?.id, 800),
   );
@@ -174,6 +192,7 @@
 
   onMount(() => {
     levels.init();
+    const nowTimer = setInterval(() => (now = Date.now()), 500);
     if (canvas) {
       matrix = new DotMatrix({
         canvas,
@@ -215,6 +234,7 @@
       })
       .catch(() => undefined);
     return () => {
+      clearInterval(nowTimer);
       matrix?.destroy();
       matrix = null;
       if (heroWantsLevels) levels.release();
@@ -536,6 +556,60 @@
     if (next === 'lyrics') lastScrolled = -1;
   }
 
+  async function startSleep(minutes: number): Promise<void> {
+    customSleep = false;
+    await act(() =>
+      ReplayPlayer.setSleepTimer({ minutes, finishSong: settings.s.sleepFinishSong }),
+    );
+  }
+
+  async function startCustomSleep(): Promise<void> {
+    const minutes = Math.round(Math.max(1, Math.min(180, customMinutes || 1)));
+    customMinutes = minutes;
+    await startSleep(minutes);
+  }
+
+  async function extendSleep(): Promise<void> {
+    await act(() => ReplayPlayer.extendSleepTimer({ minutes: 5 }));
+  }
+
+  async function cancelSleep(): Promise<void> {
+    await act(() => ReplayPlayer.cancelSleepTimer());
+  }
+
+  function toggleFinishSong(): void {
+    void settings.patch({ sleepFinishSong: !settings.s.sleepFinishSong });
+  }
+
+  async function setSpeed(value: number): Promise<void> {
+    const speed = Math.max(0.5, Math.min(2, Math.round(value * 100) / 100));
+    speedDraft = speed;
+    await settings.patch({ playbackSpeed: speed });
+    await act(() => ReplayPlayer.setSpeed({ speed }));
+  }
+
+  function speedInput(event: Event): void {
+    speedDraft = Number((event.currentTarget as HTMLInputElement).value);
+  }
+
+  function speedCommit(event: Event): void {
+    void setSpeed(Number((event.currentTarget as HTMLInputElement).value));
+  }
+
+  function setCrossfade(value: number): void {
+    const seconds = Math.max(0, Math.min(12, Math.round(value)));
+    void settings.patch({ crossfadeSeconds: seconds });
+  }
+
+  function toggleGapless(): void {
+    // Gapless and crossfade are mutually exclusive: gapless means crossfade 0.
+    void settings.patch({ crossfadeSeconds: gapless ? 4 : 0 });
+  }
+
+  function toggleSkipAlbums(): void {
+    void settings.patch({ crossfadeSkipAlbums: !settings.s.crossfadeSkipAlbums });
+  }
+
   function scrollQueueToCurrent(): void {
     const box = npBody;
     if (!box) return;
@@ -797,7 +871,21 @@
             <span></span>
           </button>
           <div class="np-headline">
-            <span class="eyebrow">Track {Math.max(1, player.state.index + 1)} of {player.queue.items.length || 1}</span>
+            <span class="eyebrow np-track-line">
+              Track {Math.max(1, player.state.index + 1)} of {player.queue.items.length || 1}
+              {#if sleepActive}
+                <span
+                  class="np-sleep"
+                  class:waiting={sleep.waitingForSongEnd}
+                  aria-label={sleep.waitingForSongEnd
+                    ? 'Sleep timer: stops after this song'
+                    : `Sleep timer: ${clock(sleepRemainingMs)} left`}
+                >
+                  <Icon name="moon" size={12} />
+                  {sleep.waitingForSongEnd ? 'after song' : clock(sleepRemainingMs)}
+                </span>
+              {/if}
+            </span>
             <span class="eyebrow">{album?.year ?? new Date().getFullYear()}</span>
           </div>
           <div class="np-meta">
@@ -954,6 +1042,160 @@
                     <p>Nothing left in the queue. Next will wrap to the top.</p>
                   </div>
                 {/if}
+              {:else if tab === 'playback'}
+                <div class="pb" data-speed={appliedSpeed.toFixed(2)}>
+                  <section class="settings-card">
+                    <h2 class="h2">Sleep timer</h2>
+                    {#if sleepActive}
+                      <div class="setting-row">
+                        <span class="setting-name">
+                          {sleep.waitingForSongEnd ? 'Stops after this song' : 'Stops in'}
+                        </span>
+                        <span class="setting-value sleep-count">
+                          {sleep.waitingForSongEnd ? 'After this song' : clock(sleepRemainingMs)}
+                        </span>
+                      </div>
+                      <div class="pb-actions">
+                        <button class="chip" onclick={() => void extendSleep()}>+5 min</button>
+                        <button class="chip on" onclick={() => void cancelSleep()}>Cancel</button>
+                      </div>
+                    {:else}
+                      <div class="chips wrap pb-chips">
+                        <button class="chip on" onclick={() => void cancelSleep()}>Off</button>
+                        {#each SLEEP_PRESETS as minutes (minutes)}
+                          <button class="chip" onclick={() => void startSleep(minutes)}>
+                            {minutes} min
+                          </button>
+                        {/each}
+                        <button class="chip" class:on={customSleep} onclick={() => (customSleep = !customSleep)}>
+                          Custom
+                        </button>
+                      </div>
+                      {#if customSleep}
+                        <div class="setting-row pb-custom">
+                          <label class="setting-name" for="sleep-custom">Minutes</label>
+                          <span class="setting-inline">
+                            <input
+                              id="sleep-custom"
+                              class="input slim tiny"
+                              type="number"
+                              min="1"
+                              max="180"
+                              bind:value={customMinutes}
+                            />
+                            <button class="text-btn accent" onclick={() => void startCustomSleep()}>
+                              Start
+                            </button>
+                          </span>
+                        </div>
+                      {/if}
+                    {/if}
+                    <div class="setting-row">
+                      <label class="setting-name" for="sleep-finish">Finish the current song</label>
+                      <button
+                        id="sleep-finish"
+                        class="switch"
+                        class:on={settings.s.sleepFinishSong}
+                        role="switch"
+                        aria-checked={settings.s.sleepFinishSong}
+                        aria-label="Finish the current song"
+                        onclick={toggleFinishSong}
+                      >
+                        <span></span>
+                      </button>
+                    </div>
+                    <p class="setting-note">
+                      {#if sleep.waitingForSongEnd}
+                        Playback stops when this song ends.
+                      {:else if sleepActive}
+                        Playback fades out over the last 10 seconds.
+                      {:else}
+                        The timer runs natively, so it keeps working with the screen off.
+                      {/if}
+                    </p>
+                  </section>
+
+                  <section class="settings-card">
+                    <h2 class="h2">Speed</h2>
+                    <div class="pb-chips">
+                      {#each SPEED_CHIPS as speed (speed)}
+                        <button
+                          class="chip"
+                          class:on={Math.abs(appliedSpeed - speed) < 0.01}
+                          aria-pressed={Math.abs(appliedSpeed - speed) < 0.01}
+                          onclick={() => void setSpeed(speed)}
+                        >
+                          {speed}×
+                        </button>
+                      {/each}
+                    </div>
+                    <div class="setting-row pb-slider-row">
+                      <span class="setting-name">Fine</span>
+                      <input
+                        class="range"
+                        type="range"
+                        min="0.5"
+                        max="2"
+                        step="0.05"
+                        value={speedDraft}
+                        aria-label="Playback speed"
+                        oninput={speedInput}
+                        onchange={speedCommit}
+                      />
+                      <span class="setting-value">{speedDraft.toFixed(2)}×</span>
+                    </div>
+                    <p class="setting-note">Pitch is preserved at every speed.</p>
+                  </section>
+
+                  <section class="settings-card">
+                    <h2 class="h2">Crossfade</h2>
+                    <div class="setting-row">
+                      <span class="setting-name">Gapless playback</span>
+                      <button
+                        class="switch"
+                        class:on={gapless}
+                        role="switch"
+                        aria-checked={gapless}
+                        aria-label="Gapless playback"
+                        onclick={toggleGapless}
+                      >
+                        <span></span>
+                      </button>
+                    </div>
+                    <div class="setting-row pb-slider-row">
+                      <label class="setting-name" for="crossfade">Crossfade</label>
+                      <input
+                        id="crossfade"
+                        class="range"
+                        type="range"
+                        min="0"
+                        max="12"
+                        step="1"
+                        value={crossfade}
+                        aria-label="Crossfade seconds"
+                        oninput={(event) => setCrossfade(Number(event.currentTarget.value))}
+                      />
+                      <span class="setting-value">{crossfade === 0 ? 'Off' : `${crossfade} s`}</span>
+                    </div>
+                    <div class="setting-row">
+                      <span class="setting-name">Skip crossfade within albums</span>
+                      <button
+                        class="switch"
+                        class:on={settings.s.crossfadeSkipAlbums}
+                        role="switch"
+                        aria-checked={settings.s.crossfadeSkipAlbums}
+                        aria-label="Skip crossfade within albums"
+                        onclick={toggleSkipAlbums}
+                      >
+                        <span></span>
+                      </button>
+                    </div>
+                    <p class="setting-note">
+                      Crossfade and gapless are mutually exclusive. Same-album tracks stay
+                      gapless when the album skip is on.
+                    </p>
+                  </section>
+                </div>
               {:else if lyricsLoading}
                 <div class="loading-row"><span class="spinner"></span> Looking for lyrics…</div>
               {:else if activeLyrics}

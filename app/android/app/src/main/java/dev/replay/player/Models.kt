@@ -127,6 +127,9 @@ data class PlayerConfig(
     val scrobbleMaxSeconds: Double = 240.0,
     val replayGain: String = "off",
     val replayGainPreampDb: Double = 0.0,
+    val playbackSpeed: Double = 1.0,
+    val crossfadeSeconds: Double = 0.0,
+    val crossfadeSkipAlbums: Boolean = true,
 ) {
     val effectiveDeviceName: String
         get() = deviceName?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
@@ -144,6 +147,9 @@ data class PlayerConfig(
             scrobbleMaxSeconds = obj.optDouble("scrobbleMaxSeconds", 240.0),
             replayGain = obj.optString("replayGain", "off"),
             replayGainPreampDb = obj.optDouble("replayGainPreampDb", 0.0),
+            playbackSpeed = obj.optDouble("playbackSpeed", 1.0),
+            crossfadeSeconds = obj.optDouble("crossfadeSeconds", 0.0),
+            crossfadeSkipAlbums = obj.optBoolean("crossfadeSkipAlbums", true),
         )
     }
 }
@@ -320,6 +326,9 @@ object ConfigStore {
         put("scrobbleMaxSeconds", scrobbleMaxSeconds)
         put("replayGain", replayGain)
         put("replayGainPreampDb", replayGainPreampDb)
+        put("playbackSpeed", playbackSpeed)
+        put("crossfadeSeconds", crossfadeSeconds)
+        put("crossfadeSkipAlbums", crossfadeSkipAlbums)
     }
 
     fun loadDownloadSettings(context: Context): DownloadSettings {

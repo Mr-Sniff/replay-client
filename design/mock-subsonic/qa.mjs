@@ -569,6 +569,95 @@ try {
     assert(value < max * 0.5, `lyric seek left position at ${value}/${max}`);
   });
 
+  await check('playback tab shows the sleep timer with a live countdown', async () => {
+    await page.click('.np-tab:has-text("Playback")');
+    await page.locator('.pb').waitFor({ state: 'visible' });
+    assert(
+      ((await page.locator('.np-tab.on').textContent()) ?? '').trim() === 'Playback',
+      'playback tab did not become active',
+    );
+    await page.click('.pb .chip:has-text("5 min")');
+    await settle(500);
+    const left = ((await page.locator('.sleep-count').textContent()) ?? '').trim();
+    assert(/^\d+:\d{2}$/.test(left), `sleep countdown looks wrong: "${left}"`);
+    assert(await page.locator('.np-sleep').isVisible(), 'collapsed sleep indicator is missing');
+    await page.click('.pb-actions .chip:has-text("+5 min")');
+    await settle(300);
+    await page.click('.pb-actions .chip:has-text("Cancel")');
+    await settle(400);
+    assert((await page.locator('.sleep-count').count()) === 0, 'sleep countdown stayed after cancel');
+    assert((await page.locator('.np-sleep').count()) === 0, 'collapsed sleep indicator stayed after cancel');
+  });
+
+  await check('playback speed 1.5x applies and marks the chip', async () => {
+    await page.click('.pb .chip:has-text("1.5×")');
+    await page.waitForFunction(
+      () => document.querySelector('.pb')?.getAttribute('data-speed') === '1.50',
+      null,
+      { timeout: 5000 },
+    );
+    const speed = await page.locator('.pb').getAttribute('data-speed');
+    assert(speed === '1.50', `playback state speed is ${speed}, expected 1.50`);
+    const pressed = await page
+      .locator('.pb .chip:has-text("1.5×")')
+      .getAttribute('aria-pressed');
+    assert(pressed === 'true', '1.5× chip is not active');
+  });
+
+  await check('crossfade slider turns gapless off', async () => {
+    const slider = page.locator('#crossfade');
+    await slider.evaluate((el) => {
+      const input = el;
+      input.value = '6';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await settle(400);
+    const row = page.locator('.pb .setting-row', { hasText: 'Crossfade' });
+    assertIncludes(await row.locator('.setting-value').textContent(), '6 s');
+    const gapless = await page
+      .locator('button[aria-label="Gapless playback"]')
+      .getAttribute('aria-checked');
+    assert(gapless === 'false', 'gapless switch stayed on with crossfade set');
+  });
+
+  await check('playback speed and crossfade persist after reload', async () => {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('.now-panel, .mini').first().waitFor({ state: 'visible', timeout: 15000 });
+    if ((await page.locator('.now-panel').count()) === 0) {
+      await page.click('.mini-open');
+      await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    }
+    const handle = page.locator('.now-panel > .np-handle').first();
+    const box = await handle.boundingBox();
+    assert(box, 'no sheet handle after reload');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 220, { steps: 12 });
+    await page.mouse.up();
+    await settle(500);
+    await page.click('.np-tab:has-text("Playback")');
+    await page.locator('.pb').waitFor({ state: 'visible' });
+    await page.waitForFunction(
+      () => document.querySelector('.pb')?.getAttribute('data-speed') === '1.50',
+      null,
+      { timeout: 5000 },
+    );
+    const speed = await page.locator('.pb').getAttribute('data-speed');
+    assert(speed === '1.50', `speed after reload is ${speed}, expected 1.50`);
+    const row = page.locator('.pb .setting-row', { hasText: 'Crossfade' });
+    assertIncludes(await row.locator('.setting-value').textContent(), '6 s');
+    // Put the rest of the suite back on default playback to keep its timing stable.
+    await page.click('.pb .chip:has-text("1×")');
+    await page
+      .locator('#crossfade')
+      .evaluate((el) => {
+        const input = el;
+        input.value = '0';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    await settle(400);
+  });
+
   await check('close now playing', async () => {
     await page.click('button[aria-label="Close now playing"]');
     await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });

@@ -65,6 +65,16 @@ export interface TrackItem {
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
+/** Sleep timer state. Not persisted across process death. */
+export interface SleepState {
+  /** Wall-clock epoch ms when playback stops, or null when off / already waiting for the song. */
+  endsAtMs: number | null;
+  /** Let the current song finish before stopping instead of pausing the moment the timer ends. */
+  finishSong: boolean;
+  /** The timer expired mid-song and is waiting for the end of the current item. */
+  waitingForSongEnd: boolean;
+}
+
 export interface PlayerState {
   playing: boolean;
   buffering: boolean;
@@ -75,6 +85,8 @@ export interface PlayerState {
   shuffle: boolean;
   repeat: RepeatMode;
   fromDownload: boolean;      // current item plays from a local file
+  speed: number;              // playback rate, pitch preserved (0.5–2.0)
+  sleep: SleepState;
   error?: string;             // last playback error, cleared on next successful play
 }
 
@@ -95,6 +107,9 @@ export interface PlayerConfig {
   scrobbleMaxSeconds: number; // ... or this many seconds (default 240), whichever comes first; min 30 s
   replayGain: 'off' | 'track' | 'album';
   replayGainPreampDb: number; // default 0
+  playbackSpeed: number;      // 0.5–2.0, pitch preserved (default 1)
+  crossfadeSeconds: number;   // 0 = off/gapless, up to 12
+  crossfadeSkipAlbums: boolean; // don't crossfade between consecutive tracks of one album
 }
 
 /* ---------- downloads ---------- */
@@ -220,6 +235,15 @@ export interface ReplayPlayerPlugin {
   clearQueue(): Promise<void>;                    // ends the current play with endplay
   setShuffle(opts: { enabled: boolean }): Promise<void>;
   setRepeat(opts: { mode: RepeatMode }): Promise<void>;
+  /** Playback rate 0.5–2.0; pitch is preserved. */
+  setSpeed(opts: { speed: number }): Promise<void>;
+  /**
+   * Sleep timer in the native player so it keeps running with the screen off. minutes 0 = off;
+   * otherwise 1–180. finishSong lets the current song end before pausing.
+   */
+  setSleepTimer(opts: { minutes: number; finishSong: boolean }): Promise<void>;
+  extendSleepTimer(opts: { minutes: number }): Promise<void>;
+  cancelSleepTimer(): Promise<void>;
   getState(): Promise<PlayerState>;
   getQueue(): Promise<QueueState>;
 
@@ -287,6 +311,7 @@ const plugin = registerPlugin<ReplayPlayerPlugin>('ReplayPlayer', {
 const LOGGED_METHODS = new Set<string>([
   'configure', 'setQueue', 'play', 'pause', 'toggle', 'next', 'previous', 'seekTo', 'skipTo',
   'addNext', 'addToQueue', 'removeAt', 'move', 'clearQueue', 'setShuffle', 'setRepeat',
+  'setSpeed', 'setSleepTimer', 'extendSleepTimer', 'cancelSleepTimer',
   'getState', 'getQueue', 'getPlays', 'deletePlay', 'clearPlays', 'getScrobbleQueue', 'download',
   'getDownloads', 'deleteDownloads', 'deleteAllDownloads', 'setDownloadSettings',
   'getDownloadSettings', 'getNetwork', 'getImageColors', 'setVisualizer', 'addListener',

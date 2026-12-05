@@ -314,6 +314,54 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     }
 
     @PluginMethod
+    fun setSpeed(call: PluginCall) {
+        logCall("setSpeed", "speed=${DiagLog.safe(call.data.opt("speed"))}")
+
+        val speed = (call.data.opt("speed") as? Number)?.toDouble() ?: 1.0
+        onService(call) { service ->
+            service.setSpeed(speed.toFloat())
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun setSleepTimer(call: PluginCall) {
+        logCall(
+            "setSleepTimer",
+            "minutes=${DiagLog.safe(call.data.opt("minutes"))} " +
+                "finishSong=${DiagLog.safe(call.data.opt("finishSong"))}"
+        )
+
+        val minutes = (call.data.opt("minutes") as? Number)?.toInt() ?: 0
+        val finishSong = call.getBoolean("finishSong") ?: false
+        onService(call) { service ->
+            service.setSleepTimer(minutes, finishSong)
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun extendSleepTimer(call: PluginCall) {
+        logCall("extendSleepTimer", "minutes=${DiagLog.safe(call.data.opt("minutes"))}")
+
+        val minutes = (call.data.opt("minutes") as? Number)?.toInt() ?: 5
+        onService(call) { service ->
+            service.extendSleepTimer(minutes)
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun cancelSleepTimer(call: PluginCall) {
+        logCall("cancelSleepTimer")
+
+        onService(call) { service ->
+            service.cancelSleepTimer()
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
     fun getState(call: PluginCall) {
         logCall("getState")
 

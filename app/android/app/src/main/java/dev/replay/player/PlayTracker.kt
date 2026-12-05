@@ -181,6 +181,17 @@ class PlayTracker(
         current?.let { it.seeks += 1 }
     }
 
+    /**
+     * Add time an outgoing crossfade tail actually plays, so a track that was crossfaded into
+     * the next one is still recorded as played to its end rather than as a skip.
+     */
+    fun creditExtra(extraMs: Long) {
+        if (extraMs <= 0L || current == null) return
+        fold()
+        accumulatedMs += extraMs
+        current?.msPlayed = accumulatedMs
+    }
+
     fun onScrobbled(playId: String) {
         val event = current
         if (event != null && event.id == playId && !event.localScrobbled) {
