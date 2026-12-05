@@ -1018,6 +1018,9 @@ try {
 
   /* ---------------- activity ---------------- */
   await page.click(tab('Activity'));
+  // Activity opens on Stats; the log checks below need the Log segment.
+  await page.click('.seg[aria-label="Activity view"] .segbtn:has-text("Log")');
+  await settle(250);
   await check('activity filters', async () => {
     await page.locator('.act-grid').waitFor({ state: 'visible', timeout: 10000 });
     for (const label of ['Skips', 'Streams', 'All']) {
@@ -1194,6 +1197,64 @@ try {
       { timeout: 15000 },
     );
   });
+
+  /* ---------------- stats ---------------- */
+  await check('stats overview shows listening time and coverage', async () => {
+    await page.click('button[aria-label="Back"]');
+    await page.locator('nav.tabbar').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click(tab('Activity'));
+    await page.click('.seg[aria-label="Activity view"] .segbtn:has-text("Stats")');
+    await page.locator('.stats-panel').waitFor({ state: 'visible', timeout: 10000 });
+    const listened = ((await page.locator('.st-kpi').nth(0).textContent()) ?? '').trim();
+    assert(/\d/.test(listened), `overview has no listening time: "${listened}"`);
+    const streams = ((await page.locator('.st-kpi').nth(1).textContent()) ?? '').trim();
+    assert(/\d/.test(streams), `overview has no stream count: "${streams}"`);
+    const coverage = ((await page.locator('.st-coverage').first().textContent()) ?? '').trim();
+    assertIncludes(coverage, 'Based on');
+    const link = page.locator('a.st-open').first();
+    await link.waitFor({ state: 'visible', timeout: 5000 });
+    assertIncludes(await link.getAttribute('href'), SERVER, 'Open in Replay does not point at the configured server');
+  });
+
+  await check('stats period switches and persists', async () => {
+    const period = page.locator('.seg[aria-label="Stats period"]');
+    await period.locator('.segbtn', { hasText: 'Month' }).click();
+    await settle(300);
+    const stored = await page.evaluate(() => localStorage.getItem('rp.statsPeriod.v1'));
+    assert(stored === 'month', `period is "${stored}" in localStorage`);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('nav.tabbar').waitFor({ state: 'visible', timeout: 15000 });
+    if ((await page.locator('.stats-panel').count()) === 0) {
+      await page.click(tab('Activity'));
+      await page.click('.seg[aria-label="Activity view"] .segbtn:has-text("Stats")');
+    }
+    await page.locator('.stats-panel').waitFor({ state: 'visible', timeout: 10000 });
+    const active = ((await page.locator('.seg[aria-label="Stats period"] .segbtn.on').textContent()) ?? '').trim();
+    assertIncludes(active, 'Month');
+  });
+
+  await check('stats skip section shows the recorded skip', async () => {
+    await page.locator('.st-skips').waitFor({ state: 'visible', timeout: 10000 });
+    const rate = ((await page.locator('.st-skip-rate').first().textContent()) ?? '').trim();
+    assertIncludes(rate, '%');
+    const total = Number(
+      ((await page.locator('.st-skip-total').first().textContent()) ?? '').replace(/\D+/g, ''),
+    );
+    assert(total >= 1, `skip section counts ${total} skips, expected at least 1`);
+    assert(
+      (await page.locator('.st-skip-hist .st-hist-row').count()) === 4,
+      'skip histogram does not have four buckets',
+    );
+    assert(
+      (await page.locator('.st-skips .st-row').count()) >= 1,
+      'no most-skipped song row',
+    );
+  });
+
+  // Back to Settings for the download-manager checks below.
+  await page.click(tab('Home'));
+  await page.click('button[aria-label="Settings"]');
+  await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
 
   /* ---------------- download manager ---------------- */
   await check('download manager opens with a storage summary', async () => {

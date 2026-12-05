@@ -31,8 +31,39 @@
   import Icon from '../components/Icon.svelte';
   import Sheet from '../components/Sheet.svelte';
   import Cover from '../components/Cover.svelte';
+  import Segmented from '../components/Segmented.svelte';
+  import StatsScreen from './StatsScreen.svelte';
 
   type Filter = 'all' | 'streams' | 'skips';
+  type ActivityView = 'stats' | 'log';
+
+  const VIEWS: { value: ActivityView; label: string }[] = [
+    { value: 'stats', label: 'Stats' },
+    { value: 'log', label: 'Log' },
+  ];
+  const VIEW_KEY = 'rp.activityView.v1';
+
+  function loadView(): ActivityView {
+    try {
+      const saved = localStorage.getItem(VIEW_KEY);
+      if (saved === 'stats' || saved === 'log') return saved;
+    } catch {
+      // session only
+    }
+    return 'stats';
+  }
+
+  let view = $state<ActivityView>(loadView());
+
+  function setView(value: string): void {
+    if (value !== 'stats' && value !== 'log') return;
+    view = value;
+    try {
+      localStorage.setItem(VIEW_KEY, value);
+    } catch {
+      // session only
+    }
+  }
 
   const FILTERS: { value: Filter; label: string }[] = [
     { value: 'all', label: 'All' },
@@ -229,6 +260,11 @@
     </button>
   </header>
 
+  <Segmented options={VIEWS} value={view} onchange={setView} label="Activity view" />
+
+  {#if view === 'stats'}
+    <StatsScreen />
+  {:else}
   <div class="act-grid">
     <div class="act-card">
       <span class="act-label">Today</span>
@@ -436,6 +472,7 @@
       <button class="text-btn danger" onclick={clearAll}>Clear all</button>
     </div>
   </div>
+  {/if}
 </main>
 
 <Sheet open={showExport} title="Export JSON" onclose={() => (showExport = false)}>
