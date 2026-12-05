@@ -45,6 +45,8 @@ export interface Settings {
   replayAllowRemoteControl: boolean;
   /** Desktop: close the window to the tray instead of quitting. */
   closeToTray: boolean;
+  /** Desktop: port for the casting relay on the LAN, 0 = pick a random free port. */
+  castRelayPort: number;
   /** Desktop: HTML audio volume, 0..1 (also applied on the web build). */
   volume: number;
   /** Dot background animation: follow the OS, always animate, or keep it still. */
@@ -77,6 +79,7 @@ export function defaultSettings(): Settings {
     replaySendModel: true,
     replayAllowRemoteControl: true,
     closeToTray: false,
+    castRelayPort: 0,
     volume: 1,
     // Linux desktops often report reduced motion; animate by default in the desktop app.
     backgroundMotion: isDesktop ? 'always' : 'system',

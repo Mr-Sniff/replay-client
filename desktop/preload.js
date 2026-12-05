@@ -29,6 +29,18 @@
  * @typedef {{ limit?: number, before?: string|number }} ListRecordsOptions
  * @typedef {{ server: string, token: string, body: unknown }} PostEventsOptions
  * @typedef {{ status: number, json: unknown }} PostEventsResult
+ *
+ * @typedef {{ id: string, name: string, type: 'chromecast'|'dlna', model?: string }} CastDevice
+ * @typedef {{ id: string, title: string, artist: string, album: string, durationMs: number,
+ *             streamUrl: string, transcodeUrl?: string, coverUrl?: string,
+ *             contentType?: string, suffix?: string }} CastItem
+ * @typedef {{ deviceId: string, items: CastItem[], index: number, positionMs: number,
+ *             repeat?: 'off'|'all'|'one', relayPort?: number }} CastStartOptions
+ * @typedef {{ action: 'play'|'pause'|'seek'|'next'|'previous'|'skipTo'|'repeat'|'stop'|'volume',
+ *             value?: number|'off'|'all'|'one' }} CastControlOptions
+ * @typedef {{ active: boolean, deviceName: string, type: 'chromecast'|'dlna', playing: boolean,
+ *             positionMs: number, durationMs: number, index: number, volume: number,
+ *             ended?: boolean }} CastStatus
  */
 
 const { contextBridge, ipcRenderer } = require('electron');
@@ -144,6 +156,47 @@ const api = {
 
   /** @returns {Promise<{status: number, ok: boolean, error?: string}>} */
   healthz: (server) => invoke('replay:healthz', server),
+
+  /* ---- casting (Chromecast / Google TV and DLNA) ---- */
+
+  /**
+   * Start the "Play on" scan (mDNS + SSDP, max 15 s). Devices also arrive through onCastDevices.
+   * @returns {Promise<{devices: CastDevice[], scanning: boolean}>}
+   */
+  castDiscoverStart: () => invoke('cast:discover-start'),
+
+  /** Stop scanning; known devices are kept for the next open sheet. @returns {Promise<boolean>} */
+  castDiscoverStop: () => invoke('cast:discover-stop'),
+
+  /**
+   * Move the current queue to a discovered device. The main process starts the LAN relay that
+   * serves downloads or proxies the stream, so the renderer never has to reach Navidrome.
+   * @param {CastStartOptions} options
+   * @returns {Promise<CastStatus>}
+   */
+  castStart: (options) => invoke('cast:start', options),
+
+  /**
+   * Transport/volume control on the active renderer.
+   * @param {CastControlOptions} options
+   * @returns {Promise<CastStatus>}
+   */
+  castControl: (options) => invoke('cast:control', options),
+
+  /**
+   * The current device list while the sheet is open.
+   * @param {(event: {devices: CastDevice[], scanning: boolean}) => void} callback
+   * @returns {() => void} unsubscribe
+   */
+  onCastDevices: (callback) => subscribe('cast-devices', callback),
+
+  /**
+   * Position/playing/index/volume updates from the active renderer (about once a second), plus a
+   * final { active: false } when casting stops.
+   * @param {(status: CastStatus) => void} callback
+   * @returns {() => void} unsubscribe
+   */
+  onCastStatus: (callback) => subscribe('cast-status', callback),
 
   /* ---- shell -> renderer events ---- */
 

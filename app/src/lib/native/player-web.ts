@@ -11,7 +11,12 @@ import { WebPlugin } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
 import { clearDiagLines, diagLines, diagLog, stripQuery } from '../diag';
 import { desktopApi, isDesktop } from '../desktop';
-import type { DesktopDownloadedTrack, DesktopPlatformInfo } from '../desktop';
+import type {
+  DesktopCastItem,
+  DesktopCastStatus,
+  DesktopDownloadedTrack,
+  DesktopPlatformInfo,
+} from '../desktop';
 import type {
   AppUpdateCheck,
   AudioLevels,
@@ -99,6 +104,58 @@ function idleState(): PlayerState {
     cast: null,
     castAvailable: true,
   };
+}
+
+/* ---------- casting helpers ---------- */
+
+const CAST_MIME: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  mp4: 'audio/mp4',
+  alac: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  opus: 'audio/ogg',
+  wav: 'audio/wav',
+  wave: 'audio/wav',
+  wma: 'audio/x-ms-wma',
+};
+
+/** Original file suffix, from the track metadata or the stream URL. */
+function castSuffix(item: TrackItem): string {
+  const suffix = String(item.suffix ?? '').toLowerCase();
+  if (/^[a-z0-9]{1,8}$/.test(suffix)) return suffix;
+  try {
+    const url = new URL(item.streamUrl);
+    const format = url.searchParams.get('format');
+    if (format) return format.toLowerCase();
+    const ext = /\.([a-z0-9]{1,6})$/i.exec(url.pathname);
+    if (ext) return ext[1].toLowerCase();
+  } catch {
+    // ignore malformed URLs; the native bridge validates them
+  }
+  return '';
+}
+
+function castContentType(item: TrackItem): string {
+  const suffix = castSuffix(item);
+  return CAST_MIME[suffix] ?? '';
+}
+
+/** MP3 320 fallback URL (same query rewrite as the Android relay). */
+function castTranscodeUrl(item: TrackItem): string {
+  try {
+    const url = new URL(item.streamUrl);
+    url.searchParams.delete('format');
+    url.searchParams.delete('maxBitRate');
+    url.searchParams.set('format', 'mp3');
+    url.searchParams.set('maxBitRate', '320');
+    return url.toString();
+  } catch {
+    return item.streamUrl;
+  }
 }
 
 function todayKey(): string {
@@ -260,6 +317,21 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private lastExternalAction = new Map<string, number>();
   private volume = 1;
 
+  /* Casting (desktop shell: Chromecast/DLNA through the main-process relay). */
+  private castActive = false;
+  private castDeviceId = '';
+  private castDeviceName = '';
+  private castType: 'chromecast' | 'dlna' = 'dlna';
+  private castVolume = 0;
+  private castPlaying = false;
+  private castLastPositionMs = 0;
+  private castEnded = false;
+  private castWasEnded = false;
+  private castForceAdopt = false;
+  private castPendingStart: ReasonStart = 'trackdone';
+  private castPendingEnd: ReasonEnd = 'trackdone';
+  private castRelayPort = 0;
+
   /* Browser energy meter: what the native side would attribute, minus anything OS-level. */
   private readonly energyStartedAt = Date.now();
   private energyToday: EnergyStats = emptyEnergy(todayKey(), this.energyStartedAt);
@@ -420,6 +492,13 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         this.runExternalAction(mapped, () => this.desktopAction(mapped));
       });
       d.onDownloadProgress((progress) => this.handleDesktopDownloadProgress(progress));
+      d.onCastDevices((event) => {
+        this.notifyListeners('castDevices', {
+          devices: event.devices ?? [],
+          scanning: Boolean(event.scanning),
+        });
+      });
+      d.onCastStatus((status) => this.applyCastStatus(status));
     } catch {
       // the shell bridge is best effort
     }
@@ -483,6 +562,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.applyPlaybackRate(audio);
       audio.addEventListener('timeupdate', () => this.onTimeUpdate());
       audio.addEventListener('play', () => {
+        if (this.castActive) return;
         this.state.playing = true;
         this.pausedAt = 0;
         this.clearPauseTimer();
@@ -491,6 +571,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         this.emitState();
       });
       audio.addEventListener('pause', () => {
+        if (this.castActive) return;
         if (this.audio && this.audio.ended) return;
         this.state.playing = false;
         this.pausedAt = Date.now();
@@ -784,7 +865,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private onTimeUpdate(): void {
     const audio = this.audio;
     const play = this.currentPlay;
-    if (!audio || !play) return;
+    if (this.castActive || !audio || !play) return;
     const t = audio.currentTime;
     const delta = t - this.lastMediaTime;
     this.lastMediaTime = t;
@@ -815,6 +896,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   private tick(): void {
+    // While casting the renderer reports position/playing through 'cast-status'.
+    if (this.castActive) return;
     const audio = this.audio;
     if (!audio) return;
     if (this.currentPlay && this.state.playing) {
@@ -993,9 +1076,11 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         items: this.queue,
         baseItems: this.baseQueue,
         index: this.index,
-        positionMs: this.audio
-          ? Math.round((this.audio.currentTime || 0) * 1000)
-          : this.state.positionMs,
+        positionMs: this.castActive
+          ? this.state.positionMs
+          : this.audio
+            ? Math.round((this.audio.currentTime || 0) * 1000)
+            : this.state.positionMs,
         shuffle: this.shuffleOn,
         repeat: this.repeat,
       };
@@ -1039,9 +1124,11 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       queuePosition: this.index >= 0 ? this.index : undefined,
       repeat: this.repeat,
       network: this.networkType(network),
-      output: isDesktop
-        ? { ...(this.desktopOutput ?? { type: 'speaker' as const }) }
-        : { type: 'speaker' as const },
+      output: this.castActive
+        ? { type: 'cast' as const, name: this.castDeviceName || undefined }
+        : isDesktop
+          ? { ...(this.desktopOutput ?? { type: 'speaker' as const }) }
+          : { type: 'speaker' as const },
       stallMs: 0,
       format: {
         codec: item.suffix,
@@ -1079,10 +1166,17 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     const audioDuration = this.audio && Number.isFinite(this.audio.duration)
       ? Math.round(this.audio.duration * 1000)
       : 0;
-    play.endPositionMs =
-      reason === 'trackdone'
-        ? Math.max(play.track.durationMs || 0, audioDuration)
-        : Math.round((this.audio?.currentTime || 0) * 1000);
+    if (this.castActive) {
+      play.endPositionMs =
+        reason === 'trackdone'
+          ? Math.max(play.track.durationMs || 0, Math.round(this.state.durationMs || 0))
+          : Math.round(this.state.positionMs || 0);
+    } else {
+      play.endPositionMs =
+        reason === 'trackdone'
+          ? Math.max(play.track.durationMs || 0, audioDuration)
+          : Math.round((this.audio?.currentTime || 0) * 1000);
+    }
     play.speed = this.playbackSpeed;
     this.settleBuffering();
     play.stallMs = Math.round(play.stallMs ?? 0);
@@ -1436,7 +1530,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   private startSleepFade(delayMs: number): void {
-    if (!this.state.playing || !this.audio) return;
+    if (this.castActive || !this.state.playing || !this.audio) return;
     this.cancelCrossfade();
     this.sleepFadeStartedAt = Date.now();
     this.sleepFadeDurationMs = Math.max(200, Math.min(10_000, delayMs || 10_000));
@@ -1519,6 +1613,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   }
 
   private tickCrossfade(): void {
+    // Crossfade is a local <audio> feature; a cast renderer starts the next relay URL itself.
+    if (this.castActive) return;
     if (this.crossfadeActive) {
       const progress = Math.min(
         1,
@@ -1588,6 +1684,9 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (this.crossfadeTail) {
       this.crossfadeTail.pause();
       this.crossfadeTail.removeAttribute('src');
+      // Without load() Chromium keeps the media request (and one of its 6 connections per host)
+      // open; enough leaked tails and every later request to the server queues behind them.
+      this.crossfadeTail.load();
       this.crossfadeTail = null;
     }
     this.crossfadeActive = false;
@@ -1610,6 +1709,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.volume = Math.max(0, Math.min(1, volume));
       if (this.audio) this.audio.volume = this.volume;
     }
+    const castPort = Number(config.castRelayPort);
+    this.castRelayPort = Number.isFinite(castPort)
+      ? Math.max(0, Math.min(65535, Math.round(castPort)))
+      : 0;
     const crossfade = Number(config.crossfadeSeconds);
     this.crossfadeSeconds = Number.isFinite(crossfade)
       ? Math.max(0, Math.min(12, crossfade))
@@ -1637,6 +1740,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }
     this.baseQueue = [...items];
     this.shuffleOn = Boolean(opts.shuffle);
+    let index = Math.max(0, Math.min(items.length - 1, opts.startIndex));
     if (this.shuffleOn && items.length > 1) {
       const start = items[Math.max(0, Math.min(items.length - 1, opts.startIndex))];
       const rest = items.filter((i) => i !== start);
@@ -1645,17 +1749,61 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
         [rest[i], rest[j]] = [rest[j], rest[i]];
       }
       this.queue = [start, ...rest];
-      this.startTrack(0, opts.reason ?? 'clickrow', opts.startPositionMs ?? 0);
+      index = 0;
     } else {
       this.queue = items;
-      const index = Math.max(0, Math.min(items.length - 1, opts.startIndex));
-      this.startTrack(index, opts.reason ?? 'clickrow', opts.startPositionMs ?? 0);
     }
+
+    if (this.castActive && this.desktop && this.castDeviceId) {
+      const d = this.desktop;
+      const item = this.queue[index];
+      const positionMs = Math.max(0, opts.startPositionMs ?? 0);
+      this.index = index;
+      this.state = {
+        ...this.state,
+        index,
+        current: item,
+        positionMs,
+        durationMs: item.durationMs,
+        playing: false,
+        shuffle: this.shuffleOn,
+        repeat: this.repeat,
+        fromDownload: false,
+        error: undefined,
+      };
+      if (this.currentPlay) this.closePlay('fwdbtn');
+      this.castPendingStart = opts.reason ?? 'clickrow';
+      this.castPendingEnd = 'fwdbtn';
+      this.castForceAdopt = true;
+      this.castLastPositionMs = positionMs;
+      this.emitQueue();
+      this.emitState();
+      this.saveSession();
+      await d.castStart({
+        deviceId: this.castDeviceId,
+        items: this.castItems(),
+        index,
+        positionMs,
+        repeat: this.repeat,
+        relayPort: this.castRelayPort,
+      });
+      return;
+    }
+
+    this.startTrack(index, opts.reason ?? 'clickrow', opts.startPositionMs ?? 0);
     this.emitQueue();
   }
 
   async play(): Promise<void> {
     this.cancelCrossfade();
+    if (this.castActive) {
+      try {
+        await this.desktop?.castControl({ action: 'play' });
+      } catch {
+        // the status poll will reflect reality
+      }
+      return;
+    }
     if (this.audio?.ended && this.queue.length) {
       this.startTrack(Math.max(0, this.index), 'appload');
       return;
@@ -1688,6 +1836,17 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   async pause(): Promise<void> {
     this.cancelCrossfade();
+    if (this.castActive) {
+      try {
+        await this.desktop?.castControl({ action: 'pause' });
+      } catch {
+        // the status poll will reflect reality
+      }
+      this.state.playing = false;
+      this.saveSession();
+      this.emitState();
+      return;
+    }
     this.audio?.pause();
     this.state.playing = false;
     this.saveSession();
@@ -1702,6 +1861,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async next(): Promise<void> {
     this.cancelCrossfade();
     if (!this.queue.length) return;
+    if (this.castActive) {
+      this.castPendingStart = 'fwdbtn';
+      this.castPendingEnd = 'fwdbtn';
+      try {
+        await this.desktop?.castControl({ action: 'next' });
+      } catch {
+        // the status poll will reflect reality
+      }
+      return;
+    }
     if (this.index + 1 < this.queue.length) this.startTrack(this.index + 1, 'fwdbtn');
     else if (this.repeat === 'all') this.startTrack(0, 'fwdbtn');
     else {
@@ -1720,12 +1889,43 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       await this.seekTo({ positionMs: 0 });
       return;
     }
+    if (this.castActive) {
+      this.castPendingStart = 'backbtn';
+      this.castPendingEnd = 'backbtn';
+      try {
+        await this.desktop?.castControl({ action: 'previous' });
+      } catch {
+        // the status poll will reflect reality
+      }
+      return;
+    }
     this.startTrack(this.index - 1, 'backbtn', 0, 'backbtn');
     this.emitQueue();
   }
 
   async seekTo(opts: { positionMs: number }): Promise<void> {
     this.cancelCrossfade();
+    if (this.castActive) {
+      const position = Math.max(0, Math.round(opts.positionMs));
+      const play = this.currentPlay;
+      if (play) {
+        play.seeks += 1;
+        const seekMs = play.seekMs ?? (play.seekMs = { fwd: 0, back: 0 });
+        const distance = Math.round(Math.abs(position - this.state.positionMs));
+        if (position >= this.state.positionMs) seekMs.fwd += distance;
+        else seekMs.back += distance;
+      }
+      this.state.positionMs = position;
+      this.castLastPositionMs = position;
+      this.emitState();
+      this.updatePositionState();
+      try {
+        await this.desktop?.castControl({ action: 'seek', value: position });
+      } catch {
+        // the status poll will reflect reality
+      }
+      return;
+    }
     if (!this.audio || !this.currentPlay) return;
     const seconds = Math.max(0, opts.positionMs / 1000);
     const from = this.audio.currentTime || 0;
@@ -1747,6 +1947,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async skipTo(opts: { index: number }): Promise<void> {
     this.cancelCrossfade();
     if (opts.index < 0 || opts.index >= this.queue.length) return;
+    if (this.castActive) {
+      this.castPendingStart = 'clickrow';
+      this.castPendingEnd = 'fwdbtn';
+      try {
+        await this.desktop?.castControl({ action: 'skipTo', value: opts.index });
+      } catch {
+        // the status poll will reflect reality
+      }
+      return;
+    }
     this.startTrack(opts.index, 'clickrow');
     this.emitQueue();
   }
@@ -1779,6 +1989,11 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.cancelCrossfade();
     if (opts.index < 0 || opts.index >= this.queue.length) return;
     const removingCurrent = opts.index === this.index;
+    if (removingCurrent && this.castActive) {
+      // The remote renderer cannot be handed a removed item; stop casting before the local fallback.
+      await this.endCastSession();
+      this.castDeviceId = '';
+    }
     const wasPlaying = this.state.playing;
     if (removingCurrent) this.closePlay('endplay');
     const [removed] = this.queue.splice(opts.index, 1);
@@ -1819,6 +2034,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   async clearQueue(): Promise<void> {
     this.cancelCrossfade();
+    if (this.castActive) {
+      await this.endCastSession();
+      this.castDeviceId = '';
+    }
     this.audio?.pause();
     this.closePlay('endplay');
     this.queue = [];
@@ -1855,6 +2074,13 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async setRepeat(opts: { mode: RepeatMode }): Promise<void> {
     this.repeat = opts.mode;
     this.state.repeat = opts.mode;
+    if (this.castActive) {
+      try {
+        await this.desktop?.castControl({ action: 'repeat', value: opts.mode });
+      } catch {
+        // the active session keeps its previous mode
+      }
+    }
     this.scheduleSessionSave();
     this.emitState();
   }
@@ -1907,7 +2133,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   async getState(): Promise<PlayerState> {
     if (this.desktopReady) await this.desktopReady;
-    if (this.audio) {
+    if (this.audio && !this.castActive) {
       this.state.positionMs = Math.round((this.audio.currentTime || 0) * 1000);
       if (!Number.isNaN(this.audio.duration) && this.audio.duration > 0) {
         this.state.durationMs = Math.round(this.audio.duration * 1000);
@@ -1927,28 +2153,376 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     return { items: [...this.queue], index: this.index };
   }
 
-  /* ---------- casting (Android only; the browser shows an empty device list) ---------- */
+  /* ---------- casting (desktop relay; a plain browser shows an empty device list) ---------- */
 
   async startCastDiscovery(): Promise<void> {
+    if (this.desktop) {
+      await this.desktop.castDiscoverStart();
+      return;
+    }
     setTimeout(() => {
       this.notifyListeners('castDevices', { devices: [], scanning: false });
     }, 30);
   }
 
   async stopCastDiscovery(): Promise<void> {
-    // Nothing to stop.
+    if (this.desktop) await this.desktop.castDiscoverStop();
   }
 
-  async castTo(_opts: { id: string }): Promise<void> {
-    throw new Error('Casting is only available in the Android app');
+  async castTo(opts: { id: string }): Promise<void> {
+    const d = this.desktop;
+    if (!d) throw new Error('Casting is not available in this browser');
+    if (!this.queue.length) throw new Error('Nothing to cast');
+    const index = Math.max(0, Math.min(this.queue.length - 1, this.index));
+    const item = this.queue[index];
+    if (!item) throw new Error('Nothing to cast');
+    const positionMs = this.audio
+      ? Math.round((this.audio.currentTime || 0) * 1000)
+      : Math.max(0, this.state.positionMs);
+
+    this.castDeviceId = opts.id;
+    this.castPendingStart = 'clickrow';
+    this.castPendingEnd = 'fwdbtn';
+    this.castForceAdopt = false;
+    this.castLastPositionMs = positionMs;
+
+    const status = await d.castStart({
+      deviceId: opts.id,
+      items: this.castItems(),
+      index,
+      positionMs,
+      repeat: this.repeat,
+      relayPort: this.castRelayPort,
+    });
+
+    // The 'cast-status' event usually lands first; apply the reply as a fallback so the UI still
+    // switches if the event was missed.
+    this.castActive = true;
+    this.castDeviceName = status.deviceName || this.castDeviceName || 'Cast device';
+    this.castType = status.type === 'chromecast' ? 'chromecast' : 'dlna';
+    this.castVolume = Number.isFinite(status.volume) ? status.volume : this.castVolume;
+    this.castPlaying = Boolean(status.playing);
+    this.castEnded = Boolean(status.ended);
+    this.audio?.pause();
+    if (!this.currentPlay) {
+      this.adoptCastTrack(index, 'clickrow', positionMs, 'fwdbtn');
+    } else {
+      this.currentPlay.output = { type: 'cast', name: this.castDeviceName || undefined };
+    }
+    this.castPendingStart = 'trackdone';
+    this.castPendingEnd = 'trackdone';
+    this.index = index;
+    this.state = {
+      ...this.state,
+      index,
+      current: item,
+      positionMs: status.positionMs || positionMs,
+      durationMs: status.durationMs || item.durationMs,
+      playing: this.castPlaying,
+      fromDownload: false,
+      cast: {
+        active: true,
+        deviceName: this.castDeviceName,
+        type: this.castType,
+        volume: this.castVolume,
+      },
+    };
+    this.updateDesktopTitle(item);
+    this.updateMediaSession();
+    this.emitQueue();
+    this.emitState();
+    this.updatePositionState();
+    this.saveSession();
   }
 
   async stopCasting(): Promise<void> {
-    // Nothing to stop.
+    const wasActive = this.castActive || Boolean(this.state.cast?.active);
+    const positionMs = Math.max(0, Math.round(this.state.positionMs));
+    await this.endCastSession();
+    if (wasActive) await this.resumeLocalAt(positionMs);
+    else this.emitState();
   }
 
-  async setCastVolume(_opts: { volume: number }): Promise<void> {
-    // No cast output here.
+  async setCastVolume(opts: { volume: number }): Promise<void> {
+    const volume = Math.max(0, Math.min(100, Math.round(Number(opts.volume) || 0)));
+    this.castVolume = volume;
+    const current = this.state.cast;
+    if (current) {
+      this.state = { ...this.state, cast: { ...current, volume } };
+      this.emitState();
+    }
+    if (!this.castActive || !this.desktop) return;
+    try {
+      await this.desktop.castControl({ action: 'volume', value: volume });
+    } catch {
+      // the receiver keeps its old volume; the next status corrects the slider
+    }
+  }
+
+  /** Queue items in the shape the desktop relay expects. */
+  private castItems(): DesktopCastItem[] {
+    return this.queue.map((item) => {
+      const contentType = castContentType(item);
+      const suffix = castSuffix(item);
+      return {
+        id: item.id,
+        title: item.title,
+        artist: item.artist,
+        album: item.album,
+        durationMs: item.durationMs,
+        streamUrl: item.streamUrl,
+        transcodeUrl: castTranscodeUrl(item),
+        ...(item.coverUrl ? { coverUrl: item.coverUrl } : {}),
+        ...(contentType ? { contentType } : {}),
+        ...(suffix ? { suffix } : {}),
+      };
+    });
+  }
+
+  /** Start the play record for a track the cast renderer moved to. */
+  private adoptCastTrack(
+    index: number,
+    reasonStart: ReasonStart,
+    positionMs: number,
+    reasonEnd: ReasonEnd,
+  ): void {
+    const item = this.queue[index];
+    if (!item) return;
+    if (this.currentPlay) this.closePlay(reasonEnd);
+    this.index = index;
+    this.msPlayed = 0;
+    this.scrobbled = false;
+    this.state = {
+      ...this.state,
+      index,
+      current: item,
+      positionMs,
+      durationMs: item.durationMs,
+      fromDownload: false,
+      error: undefined,
+    };
+    this.currentPlay = this.newPlay(reasonStart, item, positionMs, false);
+    this.currentPlay.output = { type: 'cast', name: this.castDeviceName || undefined };
+    this.notifyListeners('play', { ...this.currentPlay });
+    this.updateDesktopTitle(item);
+    this.updateMediaSession();
+    this.emitQueue();
+    this.scheduleSessionSave();
+  }
+
+  /** Main-process renderer status: the single source of position/playing while casting. */
+  private applyCastStatus(status: DesktopCastStatus): void {
+    if (!status || typeof status.active !== 'boolean') return;
+    if (!status.active) {
+      if (this.castActive || this.state.cast) {
+        this.castActive = false;
+        this.castPlaying = false;
+        this.castEnded = true;
+        this.state = { ...this.state, cast: null, playing: false };
+        this.emitState();
+      }
+      return;
+    }
+
+    const wasActive = this.castActive;
+    const wasPlaying = this.castPlaying;
+    this.castActive = true;
+    this.castDeviceName = status.deviceName || this.castDeviceName || 'Cast device';
+    this.castType = status.type === 'chromecast' ? 'chromecast' : 'dlna';
+    if (Number.isFinite(status.volume)) {
+      this.castVolume = Math.max(0, Math.min(100, Math.round(status.volume)));
+    }
+    const index = Number.isInteger(status.index)
+      ? Math.max(0, Math.min(this.queue.length - 1, status.index))
+      : Math.max(0, this.index);
+    const item = this.queue[index];
+    if (!item) return;
+    const durationMs = Math.max(0, Math.round(status.durationMs || item.durationMs || 0));
+    const positionMs = Math.max(0, Math.round(status.positionMs || 0));
+    const playing = Boolean(status.playing);
+    const ended = Boolean(status.ended);
+
+    const cast = {
+      active: true,
+      deviceName: this.castDeviceName,
+      type: this.castType,
+      volume: this.castVolume,
+    };
+    this.castPlaying = playing;
+
+    const currentId = this.currentPlay?.track.navidromeId;
+    const endedRepeat = ended && this.castWasEnded && index === this.index;
+    // Repeat-one restarts the same index; a user seek never moves this far backwards unannounced.
+    const repeatRestart =
+      !ended &&
+      playing &&
+      index === this.index &&
+      durationMs > 0 &&
+      this.castLastPositionMs >= durationMs - 3000 &&
+      positionMs < 3000;
+    const shouldAdopt =
+      !endedRepeat &&
+      (this.castForceAdopt ||
+        !this.currentPlay ||
+        index !== this.index ||
+        currentId !== item.id ||
+        repeatRestart);
+
+    if (shouldAdopt) {
+      const reasonStart = wasActive || this.castForceAdopt ? this.castPendingStart : 'clickrow';
+      const reasonEnd = this.castPendingEnd;
+      this.adoptCastTrack(index, reasonStart, positionMs, reasonEnd);
+      this.castForceAdopt = false;
+      this.castPendingStart = 'trackdone';
+      this.castPendingEnd = 'trackdone';
+    } else {
+      this.castPendingStart = 'trackdone';
+      this.castPendingEnd = 'trackdone';
+      if (playing && wasPlaying) {
+        // Position deltas between 1 s polls count as listening time; a seek jump does not.
+        const delta = positionMs - this.castLastPositionMs;
+        if (delta > 0 && delta < 2500) {
+          this.msPlayed += delta;
+          if (this.currentPlay) this.currentPlay.msPlayed = Math.round(this.msPlayed);
+        }
+      }
+    }
+
+    if (this.currentPlay) {
+      this.currentPlay.output = { type: 'cast', name: this.castDeviceName || undefined };
+      if (playing) this.notifyListeners('play', { ...this.currentPlay });
+    }
+
+    if (playing) this.clearPauseTimer();
+    else if (wasPlaying) this.schedulePauseTimeout();
+
+    this.index = index;
+    this.state = {
+      ...this.state,
+      index,
+      current: item,
+      positionMs,
+      durationMs,
+      playing,
+      fromDownload: false,
+      cast,
+    };
+    this.castLastPositionMs = positionMs;
+
+    if (this.sleepWaitingForSongEnd && !ended && durationMs > 0 && positionMs >= durationMs - 1000) {
+      // "Finish the current song" while casting: pause here instead of letting the relay advance.
+      this.sleepWaitingForSongEnd = false;
+      this.sleepFinishSong = false;
+      this.sleepEndsAtMs = null;
+      if (this.currentPlay) this.closePlay('sleeptimer');
+      this.state = { ...this.state, playing: false };
+      this.castPlaying = false;
+      void this.desktop?.castControl({ action: 'pause' }).catch(() => undefined);
+    }
+
+    if (ended) {
+      if (!this.castWasEnded) {
+        if (this.sleepWaitingForSongEnd) {
+          this.sleepWaitingForSongEnd = false;
+          this.sleepFinishSong = false;
+          this.sleepEndsAtMs = null;
+          if (this.currentPlay) this.closePlay('sleeptimer');
+        } else if (this.currentPlay) {
+          this.closePlay('trackdone');
+        }
+      }
+      this.castWasEnded = true;
+      this.state = { ...this.state, playing: false, positionMs: durationMs };
+    } else {
+      this.castWasEnded = false;
+    }
+    this.castEnded = ended;
+
+    this.updateDesktopTitle(item);
+    this.updateMediaSession();
+    this.updatePositionState();
+    this.emitState();
+    if (playing) {
+      this.saveTick += 1;
+      if (this.saveTick >= 10) {
+        this.saveTick = 0;
+        this.saveSession();
+      }
+    }
+  }
+
+  private async endCastSession(): Promise<void> {
+    if (this.desktop) {
+      try {
+        await this.desktop.castControl({ action: 'stop' });
+      } catch {
+        // already stopped or the device vanished
+      }
+    }
+    this.castActive = false;
+    this.castPlaying = false;
+    this.castEnded = false;
+    this.castWasEnded = false;
+    this.castDeviceId = '';
+    this.state = { ...this.state, cast: null };
+  }
+
+  /** Resume local audio at the position where the cast renderer stopped. */
+  private async resumeLocalAt(positionMs: number): Promise<void> {
+    const item = this.state.current ?? this.queue[this.index];
+    if (!item) {
+      this.emitState();
+      return;
+    }
+    const local = this.desktopPaths.get(item.id);
+    const source = local?.path || item.streamUrl;
+    const audio = this.getAudio();
+    this.cancelCrossfade();
+    this.settingSrc = true;
+    this.lastMediaTime = positionMs / 1000;
+    this.state = {
+      ...this.state,
+      cast: null,
+      playing: false,
+      buffering: true,
+      positionMs,
+      durationMs: item.durationMs,
+      current: item,
+      index: this.index,
+      fromDownload: Boolean(local?.path),
+      error: undefined,
+    };
+    audio.src = source;
+    audio.currentTime = positionMs / 1000;
+    if (this.currentPlay) {
+      this.currentPlay.output = { ...(this.desktopOutput ?? { type: 'speaker' as const }) };
+      this.msPlayed = this.currentPlay.msPlayed ?? this.msPlayed;
+    } else {
+      this.currentPlay = this.newPlay('appload', item, positionMs, Boolean(local?.path));
+      this.msPlayed = 0;
+      this.notifyListeners('play', { ...this.currentPlay });
+    }
+    this.scrobbled = this.currentPlay?.localScrobbled ?? false;
+    this.updateDesktopTitle(item);
+    this.updateMediaSession();
+    this.emitState();
+    try {
+      await audio.play();
+      this.settingSrc = false;
+      this.state = { ...this.state, playing: true, buffering: false };
+      this.emitState();
+      this.updatePositionState();
+      this.saveSession();
+    } catch {
+      this.settingSrc = false;
+      this.state = {
+        ...this.state,
+        playing: false,
+        buffering: false,
+        error: 'Playback was blocked — tap play.',
+      };
+      this.emitState();
+    }
   }
 
   async getPlays(opts: {

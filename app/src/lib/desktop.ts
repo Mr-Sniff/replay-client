@@ -60,6 +60,68 @@ export interface DesktopPostEventsResult {
   json: unknown;
 }
 
+/* ---------- casting (Chromecast / Google TV and DLNA) ---------- */
+
+export interface DesktopCastDevice {
+  id: string;
+  name: string;
+  type: 'chromecast' | 'dlna';
+  model?: string;
+}
+
+export interface DesktopCastItem {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationMs: number;
+  streamUrl: string;
+  /** MP3 320 stream used when the renderer cannot decode the original codec. */
+  transcodeUrl?: string;
+  coverUrl?: string;
+  /** MIME type of streamUrl, e.g. "audio/flac". */
+  contentType?: string;
+  suffix?: string;
+}
+
+export interface DesktopCastStartOptions {
+  deviceId: string;
+  items: DesktopCastItem[];
+  index: number;
+  positionMs: number;
+  repeat?: 'off' | 'all' | 'one';
+  /** 0 = random relay port; otherwise a fixed port from 1–65535. */
+  relayPort?: number;
+}
+
+export type DesktopCastControlAction =
+  | 'play'
+  | 'pause'
+  | 'seek'
+  | 'next'
+  | 'previous'
+  | 'skipTo'
+  | 'repeat'
+  | 'stop'
+  | 'volume';
+
+export interface DesktopCastControlOptions {
+  action: DesktopCastControlAction;
+  value?: number | 'off' | 'all' | 'one';
+}
+
+export interface DesktopCastStatus {
+  active: boolean;
+  deviceName: string;
+  type: 'chromecast' | 'dlna';
+  playing: boolean;
+  positionMs: number;
+  durationMs: number;
+  index: number;
+  volume: number;
+  ended?: boolean;
+}
+
 export type DesktopMediaKey = 'playpause' | 'next' | 'previous' | 'stop';
 export type DesktopTrayAction = 'play-pause' | 'next' | 'previous';
 
@@ -110,6 +172,15 @@ export interface ReplayDesktopApi {
     body?: unknown;
   }): Promise<DesktopPostEventsResult>;
   healthz(server: string): Promise<{ status: number; ok: boolean; error?: string }>;
+
+  castDiscoverStart(): Promise<{ devices: DesktopCastDevice[]; scanning: boolean }>;
+  castDiscoverStop(): Promise<boolean>;
+  castStart(options: DesktopCastStartOptions): Promise<DesktopCastStatus>;
+  castControl(options: DesktopCastControlOptions): Promise<DesktopCastStatus>;
+  onCastDevices(
+    callback: (event: { devices: DesktopCastDevice[]; scanning: boolean }) => void,
+  ): () => void;
+  onCastStatus(callback: (status: DesktopCastStatus) => void): () => void;
 
   onMediaKey(callback: (action: DesktopMediaKey) => void): () => void;
   onTrayAction(callback: (action: DesktopTrayAction) => void): () => void;

@@ -25,7 +25,7 @@ export async function applyPlayerConfig(): Promise<void> {
     replayGain: s.replayGain,
     replayGainPreampDb: s.preampDb,
     playbackSpeed: s.playbackSpeed,
-    ...(isDesktop ? { volume: s.volume } : {}),
+    ...(isDesktop ? { volume: s.volume, castRelayPort: s.castRelayPort } : {}),
     crossfadeSeconds: s.crossfadeSeconds,
     crossfadeSkipAlbums: s.crossfadeSkipAlbums,
   });

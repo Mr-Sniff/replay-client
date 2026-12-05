@@ -61,7 +61,9 @@
     try {
       await ReplayPlayer.takeover({ deviceId: session.deviceId });
       devicesSheet.close();
-      ui.openNowPlaying();
+      // From Home the takeover should land in Now playing; when it's already open, stay there
+      // (opening it again pushed a second history entry that the sheet's close popped).
+      if (!ui.nowOpen) ui.openNowPlaying();
     } catch (err) {
       toast.error(friendlyError(err));
     } finally {

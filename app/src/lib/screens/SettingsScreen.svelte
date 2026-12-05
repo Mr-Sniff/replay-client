@@ -177,6 +177,12 @@
     }
   }
 
+  function setCastRelayPort(value: string): void {
+    const n = Number(value);
+    const port = Number.isFinite(n) ? Math.max(0, Math.min(65535, Math.round(n))) : 0;
+    void settings.patch({ castRelayPort: port });
+  }
+
   async function logout(): Promise<void> {
     if (!confirm('Log out? The listening log stays on this device.')) return;
     try {
@@ -259,6 +265,23 @@
       <p class="setting-note">
         Closing the window keeps playback running in the tray. Turn this off to quit with the
         window.
+      </p>
+      <div class="setting-row">
+        <label class="setting-name" for="cast-relay-port">Cast relay port</label>
+        <input
+          id="cast-relay-port"
+          class="input slim tiny"
+          type="number"
+          min="0"
+          max="65535"
+          step="1"
+          value={settings.s.castRelayPort}
+          onchange={(e) => setCastRelayPort(e.currentTarget.value)}
+        />
+      </div>
+      <p class="setting-note">
+        0 picks a random free port each time you cast. Set a fixed port when a firewall only allows
+        one; Windows asks to allow the app on private networks the first time.
       </p>
       {#if desktopInfo}
         <div class="setting-row">

@@ -285,6 +285,7 @@ export interface PlayerConfig {
   replayGainPreampDb: number; // default 0
   playbackSpeed: number;      // 0.5–2.0, pitch preserved (default 1)
   volume?: number;            // desktop shell: HTML audio volume 0..1 (default 1)
+  castRelayPort?: number;     // desktop shell: cast relay port, 0 = random (default 0)
   crossfadeSeconds: number;   // 0 = off/gapless, up to 12
   crossfadeSkipAlbums: boolean; // don't crossfade between consecutive tracks of one album
 }

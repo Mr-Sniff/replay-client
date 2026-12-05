@@ -84,7 +84,11 @@ page.on('dialog', (dialog) => void dialog.accept());
 
 const tab = (name) => `nav.tabbar .tab:has-text("${name}")`;
 const segment = (name) => `.seg .segbtn:has-text("${name}")`;
-const npTitle = () => page.locator('.np-title').first().textContent();
+// The current title layer: during a track change the leaving title is still in the DOM first.
+const npTitle = async () => {
+  const current = page.locator('.np-meta-current .np-title');
+  return (await current.count()) ? current.first().textContent() : page.locator('.np-title').first().textContent();
+};
 const miniTitle = async () =>
   ((await page.locator('.mini-title').last().textContent()) ?? '').trim();
 
@@ -1387,9 +1391,16 @@ try {
     const sheet = page.locator('.sheet-panel[aria-label="Devices"]');
     const row = sheet.locator('.device-session', { hasText: 'QA Desktop' }).first();
     await row.locator('button:has-text("Continue here")').click();
-    await settle(2000);
+    // The takeover fetches the sessions first; in the browser that request can queue behind the
+    // audio stream and the long-poll on the same mock host, so wait for the result, not a fixed time.
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.np-title, .mini-title')].some((el) => el.textContent?.includes('Undertow')),
+      null,
+      { timeout: 15000 },
+    ).catch(() => {});
     await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
-    assertIncludes(await npTitle(), 'Undertow', 'takeover did not start the other session track');
+    const takenTitle = await npTitle();
+    assertIncludes(takenTitle, 'Undertow', `takeover did not start the other session track (title: ${takenTitle})`);
     const position = await seekValue();
     assert(position >= 3000, `takeover position is ${position} ms, expected the remote position`);
   });
@@ -1773,6 +1784,48 @@ try {
         }
       }
     };
+    const castDeviceListeners = new Set();
+    const castStatusListeners = new Set();
+    const castDevice = { id: 'qa-dlna-1', name: 'QA Living Room', type: 'dlna', model: 'Mock Renderer' };
+    let castActive = false;
+    let castPlaying = false;
+    let castIndex = 0;
+    let castPositionMs = 0;
+    let castDurationMs = 180000;
+    let castVolume = 40;
+    let castTracks = [];
+    window.__qaCastControls = [];
+    const castStatus = (extra = {}) => ({
+      active: castActive,
+      deviceName: castDevice.name,
+      type: 'dlna',
+      playing: castPlaying,
+      positionMs: castPositionMs,
+      durationMs: castDurationMs,
+      index: castIndex,
+      volume: castVolume,
+      ...extra,
+    });
+    const emitCastStatus = (extra = {}) => {
+      const payload = castStatus(extra);
+      for (const listener of castStatusListeners) {
+        try {
+          listener(payload);
+        } catch {
+          /* ignore */
+        }
+      }
+      return payload;
+    };
+    const emitCastDevices = (devices, scanning) => {
+      for (const listener of castDeviceListeners) {
+        try {
+          listener({ devices, scanning });
+        } catch {
+          /* ignore */
+        }
+      }
+    };
     window.replayDesktop = {
       isDesktop: true,
       platformInfo: async () => ({
@@ -1883,6 +1936,67 @@ try {
       secretsInfo: async () => ({ encrypted: false }),
       postEvents: async () => ({ status: 200, json: { accepted: 0, duplicates: 0, rejected: [] } }),
       healthz: async () => ({ status: 404, ok: false }),
+      castDiscoverStart: async () => {
+        setTimeout(() => emitCastDevices([castDevice], false), 30);
+        return { devices: [castDevice], scanning: true };
+      },
+      castDiscoverStop: async () => true,
+      castStart: async (options) => {
+        castActive = true;
+        castPlaying = true;
+        castIndex = options.index || 0;
+        castPositionMs = options.positionMs || 0;
+        castTracks = options.items || [];
+        castDurationMs = castTracks[castIndex]?.durationMs || 180000;
+        window.__qaCastStart = options;
+        setTimeout(() => emitCastStatus(), 20);
+        return emitCastStatus();
+      },
+      castControl: async (options) => {
+        window.__qaCastControls.push(options.action);
+        switch (options.action) {
+          case 'play':
+            castPlaying = true;
+            break;
+          case 'pause':
+            castPlaying = false;
+            break;
+          case 'seek':
+            castPositionMs = Number(options.value) || 0;
+            break;
+          case 'next':
+            if (castIndex + 1 < castTracks.length) castIndex += 1;
+            castPositionMs = 0;
+            break;
+          case 'previous':
+            castIndex = Math.max(0, castIndex - 1);
+            castPositionMs = 0;
+            break;
+          case 'skipTo':
+            castIndex = Math.max(0, Math.min(castTracks.length - 1, Number(options.value) || 0));
+            castPositionMs = 0;
+            break;
+          case 'volume':
+            castVolume = Number(options.value) || 0;
+            break;
+          case 'stop':
+            castActive = false;
+            castPlaying = false;
+            break;
+          default:
+            break;
+        }
+        setTimeout(() => emitCastStatus(), 10);
+        return castStatus();
+      },
+      onCastDevices: (callback) => {
+        castDeviceListeners.add(callback);
+        return () => castDeviceListeners.delete(callback);
+      },
+      onCastStatus: (callback) => {
+        castStatusListeners.add(callback);
+        return () => castStatusListeners.delete(callback);
+      },
       onMediaKey: () => () => undefined,
       onTrayAction: () => () => undefined,
     };
@@ -2022,6 +2136,36 @@ try {
     await page.keyboard.press('Escape');
     await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
     assert(await page.locator('.desktop-player').isVisible(), 'player bar disappeared after closing Now playing');
+  });
+
+  await check('desktop layout: casting shows Playing on and routes play/pause', async () => {
+    await page.click('.desktop-player button[aria-label="Play on"]');
+    const deviceRow = page.locator('.cast-row', { hasText: 'QA Living Room' });
+    await deviceRow.waitFor({ state: 'visible', timeout: 5000 });
+    await deviceRow.click();
+    await page.waitForFunction(
+      () => window.__qaCastStart && window.__qaCastStart.items.length > 0,
+      null,
+      { timeout: 5000 },
+    );
+    await page.click('.desktop-player .dp-open');
+    await page.locator('.np-cast').waitFor({ state: 'visible', timeout: 5000 });
+    assertIncludes(await page.locator('.np-cast').textContent(), 'Playing on QA Living Room');
+    await page.waitForFunction(
+      () => document.querySelector('.np-controls .playbtn')?.getAttribute('aria-label') === 'Pause',
+      null,
+      { timeout: 5000 },
+    );
+    await page.locator('.np-controls .playbtn').click();
+    await page.waitForFunction(
+      () => document.querySelector('.np-controls .playbtn')?.getAttribute('aria-label') === 'Play',
+      null,
+      { timeout: 5000 },
+    );
+    const controls = await page.evaluate(() => window.__qaCastControls ?? []);
+    assert(controls.includes('pause'), 'play/pause did not route to castControl');
+    await page.keyboard.press('Escape');
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
   });
 
   await check('desktop layout: right-click opens a context menu at the pointer', async () => {

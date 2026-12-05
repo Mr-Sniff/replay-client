@@ -159,6 +159,8 @@ let mainWindow = null;
 /** @type {Tray | null} */
 let tray = null;
 let isQuitting = false;
+/** @type {import('./cast/service').CastService | null} */
+let castService = null;
 
 let userDataDir = '';
 let libraryDir = '';
@@ -213,6 +215,10 @@ async function start() {
 
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
+    if (castService) {
+      castService.shutdown();
+      castService = null;
+    }
     if (tray) {
       tray.destroy();
       tray = null;
@@ -1625,6 +1631,25 @@ function registerIpc() {
   handle('replay:post-events', (options) => postEvents(options));
   handle('replay:request', (options) => replayRequest(options));
   handle('replay:healthz', (server) => replayHealthz(server));
+
+  handle('cast:discover-start', () => getCastService().discoverStart());
+  handle('cast:discover-stop', () => getCastService().discoverStop());
+  handle('cast:start', (options) => getCastService().start(asCastStartOptions(options)));
+  handle('cast:control', (options) => getCastService().control(asCastControlOptions(options)));
+}
+
+/** Lazily create the cast service once the app (and the download index) is ready. */
+function getCastService() {
+  if (!castService) {
+    const { CastService } = require('./cast/service');
+    castService = new CastService({
+      send: sendToRenderer,
+      libraryDir: () => libraryDir,
+      getDownload: (id) => downloadIndex.get(id),
+      log: (...args) => console.log('[cast]', ...args),
+    });
+  }
+  return castService;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1712,6 +1737,90 @@ function saveSettings() {
 /* ------------------------------------------------------------------ */
 /* Validation + file helpers                                          */
 /* ------------------------------------------------------------------ */
+
+const CAST_ACTIONS = new Set([
+  'play',
+  'pause',
+  'seek',
+  'next',
+  'previous',
+  'skipTo',
+  'repeat',
+  'stop',
+  'volume',
+]);
+
+function asText(value, maxLength) {
+  if (typeof value !== 'string') return '';
+  return value.slice(0, maxLength);
+}
+
+/** One queue item handed to the cast service; URLs are only ever http(s). */
+function asCastItem(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('cast item must be an object');
+  }
+  const id = asId(raw.id);
+  const streamUrl = asHttpUrl(raw.streamUrl);
+  const transcodeUrl = raw.transcodeUrl ? asHttpUrl(raw.transcodeUrl) : undefined;
+  const coverUrl = raw.coverUrl ? asHttpUrl(raw.coverUrl) : undefined;
+  const contentType =
+    typeof raw.contentType === 'string' &&
+    /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i.test(raw.contentType)
+      ? raw.contentType.slice(0, 100)
+      : '';
+  const suffix =
+    typeof raw.suffix === 'string' && /^[a-z0-9]{1,8}$/i.test(raw.suffix)
+      ? raw.suffix.toLowerCase()
+      : undefined;
+  return {
+    id,
+    title: asText(raw.title, 500),
+    artist: asText(raw.artist, 500),
+    album: asText(raw.album, 500),
+    durationMs: clampInt(raw.durationMs, 0, 0, 24 * 60 * 60 * 1000),
+    streamUrl,
+    ...(transcodeUrl ? { transcodeUrl } : {}),
+    ...(coverUrl ? { coverUrl } : {}),
+    ...(contentType ? { contentType } : {}),
+    ...(suffix ? { suffix } : {}),
+  };
+}
+
+function asCastStartOptions(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('cast options missing');
+  }
+  const deviceId = asText(raw.deviceId, 512);
+  if (!deviceId) throw new Error('cast device id missing');
+  if (!Array.isArray(raw.items) || raw.items.length === 0) throw new Error('cast queue is empty');
+  if (raw.items.length > 1000) throw new Error('cast queue is too long');
+  const items = raw.items.map(asCastItem);
+  const index = clampInt(raw.index, 0, 0, items.length - 1);
+  const positionMs = clampInt(raw.positionMs, 0, 0, 24 * 60 * 60 * 1000);
+  const repeat = raw.repeat === 'all' || raw.repeat === 'one' ? raw.repeat : 'off';
+  const relayPort = clampInt(raw.relayPort, 0, 0, 65535);
+  return { deviceId, items, index, positionMs, repeat, relayPort };
+}
+
+function asCastControlOptions(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('cast control missing');
+  }
+  const action = String(raw.action || '');
+  if (!CAST_ACTIONS.has(action)) throw new Error('invalid cast action');
+  if (action === 'repeat') {
+    const repeat = raw.value === 'all' || raw.value === 'one' ? raw.value : 'off';
+    return { action, repeat };
+  }
+  if (action === 'seek' || action === 'volume' || action === 'skipTo') {
+    const value = Number(raw.value);
+    if (!Number.isFinite(value)) throw new Error('cast value must be a number');
+    const max = action === 'seek' ? 24 * 60 * 60 * 1000 : action === 'volume' ? 100 : 999;
+    return { action, value: clampInt(value, 0, 0, max) };
+  }
+  return { action };
+}
 
 function asId(value) {
   if (typeof value !== 'string' || !ID_RE.test(value)) throw new Error('invalid id');

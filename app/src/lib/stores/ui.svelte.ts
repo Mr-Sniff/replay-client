@@ -197,6 +197,7 @@ class UiStore {
         previous.kind === 'tab' && next.kind === 'tab' ? 'tab' : 'back';
       this.route = next;
       this.nowOpen = Boolean(state?.now);
+      this.closingNow = false;
       if (next.kind === 'tab') this.tab = next.tab;
       this.depth = Math.max(0, this.depth - 1);
     });
@@ -312,11 +313,22 @@ class UiStore {
     return tab;
   }
 
+  /** A history.back() for Now playing is in flight (popstate hasn't arrived yet). */
+  private closingNow = false;
+
   closeNow(): void {
-    if (!this.nowOpen) return;
+    if (!this.nowOpen || this.closingNow) return;
     const state = window.history.state as HistoryState | null;
-    if (state?.now) window.history.back();
-    else this.nowOpen = false;
+    if (state?.now) {
+      // history.back() is asynchronous and nowOpen only flips on popstate: a second close in that
+      // window (Escape + the close button, a double tap) would pop one entry too many and later
+      // close Now playing again out of nowhere.
+      this.closingNow = true;
+      setTimeout(() => (this.closingNow = false), 600);
+      window.history.back();
+    } else {
+      this.nowOpen = false;
+    }
   }
 }
 

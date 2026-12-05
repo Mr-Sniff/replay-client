@@ -6,6 +6,7 @@
   import { downloads, downloadCover } from '../stores/downloads.svelte';
   import { toast } from '../stores/toast.svelte';
   import { devicesSheet } from '../stores/devices-sheet.svelte';
+  import { castSheet } from '../stores/cast-sheet.svelte';
   import { friendlyError } from '../api/subsonic';
   import { coverArt } from '../api/art';
   import { clock } from '../format';
@@ -155,6 +156,17 @@
         <Icon name="moon" size={13} />
         {sleep.waitingForSongEnd ? 'after song' : clock(sleepLeft)}
       </span>
+    {/if}
+    {#if current && player.state.castAvailable !== false}
+      <button
+        class="iconbtn dp-btn"
+        class:on={player.state.cast?.active}
+        aria-label="Play on"
+        title={player.state.cast?.active ? `Playing on ${player.state.cast.deviceName}` : 'Play on'}
+        onclick={() => castSheet.show()}
+      >
+        <Icon name="cast" size={18} />
+      </button>
     {/if}
     <button class="iconbtn dp-btn" aria-label="Devices" title="Devices" onclick={() => devicesSheet.show()}>
       <Icon name="devices" size={18} />

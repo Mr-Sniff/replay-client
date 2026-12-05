@@ -15,7 +15,7 @@
   let busy = $state('');
 
   const cast = $derived(player.state.cast);
-  const thisLabel = $derived(isDesktop ? 'This device' : 'This phone');
+  const thisLabel = $derived(isDesktop ? 'This computer' : 'This phone');
 
   $effect(() => {
     if (!castSheet.open) return;
@@ -137,7 +137,8 @@
     {/if}
 
     <p class="cast-note">
-      Your phone relays the audio, so the TV never needs to reach your music server.
+      {isDesktop ? 'This computer' : 'Your phone'} relays the audio, so the TV never needs to reach
+      your music server.
     </p>
   </div>
 </Sheet>

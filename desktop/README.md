@@ -1,14 +1,20 @@
 # Replay Player — desktop shell
 
 Electron wrapper for the same Svelte app that runs in the browser and on Android (`../app`).
-Windows and Linux. The renderer is untouched: this folder only adds a native window, a real
-`app://` origin, durable stores, downloads served from disk, Replay uploads without CORS, a tray
-icon and media keys.
+Windows and Linux. This folder adds a native window, a real `app://` origin, durable stores,
+downloads served from disk, Replay uploads without CORS, a tray icon, media keys and the LAN relay
+that Chromecast/DLNA casting needs. The Svelte UI is shared with the browser and Android builds.
 
 ```
 desktop/
 ├── main.js               # Electron main process (window, schemes, downloads, stores, tray, IPC)
 ├── preload.js            # window.replayDesktop bridge (contextIsolation, sandbox, no Node)
+├── cast/
+│   ├── service.js        # active cast session, status events
+│   ├── relay.js          # LAN HTTP relay (downloads + Range proxy)
+│   ├── discovery.js      # mDNS Chromecast + SSDP DLNA discovery
+│   ├── chromecast.js     # CASTV2 default media receiver session
+│   └── dlna.js           # UPnP AVTransport/RenderingControl session
 ├── scripts/
 │   ├── dev.mjs           # waits for Vite, then launches Electron with REPLAY_DEV_URL
 │   ├── copy-web.mjs      # copies ../app/dist → ./web
@@ -87,6 +93,7 @@ Inside it:
 | ----------------------- | --------------------------------------------------------------------- |
 | `window.json`           | window size/position/maximized                                        |
 | `desktop-settings.json` | `{ "closeToTray": boolean }`                                          |
+| `store/rp.settings.v1.json` | renderer settings, including the cast relay port                  |
 | `secrets.json`          | Replay token etc. safeStorage-encrypted; plain but `0600` without a keyring |
 | `store/<key>.json`      | `${key}` from `kvSet` (atomic writes)                                 |
 | `store/plays.ndjson`    | play records, append-only with automatic compaction (>20 % stale)     |
@@ -124,6 +131,26 @@ directories, tied to the persistent `app://replay` origin.
   renaming into place; 150 ms progress throttling; cancel/delete; disk usage via `statfs`.
 - **Stores.** KV files, play records and the download index are written atomically (temp + rename).
 - **Replay.** `postEvents` runs in main, so Navidrome/Replay CORS never matters.
+- **Casting.** The "Play on" sheet finds Chromecasts (`_googlecast._tcp.local` mDNS) and DLNA
+  renderers (SSDP), then the main process starts a small HTTP relay on the LAN IPv4 of the active
+  Wi-Fi/Ethernet interface (Tailscale, link-local and virtual bridge addresses are skipped).
+  `/track/<id>` serves a downloaded file from `userData/library` with Range support, or proxies the
+  track's stream URL (also with Range forwarding); `/cover/<id>` does the same for artwork. The
+  renderer passes `streamUrl`, an MP3 320 `transcodeUrl`, `contentType` and `coverUrl`, so the relay
+  can pick a codec the renderer understands: Chromecast takes FLAC/MP3/AAC/OGG/Opus/WAV, a DLNA
+  device is checked against its `ConnectionManager` sink `protocolInfo` first. Only the random path
+  token is reachable. Chromecast control uses CASTV2 with the default media receiver; DLNA uses
+  AVTransport/RenderingControl SOAP. Position comes from a 1 s poll (plus `MEDIA_STATUS` on
+  Chromecast), and the queue auto-advances at track end. Stopping the cast resumes local playback at
+  the cast position; crossfade is disabled while casting.
+
+  **Firewall.** On Windows the first cast asks whether the app may use private networks — allow it.
+  On Linux, a firewall (ufw/firewalld) must allow the relay port (or the ephemeral range, usually
+  32768–60999), plus the inbound replies for mDNS/SSDP (5353/udp and 1900/udp). The relay picks a random free port by default; set
+  **Settings → Desktop → Cast relay port** to a fixed port (e.g. `47831`) when the firewall only
+  allows one range. The setting is stored in `store/rp.settings.v1.json` (`castRelayPort`, `0` =
+  random). Chromecast also needs the PC and the TV on the same VLAN/subnet; some routers block
+  multicast between Wi-Fi and Ethernet (IGMP snooping).
 
 ## `window.replayDesktop` API
 
@@ -178,6 +205,21 @@ Stored records round-trip exactly as given, so EVENTS.md v2 records can be appen
 | `secretsInfo()` | `{ encrypted }` |
 | `postEvents({ server, token, body })` | `{ status, json }` — POSTs `{server}/api/events` with `Authorization: Bearer` |
 | `healthz(server)` | `{ status, ok }` — a 404 means “POST anyway”, same as the web implementation |
+
+### Casting
+
+| Method | Returns |
+| ------ | ------- |
+| `castDiscoverStart()` | `{ devices, scanning }` (max 15 s; devices also stream through `onCastDevices`) |
+| `castDiscoverStop()` | `true` |
+| `onCastDevices(cb)` | unsubscribe; payload `{ devices: [{ id, name, type: "chromecast" \| "dlna", model? }], scanning }` |
+| `castStart({ deviceId, items, index, positionMs, repeat?, relayPort? })` | initial `CastStatus` |
+| `castControl({ action, value? })` | updated `CastStatus`; action is `play \| pause \| seek \| next \| previous \| skipTo \| repeat \| stop \| volume` |
+| `onCastStatus(cb)` | unsubscribe; payload `{ active, deviceName, type, playing, positionMs, durationMs, index, volume, ended? }` |
+
+`items` are `{ id, title, artist, album, durationMs, streamUrl, transcodeUrl?, coverUrl?, contentType?, suffix? }`.
+The main process rewrites every URL behind the LAN relay token, so the renderer never has to expose
+Navidrome or Tailscale to the TV.
 
 ## Next: renderer integration
 

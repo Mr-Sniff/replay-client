@@ -16,6 +16,10 @@
     "dist:win": "npm run icon && npm run build:web && electron-builder --win zip --x64",
     "dist:linux-tar": "npm run icon && npm run build:web && electron-builder --linux tar.gz -c.artifactName='replay-player-linux-x64.${ext}'"
   },
+  "dependencies": {
+    "castv2-client": "1.2.0",
+    "multicast-dns": "7.2.5"
+  },
   "devDependencies": {
     "electron": "33.2.1",
     "electron-builder": "25.1.8"
@@ -33,6 +37,8 @@
       "main.js",
       "preload.js",
       "package.json",
+      "cast/**/*",
+      "node_modules/**/*",
       "web/**/*"
     ],
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",

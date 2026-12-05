@@ -1106,6 +1106,17 @@
                   oninput={setVolume}
                 />
               </span>
+              {#if player.state.castAvailable !== false}
+                <button
+                  class="iconbtn soft"
+                  class:on={cast?.active}
+                  aria-label="Play on"
+                  title={cast?.active ? `Playing on ${cast.deviceName}` : 'Play on'}
+                  onclick={() => castSheet.show()}
+                >
+                  <Icon name="cast" size={18} />
+                </button>
+              {/if}
               {#if sleepActive}{@render npSleepPill()}{/if}
             </div>
           {/if}
