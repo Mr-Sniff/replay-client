@@ -15,10 +15,42 @@ import { diagLog } from '../diag';
 /* ---------- tracking (format = ../../../../../replay-tracker/EVENTS.md) ---------- */
 
 export type ReasonStart = 'trackdone' | 'fwdbtn' | 'backbtn' | 'clickrow' | 'appload' | 'remote' | 'unknown';
-export type ReasonEnd = 'trackdone' | 'fwdbtn' | 'backbtn' | 'endplay' | 'pause-timeout' | 'appclose' | 'unknown';
+export type ReasonEnd = 'trackdone' | 'fwdbtn' | 'backbtn' | 'endplay' | 'pause-timeout' | 'appclose' | 'sleeptimer' | 'unknown';
 
-/** One play, exactly the EVENTS.md v1 record plus local-only fields prefixed with "local". */
+/** What started a queue (EVENTS.md v2 `context`). */
+export type PlayContextType =
+  | 'album'
+  | 'playlist'
+  | 'artist'
+  | 'search'
+  | 'queue'
+  | 'radio'
+  | 'library'
+  | 'home'
+  | 'unknown';
+
+export interface PlayContext {
+  type: PlayContextType;
+  id?: string;
+  name?: string;
+}
+
+export interface DeviceInfo {
+  id: string;
+  kind: 'phone' | 'tablet' | 'desktop' | 'laptop' | 'car' | 'tv' | 'watch' | 'other';
+  model?: string;
+  os?: string;
+  appVersion?: string;
+}
+
+export interface PlayOutput {
+  type: 'speaker' | 'wired' | 'bluetooth' | 'usb' | 'cast' | 'car' | 'other';
+  name?: string;
+}
+
+/** One play, the EVENTS.md v2 record plus local-only fields prefixed with "local". */
 export interface PlayEvent {
+  v?: 1 | 2;                  // 2 when the v2 fields are present; missing means 1
   id: string;                 // ULID made on the device
   device: string;             // from configure().deviceName, default Build.MODEL
   source: 'player-android' | 'player-desktop' | 'player-web';
@@ -31,17 +63,48 @@ export interface PlayEvent {
   seeks: number;
   offline: boolean;           // no validated network connection when the play started or ended
   shuffle: boolean;
+  deviceInfo?: DeviceInfo;
+  tzOffsetMin?: number;
+  startPositionMs?: number;
+  endPositionMs?: number;
+  seekMs?: { fwd: number; back: number };
+  context?: PlayContext;
+  queuePosition?: number;
+  repeat?: 'off' | 'all' | 'one';
+  network?: 'wifi' | 'cellular' | 'ethernet' | 'none';
+  output?: PlayOutput;
+  stallMs?: number;
+  format?: { codec?: string; bitrateKbps?: number; transcoded?: boolean };
+  foregroundMs?: number;
+  screenOffMs?: number;
+  lyricsMs?: number;
+  speed?: number;
+  crossfadeMs?: number;
+  starred?: boolean;          // starred (true) or unstarred (false) during this play
+  rating?: number;            // rating set during this play
   track: {
     title: string;
     artist: string;
     album: string;
     durationMs: number;
     navidromeId: string;
+    albumId?: string;
+    artistId?: string;
+    trackNumber?: number;
   };
   /* local-only, not sent to Replay */
   localFromDownload: boolean; // played from a downloaded file
   localScrobbled: boolean;    // Navidrome scrobble (submission=true) was accepted
-  localSynced: boolean;       // uploaded to Replay (always false until the Replay integration exists)
+  localSynced: boolean;       // uploaded to Replay as accepted/duplicate
+  localUploadError?: string;  // Replay rejected the record; only retried from Diagnostics
+}
+
+/** Status of the Replay upload queue (Settings and Diagnostics). */
+export interface SyncStatus {
+  lastSyncAt: string | null;  // ISO UTC of the last successful upload
+  waiting: number;            // closed records not uploaded yet
+  rejected: number;           // records Replay refused, waiting for "Retry rejected"
+  lastError: string | null;   // last upload/health error, null after a successful sync
 }
 
 /* ---------- queue and playback ---------- */
@@ -53,14 +116,19 @@ export interface TrackItem {
   album: string;
   albumId?: string;
   artistId?: string;
+  trackNumber?: number;       // position on the album (EVENTS.md v2)
   durationMs: number;
   coverUrl?: string;          // full getCoverArt URL incl. auth (used for notification artwork)
   streamUrl: string;          // full stream.view URL incl. auth and transcoding params
   downloadUrl?: string;       // full download.view URL (original file), used by download()
   suffix?: string;            // original file extension, e.g. "flac"
+  bitrateKbps?: number;       // original bit rate, or the requested transcode bit rate
+  transcoded?: boolean;       // this stream URL asks Navidrome for a transcode
   replayGainTrack?: number;   // dB, from OpenSubsonic replayGain.trackGain
   replayGainAlbum?: number;   // dB, from OpenSubsonic replayGain.albumGain
   starred?: boolean;
+  /** What started the queue; stamped on every item by setQueue/addNext/addToQueue. */
+  context?: PlayContext;
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';
@@ -220,7 +288,7 @@ export interface ReplayPlayerPlugin {
   configure(config: PlayerConfig): Promise<void>;
 
   /** Replace the queue and start playing items[startIndex]. reason is recorded as reasonStart. */
-  setQueue(opts: { items: TrackItem[]; startIndex: number; startPositionMs?: number; shuffle?: boolean; reason?: ReasonStart }): Promise<void>;
+  setQueue(opts: { items: TrackItem[]; startIndex: number; startPositionMs?: number; shuffle?: boolean; reason?: ReasonStart; context?: PlayContext }): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
   toggle(): Promise<void>;
@@ -228,8 +296,8 @@ export interface ReplayPlayerPlugin {
   previous(): Promise<void>;                      // restarts the song if position > 3 s, else previous item; backbtn
   seekTo(opts: { positionMs: number }): Promise<void>;
   skipTo(opts: { index: number }): Promise<void>; // tap in queue: reasonEnd fwdbtn, reasonStart clickrow
-  addNext(opts: { items: TrackItem[] }): Promise<void>;
-  addToQueue(opts: { items: TrackItem[] }): Promise<void>;
+  addNext(opts: { items: TrackItem[]; context?: PlayContext }): Promise<void>;
+  addToQueue(opts: { items: TrackItem[]; context?: PlayContext }): Promise<void>;
   removeAt(opts: { index: number }): Promise<void>;
   move(opts: { from: number; to: number }): Promise<void>;
   clearQueue(): Promise<void>;                    // ends the current play with endplay
@@ -253,6 +321,24 @@ export interface ReplayPlayerPlugin {
   clearPlays(): Promise<void>;
   /** Pending Navidrome scrobbles that failed and will be retried when online. */
   getScrobbleQueue(): Promise<{ pending: number }>;
+
+  /** Lyrics tab / full-screen lyrics opened or closed; counted while playing. */
+  setLyricsVisible(opts: { visible: boolean }): Promise<void>;
+  /** Star/rating action from the UI; updates the open record when it is that song. */
+  noteRating(opts: { songId: string; starred?: boolean; rating?: number }): Promise<void>;
+
+  /** Replay server + device token + hardware-name privacy switches. */
+  setReplayConfig(opts: {
+    server: string;
+    token: string;
+    sendOutputNames: boolean;
+    sendModel: boolean;
+  }): Promise<void>;
+  /** Upload waiting records now; resolves with the status after the attempt. */
+  syncNow(): Promise<SyncStatus>;
+  getSyncStatus(): Promise<SyncStatus>;
+  /** Clear rejection marks and upload those records again. */
+  retryRejected(): Promise<SyncStatus>;
 
   download(opts: { items: TrackItem[]; group: DownloadGroup }): Promise<void>;
   getDownloads(): Promise<{ tracks: DownloadedTrack[]; usedBytes: number; freeBytes: number }>;
@@ -282,6 +368,8 @@ export interface ReplayPlayerPlugin {
   /** 'downloads': progress or status change of a download. */
   addListener(event: 'downloads', fn: (d: { track: DownloadedTrack }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'network', fn: (n: NetworkState) => void): Promise<PluginListenerHandle>;
+  /** 'sync': Replay upload status changed (counts, last error, last sync). */
+  addListener(event: 'sync', fn: (s: SyncStatus) => void): Promise<PluginListenerHandle>;
 
   /** Native diagnostics ring buffer (last 300 lines, newest last). */
   getDiagnostics(): Promise<{ lines: string[] }>;
@@ -312,7 +400,9 @@ const LOGGED_METHODS = new Set<string>([
   'configure', 'setQueue', 'play', 'pause', 'toggle', 'next', 'previous', 'seekTo', 'skipTo',
   'addNext', 'addToQueue', 'removeAt', 'move', 'clearQueue', 'setShuffle', 'setRepeat',
   'setSpeed', 'setSleepTimer', 'extendSleepTimer', 'cancelSleepTimer',
-  'getState', 'getQueue', 'getPlays', 'deletePlay', 'clearPlays', 'getScrobbleQueue', 'download',
+  'getState', 'getQueue', 'getPlays', 'deletePlay', 'clearPlays', 'getScrobbleQueue',
+  'setLyricsVisible', 'noteRating', 'setReplayConfig', 'syncNow', 'getSyncStatus', 'retryRejected',
+  'download',
   'getDownloads', 'deleteDownloads', 'deleteAllDownloads', 'setDownloadSettings',
   'getDownloadSettings', 'getNetwork', 'getImageColors', 'setVisualizer', 'addListener',
   'getDiagnostics', 'clearDiagnostics', 'getEnergyStats', 'resetEnergyStats', 'reportEnergy',

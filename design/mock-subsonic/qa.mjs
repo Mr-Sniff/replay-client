@@ -332,7 +332,8 @@ try {
 
   await check('album add to queue shows exactly one toast', async () => {
     await noToasts();
-    await page.click('button[aria-label="Add album to queue"]');
+    await page.click('button[aria-label="Album actions"]');
+    await page.click('.sheet-wrap.open .menu-actions button:has-text("Add to queue")');
     await settle(600);
     const toasts = await toastTexts();
     assert(toasts.length === 1, `album queue showed ${toasts.length} toasts: ${toasts.join(' | ')}`);
@@ -1072,6 +1073,128 @@ try {
     await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
   });
 
+  /* ---------------- Replay upload ---------------- */
+  await check('replay receives a v2 record after a skip', async () => {
+    // Configure the Replay server and device token.
+    await page.fill('#replay-server', SERVER);
+    await page.locator('#replay-server').blur();
+    await page.fill('#replay-token', 'test-token');
+    await page.locator('#replay-token').blur();
+    await settle(500);
+
+    // Play a track, then skip to close its record.
+    await page.click('button[aria-label="Back"]');
+    await settle(300);
+    await page.click(tab('Library'));
+    await page.click(segment('Tracks'));
+    await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.track-hit').first().click();
+    await settle(1200);
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Next track"]');
+    await settle(900);
+    await page.click('button[aria-label="Close now playing"]');
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+
+    // Back in Settings, sync and wait until nothing is left waiting.
+    await page.click(tab('Home'));
+    await page.click('button[aria-label="Settings"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForFunction(
+      () => {
+        const button = document.querySelector('button.replay-sync');
+        return Boolean(button && !button.disabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await page.click('button.replay-sync');
+    await settle(1200);
+    if (((await page.locator('.replay-waiting').textContent()) ?? '').trim() !== '0') {
+      await page.click('button.replay-sync');
+    }
+    await page.waitForFunction(
+      () => document.querySelector('.replay-waiting')?.textContent?.trim() === '0',
+      null,
+      { timeout: 15000 },
+    );
+
+    const response = await fetch(`${SERVER}/api/events`, {
+      headers: { Authorization: 'Bearer test-token' },
+    });
+    assert(response.ok, `mock event sink returned ${response.status}`);
+    const body = await response.json();
+    const records = (body.events || []).filter(
+      (event) => event.v === 2 && event.end && event.track && event.track.title,
+    );
+    assert(records.length > 0, 'the mock received no closed v2 record');
+    const record = records[records.length - 1];
+    assert(record.deviceInfo?.id, 'record has no deviceInfo.id');
+    assert(record.context?.type, 'record has no context.type');
+    assert(record.context.type === 'library', `context.type is ${record.context.type}`);
+    assert(typeof record.endPositionMs === 'number', 'record has no endPositionMs');
+  });
+
+  await check('replay wrong token shows an error and keeps records waiting', async () => {
+    await page.fill('#replay-token', 'wrong-token');
+    await page.locator('#replay-token').blur();
+    await settle(400);
+
+    // Make one more closed record while the token is wrong.
+    await page.click('button[aria-label="Back"]');
+    await settle(300);
+    await page.click(tab('Library'));
+    await page.click(segment('Tracks'));
+    await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.track-hit').nth(1).click();
+    await settle(1200);
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Next track"]');
+    await settle(900);
+    await page.click('button[aria-label="Close now playing"]');
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+
+    await page.click(tab('Home'));
+    await page.click('button[aria-label="Settings"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForFunction(
+      () => {
+        const button = document.querySelector('button.replay-sync');
+        return Boolean(button && !button.disabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await page.click('button.replay-sync');
+    await page.locator('.replay-error').first().waitFor({ state: 'visible', timeout: 15000 });
+    const waiting = Number(((await page.locator('.replay-waiting').textContent()) ?? '').trim());
+    assert(waiting >= 1, `waiting records is ${waiting}, expected at least 1`);
+
+    // Restore the right token and let the waiting record through.
+    await page.fill('#replay-token', 'test-token');
+    await page.locator('#replay-token').blur();
+    await page.waitForFunction(
+      () => {
+        const button = document.querySelector('button.replay-sync');
+        return Boolean(button && !button.disabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await page.click('button.replay-sync');
+    await settle(1200);
+    if (((await page.locator('.replay-waiting').textContent()) ?? '').trim() !== '0') {
+      await page.click('button.replay-sync');
+    }
+    await page.waitForFunction(
+      () => document.querySelector('.replay-waiting')?.textContent?.trim() === '0',
+      null,
+      { timeout: 15000 },
+    );
+  });
+
   /* ---------------- download manager ---------------- */
   await check('download manager opens with a storage summary', async () => {
     await page.click('button[aria-label="Manage downloads"]');
@@ -1096,7 +1219,8 @@ try {
     await page.click(segment('Albums'));
     await page.locator('button.gcard[aria-label^="Low Tide by"]').click();
     await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
-    await page.click('button[aria-label="Download album"]');
+    await page.click('button[aria-label="Album actions"]');
+    await page.click('.sheet-wrap.open .menu-actions button:has-text("Download")');
     await settle(400);
     await page.click('button[aria-label="Back"]');
     await settle(350);

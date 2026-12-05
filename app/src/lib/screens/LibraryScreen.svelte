@@ -313,7 +313,7 @@
   function playTrack(index: number): void {
     // trackRows is sorted by the active sort option; the visible row's index does not map onto
     // the server-order `tracks` array.
-    void playSongs(trackRows.map((row) => row.item), index);
+    void playSongs(trackRows.map((row) => row.item), index, { context: { type: 'library' } });
   }
 </script>
 

@@ -29,6 +29,14 @@ export interface Settings {
   crossfadeSkipAlbums: boolean;
   /** Default for the sleep timer's "Finish the current song" toggle. */
   sleepFinishSong: boolean;
+  /** Replay server address, e.g. "http://host:30045" (no trailing slash). */
+  replayServer: string;
+  /** Device token from Replay's Admin tab. Never logged. */
+  replayToken: string;
+  /** Send hardware output names (Bluetooth/cast) with play records. */
+  replaySendOutputNames: boolean;
+  /** Send the device model with play records. */
+  replaySendModel: boolean;
 }
 
 export function defaultSettings(): Settings {
@@ -49,6 +57,10 @@ export function defaultSettings(): Settings {
     crossfadeSeconds: 0,
     crossfadeSkipAlbums: true,
     sleepFinishSong: false,
+    replayServer: '',
+    replayToken: '',
+    replaySendOutputNames: true,
+    replaySendModel: true,
   };
 }
 

@@ -4,6 +4,9 @@ import { ReplayPlayer } from './native/player';
 import { auth } from './stores/auth.svelte';
 import { settings } from './stores/settings.svelte';
 
+/** Last Replay upload config pushed to the player; only a real change triggers a sync. */
+let pushedReplayConfig = '';
+
 export async function applyPlayerConfig(): Promise<void> {
   const session = auth.session;
   if (!session) return;
@@ -28,4 +31,14 @@ export async function applyPlayerConfig(): Promise<void> {
     wifiOnly: s.wifiOnly,
     limitBytes: s.limitBytes,
   });
+  const replayKey = [s.replayServer, s.replayToken, s.replaySendOutputNames, s.replaySendModel].join('\n');
+  if (replayKey !== pushedReplayConfig) {
+    pushedReplayConfig = replayKey;
+    await ReplayPlayer.setReplayConfig({
+      server: s.replayServer,
+      token: s.replayToken,
+      sendOutputNames: s.replaySendOutputNames,
+      sendModel: s.replaySendModel,
+    });
+  }
 }

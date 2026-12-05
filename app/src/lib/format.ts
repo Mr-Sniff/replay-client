@@ -107,6 +107,7 @@ export const END_WORDS: Record<ReasonEnd, string> = {
   endplay: 'queue ended',
   'pause-timeout': 'paused 30 min',
   appclose: 'app closed',
+  sleeptimer: 'sleep timer',
   unknown: 'unknown',
 };
 

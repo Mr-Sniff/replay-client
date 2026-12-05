@@ -180,6 +180,11 @@ object EnergyStats {
 
     fun setScreenOn(value: Boolean) = transition { screenOn = value }
 
+    /** Read-only state for the tracker's foregroundMs/screenOffMs accounting. */
+    fun isForegroundNow(): Boolean = synchronized(lock) { foreground }
+
+    fun isScreenOnNow(): Boolean = synchronized(lock) { screenOn }
+
     fun setPlaying(value: Boolean, local: Boolean) {
         synchronized(lock) {
             if (playing == value && localPlay == local) return

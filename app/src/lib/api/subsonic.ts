@@ -522,6 +522,7 @@ export class Subsonic {
 
   toTrackItem(song: Song, choice: TranscodeFormat = 'original'): TrackItem {
     const coverId = song.coverArt ?? song.albumId ?? song.id;
+    const params = transcodeParams(choice);
     const item: TrackItem = {
       id: song.id,
       title: song.title || 'Untitled',
@@ -529,9 +530,17 @@ export class Subsonic {
       album: song.album ?? '',
       durationMs: Math.round((song.duration ?? 0) * 1000),
       streamUrl: this.stream(song.id, choice),
-      suffix: song.suffix,
+      suffix: params.format ?? song.suffix,
       starred: Boolean(song.starred),
     };
+    if (song.track !== undefined) item.trackNumber = song.track;
+    if (params.maxBitRate) {
+      item.bitrateKbps = params.maxBitRate;
+      item.transcoded = true;
+    } else {
+      if (song.bitRate) item.bitrateKbps = song.bitRate;
+      item.transcoded = false;
+    }
     if (song.albumId) item.albumId = song.albumId;
     if (song.artistId) item.artistId = song.artistId;
     if (coverId) item.coverUrl = this.getCoverArt(coverId, 600);

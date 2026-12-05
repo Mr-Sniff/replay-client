@@ -130,7 +130,10 @@ class PlaybackService : MediaSessionService() {
     private var sleepFadeDurationMs = SLEEP_FADE_MS
 
     private val networkListener: (NetworkState) -> Unit = { state ->
-        if (state.online) scrobbler.retryPending()
+        if (state.online) {
+            scrobbler.retryPending()
+            EventUploader.requestSync(force = true)
+        }
         emitState()
     }
 
@@ -138,6 +141,8 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         instance = this
         EnergyStats.init(this)
+        AudioOutputTracker.init(this)
+        EventUploader.init(this)
 
         NetworkMonitor.init(this)
         db = Db.get(this)
@@ -158,6 +163,8 @@ class PlaybackService : MediaSessionService() {
         scrobbler = Scrobbler(db) { config }
         tracker = PlayTracker(player, db, { config }, scrobbler) { event ->
             event?.let { EventBus.emitPlay(it.toJson()) }
+            // A closed record is the trigger for the debounced Replay upload.
+            if (event?.endMs != null) EventUploader.scheduleAfterClose()
         }
         scrobbler.onScrobbled = { playId -> tracker.onScrobbled(playId) }
         player.addListener(playerListener)
@@ -187,7 +194,10 @@ class PlaybackService : MediaSessionService() {
         NetworkMonitor.addListener(networkListener)
         ServiceHub.attach(this)
         startTickers()
-        if (NetworkMonitor.online) scrobbler.retryPending()
+        if (NetworkMonitor.online) {
+            scrobbler.retryPending()
+            EventUploader.requestSync(force = true)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -220,7 +230,9 @@ class PlaybackService : MediaSessionService() {
             if (sleepWaitingForSongEnd) {
                 main.post {
                     if (sleepWaitingForSongEnd) {
-                        finishSleepWait()
+                        // A user skip while the timer waits for the song end: the play ends
+                        // because of the skip, not because of the sleep timer.
+                        finishSleepWait(stoppedBySleep = false)
                         pause()
                     }
                 }
@@ -270,6 +282,8 @@ class PlaybackService : MediaSessionService() {
                 endReason = endReason,
                 fromDownload = isDownloaded(mediaItem),
                 durationMs = track.durationMs,
+                startPositionMs = 0L,
+                queuePosition = playOrderPosition(player.currentMediaItemIndex),
             )
             lastTrack = track
             // While playing, the local/stream split changes with the item: keep the battery
@@ -301,6 +315,7 @@ class PlaybackService : MediaSessionService() {
                 if (crossfading && (!player.playWhenReady || player.playbackState == Player.STATE_IDLE)) {
                     cancelCrossfade()
                 }
+                tracker.setBuffering(false)
                 tracker.onPlayingStopped()
                 saveSession()
             }
@@ -322,6 +337,9 @@ class PlaybackService : MediaSessionService() {
             ) {
                 finishSleepWait()
             }
+            tracker.setBuffering(
+                playWhenReady && player.playbackState == Player.STATE_BUFFERING
+            )
             emitState()
         }
 
@@ -329,6 +347,9 @@ class PlaybackService : MediaSessionService() {
             DiagLog.log(
                 "playbackState=${playbackStateName(playbackState)} " +
                     "mediaItemCount=${player.mediaItemCount} index=${player.currentMediaItemIndex}"
+            )
+            tracker.setBuffering(
+                player.playWhenReady && playbackState == Player.STATE_BUFFERING
             )
             when (playbackState) {
                 Player.STATE_READY -> lastError = null
@@ -361,7 +382,7 @@ class PlaybackService : MediaSessionService() {
                 return
             }
             if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex) return
-            tracker.onSeek()
+            tracker.onSeek(oldPosition.positionMs, newPosition.positionMs)
             scheduleSessionSave()
             emitState()
         }
@@ -412,6 +433,7 @@ class PlaybackService : MediaSessionService() {
         startPositionMs: Long,
         shuffle: Boolean?,
         reason: ReasonStart,
+        context: PlayContext? = null,
     ) {
         pendingStartReason = null
         pendingEndReason = null
@@ -421,16 +443,17 @@ class PlaybackService : MediaSessionService() {
         sessionRestored = false
         sessionTracks = emptyList()
         cancelCrossfade()
+        val tracks = stampContext(items, context)
         try {
             tracker.close(ReasonEnd.FWDBTN)
-            if (items.isEmpty()) {
+            if (tracks.isEmpty()) {
                 player.stop()
                 player.clearMediaItems()
                 lastTrack = null
                 lastMediaIndex = -1
                 PlaybackSessionStore.clear(this, sync = true)
             } else {
-                val mediaItems = items.map { buildMediaItem(it) }
+                val mediaItems = tracks.map { buildMediaItem(it) }
                 val index = startIndex.coerceIn(0, mediaItems.lastIndex)
                 suppressTransition = true
                 if (shuffle != null) player.shuffleModeEnabled = shuffle
@@ -449,15 +472,17 @@ class PlaybackService : MediaSessionService() {
                     )
                 }
                 tracker.start(
-                    track = items[index],
+                    track = tracks[index],
                     startReason = reason,
                     endReason = null,
                     fromDownload = isDownloaded(mediaItems[index]),
-                    durationMs = items[index].durationMs,
+                    durationMs = tracks[index].durationMs,
+                    startPositionMs = startPositionMs,
+                    queuePosition = playOrderPosition(player.currentMediaItemIndex),
                 )
-                lastTrack = items[index]
+                lastTrack = tracks[index]
                 lastMediaIndex = player.currentMediaItemIndex
-                applyReplayGain(items[index])
+                applyReplayGain(tracks[index])
                 player.prepare()
                 player.playWhenReady = true
             }
@@ -618,10 +643,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    fun addNext(items: List<TrackItem>) {
+    fun addNext(items: List<TrackItem>, context: PlayContext? = null) {
         if (items.isEmpty()) return
         sessionRestored = false
-        val mediaItems = items.map { buildMediaItem(it) }
+        val tracks = stampContext(items, context)
+        val mediaItems = tracks.map { buildMediaItem(it) }
         val count = player.mediaItemCount
         val shuffled = player.shuffleModeEnabled
         val oldOrder = playOrderIndices().toList()
@@ -652,13 +678,14 @@ class PlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    fun addToQueue(items: List<TrackItem>) {
+    fun addToQueue(items: List<TrackItem>, context: PlayContext? = null) {
         if (items.isEmpty()) return
         sessionRestored = false
+        val tracks = stampContext(items, context)
         val count = player.mediaItemCount
         val shuffled = player.shuffleModeEnabled
         val oldOrder = playOrderIndices().toList()
-        player.addMediaItems(items.map { buildMediaItem(it) })
+        player.addMediaItems(tracks.map { buildMediaItem(it) })
         if (shuffled && count > 0) {
             // Match the web fallback: appended tracks join the end of the play order.
             val order = oldOrder + (count until count + items.size)
@@ -892,18 +919,27 @@ class PlaybackService : MediaSessionService() {
         }
         sleepEndsAtMs = null
         sleepFinishSong = false
-        // Same path as a user pause: PlayTracker records the pause (and the 30 min timeout).
+        // A play stopped by the sleep timer ends with "sleeptimer" at the pause moment. A later
+        // resume from the notification/lock screen starts a new record as "remote".
+        tracker.close(ReasonEnd.SLEEPTIMER)
+        tracker.resumeReason = ReasonStart.REMOTE
+        // Same path as a user pause: PlayTracker no longer has an open record to record.
         pause()
         stopSleepFade(true)
         emitState()
     }
 
-    private fun finishSleepWait() {
+    private fun finishSleepWait(stoppedBySleep: Boolean = true) {
         if (!sleepWaitingForSongEnd) return
         sleepWaitingForSongEnd = false
         sleepFinishSong = false
         sleepEndsAtMs = null
         player.pauseAtEndOfMediaItems = false
+        // The timer stopped playback at the end of the song: that play ends with "sleeptimer".
+        if (stoppedBySleep && tracker.current != null) {
+            tracker.close(ReasonEnd.SLEEPTIMER)
+            tracker.resumeReason = ReasonStart.REMOTE
+        }
         stopSleepFade(true)
         emitState()
     }
@@ -1024,6 +1060,20 @@ class PlaybackService : MediaSessionService() {
         if (tracker.current != null) tracker.close(ReasonEnd.UNKNOWN)
         db.clearPlays()
     }
+
+    /* --------------------------------------------------------------------- */
+    /* EVENTS.md v2 hooks from the UI                                         */
+    /* --------------------------------------------------------------------- */
+
+    fun setLyricsVisible(visible: Boolean) {
+        tracker.lyricsVisible = visible
+    }
+
+    fun noteRating(songId: String, starred: Boolean?, rating: Int?) {
+        tracker.noteRating(songId, starred, rating)
+    }
+
+    fun syncStatusJson(): JSONObject = EventUploader.statusJson(this)
 
     /* --------------------------------------------------------------------- */
     /* Internals                                                              */
@@ -1182,6 +1232,9 @@ class PlaybackService : MediaSessionService() {
         crossfadeTailVolume = baseVolumeNow
 
         // The outgoing play ends because the song finished (the tail plays the rest).
+        tracker.noteCrossfade(
+            remainingWallMs.coerceAtMost((config.crossfadeSeconds * 1000.0).toLong())
+        )
         tracker.creditExtra(remainingWallMs)
         pendingEndReason = ReasonEnd.TRACKDONE
         pendingStartReason = ReasonStart.TRACKDONE
@@ -1415,8 +1468,16 @@ class PlaybackService : MediaSessionService() {
             endReason = null,
             fromDownload = isDownloaded(item),
             durationMs = track.durationMs,
+            startPositionMs = player.currentPosition.coerceAtLeast(0L),
+            queuePosition = playOrderPosition(player.currentMediaItemIndex),
         )
         lastTrack = track
+    }
+
+    /** What started the queue is stamped on every item so reorders keep it. */
+    private fun stampContext(items: List<TrackItem>, context: PlayContext?): List<TrackItem> {
+        if (context == null) return items
+        return items.map { it.copy(context = context) }
     }
 
     private fun currentTrack(): TrackItem? = player.currentMediaItem?.let { trackOf(it) }
@@ -1694,12 +1755,22 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** Period Replay upload while the playback service is alive; failures back off inside. */
+    private val syncTicker = object : Runnable {
+        override fun run() {
+            runCatching { EventUploader.requestSync(force = false) }
+            main.postDelayed(this, 15 * 60_000L)
+        }
+    }
+
     private fun startTickers() {
         main.removeCallbacks(ticker)
         main.removeCallbacks(retryTicker)
+        main.removeCallbacks(syncTicker)
         main.removeCallbacks(crossfadeTicker)
         main.postDelayed(ticker, 1000L)
         main.postDelayed(retryTicker, 180_000L)
+        main.postDelayed(syncTicker, 15 * 60_000L)
         main.postDelayed(crossfadeTicker, 250L)
     }
 
@@ -1724,6 +1795,7 @@ class PlaybackService : MediaSessionService() {
         }
         main.removeCallbacks(ticker)
         main.removeCallbacks(retryTicker)
+        main.removeCallbacks(syncTicker)
         main.removeCallbacks(levelsTicker)
         main.removeCallbacks(crossfadeTicker)
         main.removeCallbacks(sleepFadeTicker)

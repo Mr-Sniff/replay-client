@@ -236,6 +236,7 @@
         items: songs.map((song) => auth.require().toTrackItem(song)),
         startIndex: Math.round(startIndex),
         reason: 'clickrow',
+        context: { type: 'home', id: full.id, name: full.name },
       });
       ui.openNowPlaying();
     } catch (err) {
@@ -250,7 +251,7 @@
       return;
     }
     try {
-      await ReplayPlayer.setQueue({ items, startIndex: 0, reason: 'clickrow' });
+      await ReplayPlayer.setQueue({ items, startIndex: 0, reason: 'clickrow', context: { type: 'library', name: 'Downloads' } });
     } catch (err) {
       toast.error(friendlyError(err));
     }

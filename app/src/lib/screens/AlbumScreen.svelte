@@ -8,7 +8,8 @@
   import { autoDownload } from '../stores/auto-download.svelte';
   import { albumArt } from '../api/art';
   import { humanDuration, plural } from '../format';
-  import { addToQueue, downloadAlbum, playSongs, setAlbumStar, shuffleSongs } from '../play';
+  import { addToQueue, downloadAlbum, playNext, playSongs, setAlbumStar, shuffleSongs } from '../play';
+  import Sheet from '../components/Sheet.svelte';
   import HalftoneHeader from '../components/HalftoneHeader.svelte';
   import Icon from '../components/Icon.svelte';
   import TrackRow from '../components/TrackRow.svelte';
@@ -24,6 +25,13 @@
   const coverUrl = $derived(albumArt(album, 800));
   const starred = $derived(album ? library.isStarred(album.id, Boolean(album.starred)) : false);
   const following = $derived(album ? autoDownload.isFollowing('album', album.id) : false);
+  let actionsOpen = $state(false);
+
+  /** Run an action from the ⋯ sheet, closing the sheet first. */
+  function act(action: () => unknown): void {
+    actionsOpen = false;
+    void action();
+  }
   const totalMs = $derived(songs.reduce((sum, song) => sum + (song.duration ?? 0) * 1000, 0));
 
   $effect(() => {
@@ -135,24 +143,8 @@
           <button class="iconbtn soft" aria-label="Shuffle album" onclick={shufflePlay}>
             <Icon name="shuffle" size={20} />
           </button>
-          <button class="iconbtn soft" aria-label="Add album to queue" onclick={queueAll}>
-            <Icon name="queue" size={20} />
-          </button>
-          <button class="iconbtn soft" aria-label={starred ? 'Unstar album' : 'Star album'} class:on={starred} onclick={toggleStar}>
-            <Icon name={starred ? 'heartFilled' : 'heart'} size={20} />
-          </button>
-          <button
-            class="iconbtn soft"
-            class:on={following}
-            aria-label="Auto-download album"
-            title={following ? 'Auto-download on' : 'Auto-download new songs'}
-            onclick={toggleAutoDownload}
-            disabled={starting}
-          >
-            <Icon name="refresh" size={20} />
-          </button>
-          <button class="iconbtn soft" aria-label="Download album" onclick={download} disabled={starting}>
-            <Icon name="download" size={20} />
+          <button class="iconbtn soft" aria-label="Album actions" onclick={() => (actionsOpen = true)}>
+            <Icon name="more" size={20} />
           </button>
         </div>
       </div>
@@ -178,3 +170,30 @@
     {/if}
   {/if}
 </main>
+
+<Sheet open={actionsOpen} title={album?.name ?? 'Album'} onclose={() => (actionsOpen = false)}>
+  <div class="menu-actions">
+    <button onclick={() => act(() => playNext(album?.song ?? []))} disabled={!album?.song?.length}>
+      <Icon name="queued" /> Play next
+    </button>
+    <button onclick={() => act(queueAll)} disabled={!album?.song?.length}>
+      <Icon name="queue" /> Add to queue
+    </button>
+    <button onclick={() => act(toggleStar)}>
+      <Icon name={starred ? 'heartFilled' : 'heart'} /> {starred ? 'Unstar album' : 'Star album'}
+    </button>
+    <button onclick={() => act(download)} disabled={starting}>
+      <Icon name="download" /> Download
+    </button>
+    <button class:is-in={following} onclick={() => act(toggleAutoDownload)} disabled={starting}>
+      <Icon name="refresh" />
+      <span class="grow">Auto-download</span>
+      <span class="count">{following ? 'On' : 'Off'}</span>
+    </button>
+    {#if album?.artistId}
+      <button onclick={() => act(() => ui.openArtist(album?.artistId ?? ''))}>
+        <Icon name="user" /> Go to artist
+      </button>
+    {/if}
+  </div>
+</Sheet>

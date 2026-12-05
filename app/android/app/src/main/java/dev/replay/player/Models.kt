@@ -31,6 +31,7 @@ enum class ReasonEnd(val wire: String) {
     ENDPLAY("endplay"),
     PAUSE_TIMEOUT("pause-timeout"),
     APPCLOSE("appclose"),
+    SLEEPTIMER("sleeptimer"),
     UNKNOWN("unknown");
 
     companion object {
@@ -45,6 +46,68 @@ fun parseIsoUtc(value: String?): Long? =
     value?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
 
 /* ------------------------------------------------------------------------- */
+/* EVENTS.md v2 building blocks                                                */
+/* ------------------------------------------------------------------------- */
+
+/** What started a queue (EVENTS.md `context`). Stored per TrackItem so reorders keep it. */
+data class PlayContext(
+    val type: String,
+    val id: String? = null,
+    val name: String? = null,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("type", type)
+        if (!id.isNullOrBlank()) put("id", id)
+        if (!name.isNullOrBlank()) put("name", name)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): PlayContext? {
+            if (obj == null) return null
+            val type = obj.optString("type", "").ifBlank { "unknown" }
+            return PlayContext(
+                type = type,
+                id = obj.optString("id", "").takeIf { it.isNotBlank() },
+                name = obj.optString("name", "").takeIf { it.isNotBlank() },
+            )
+        }
+    }
+}
+
+/** Stable device identity sent with every record (EVENTS.md `deviceInfo`). */
+data class DeviceInfo(
+    val id: String,
+    val kind: String,
+    val model: String,
+    val os: String,
+    val appVersion: String,
+) {
+    /** [sendModel] false is the "Send device model" setting: the model key is left out. */
+    fun toJson(sendModel: Boolean = true): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("kind", kind)
+        if (sendModel && model.isNotBlank()) put("model", model)
+        put("os", os)
+        if (appVersion.isNotBlank()) put("appVersion", appVersion)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject?): DeviceInfo? {
+            if (obj == null) return null
+            val id = obj.optString("id", "")
+            if (id.isBlank()) return null
+            return DeviceInfo(
+                id = id,
+                kind = obj.optString("kind", "phone"),
+                model = obj.optString("model", ""),
+                os = obj.optString("os", ""),
+                appVersion = obj.optString("appVersion", ""),
+            )
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* Core models                                                                 */
 /* ------------------------------------------------------------------------- */
 
@@ -55,14 +118,19 @@ data class TrackItem(
     val album: String,
     val albumId: String? = null,
     val artistId: String? = null,
+    val trackNumber: Int? = null,
     val durationMs: Long = 0L,
     val coverUrl: String? = null,
     val streamUrl: String = "",
     val downloadUrl: String? = null,
     val suffix: String? = null,
+    val bitrateKbps: Int? = null,
+    val transcoded: Boolean? = null,
     val replayGainTrack: Double? = null,
     val replayGainAlbum: Double? = null,
     val starred: Boolean? = null,
+    /** What started the queue this item belongs to, from setQueue/addNext/addToQueue. */
+    val context: PlayContext? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -73,12 +141,16 @@ data class TrackItem(
         put("streamUrl", streamUrl)
         if (albumId != null) put("albumId", albumId)
         if (artistId != null) put("artistId", artistId)
+        if (trackNumber != null) put("trackNumber", trackNumber)
         if (coverUrl != null) put("coverUrl", coverUrl)
         if (downloadUrl != null) put("downloadUrl", downloadUrl)
         if (suffix != null) put("suffix", suffix)
+        if (bitrateKbps != null) put("bitrateKbps", bitrateKbps)
+        if (transcoded != null) put("transcoded", transcoded)
         if (replayGainTrack != null) put("replayGainTrack", replayGainTrack)
         if (replayGainAlbum != null) put("replayGainAlbum", replayGainAlbum)
         if (starred != null) put("starred", starred)
+        if (context != null) put("context", context.toJson())
     }
 
     companion object {
@@ -92,6 +164,15 @@ data class TrackItem(
             val starred = if (obj.has("starred") && !obj.isNull("starred")) {
                 obj.optBoolean("starred")
             } else null
+            val bitrate = if (obj.has("bitrateKbps") && !obj.isNull("bitrateKbps")) {
+                obj.optInt("bitrateKbps")
+            } else null
+            val transcoded = if (obj.has("transcoded") && !obj.isNull("transcoded")) {
+                obj.optBoolean("transcoded")
+            } else null
+            val trackNumber = if (obj.has("trackNumber") && !obj.isNull("trackNumber")) {
+                obj.optInt("trackNumber")
+            } else null
             return TrackItem(
                 id = obj.optString("id", ""),
                 title = obj.optString("title", ""),
@@ -99,14 +180,18 @@ data class TrackItem(
                 album = obj.optString("album", ""),
                 albumId = obj.optString("albumId", "").takeIf { it.isNotBlank() },
                 artistId = obj.optString("artistId", "").takeIf { it.isNotBlank() },
+                trackNumber = trackNumber,
                 durationMs = obj.optLong("durationMs", 0L),
                 coverUrl = obj.optString("coverUrl", "").takeIf { it.isNotBlank() },
                 streamUrl = obj.optString("streamUrl", ""),
                 downloadUrl = obj.optString("downloadUrl", "").takeIf { it.isNotBlank() },
                 suffix = obj.optString("suffix", "").takeIf { it.isNotBlank() },
+                bitrateKbps = bitrate,
+                transcoded = transcoded,
                 replayGainTrack = gainTrack,
                 replayGainAlbum = gainAlbum,
                 starred = starred,
+                context = PlayContext.fromJson(obj.optJSONObject("context")),
             )
         }
 
@@ -240,7 +325,7 @@ data class NetworkState(
 }
 
 /* ------------------------------------------------------------------------- */
-/* One play record (EVENTS.md v1 + local fields)                               */
+/* One play record (EVENTS.md v2 + local fields)                               */
 /* ------------------------------------------------------------------------- */
 
 data class PlayEvent(
@@ -265,31 +350,151 @@ data class PlayEvent(
     var localScrobbled: Boolean,
     var localSynced: Boolean,
     var checkpointMs: Long,
+    /* ---- EVENTS.md v2 (v = 1 for rows written before the migration) ---- */
+    val v: Int = 2,
+    val deviceInfo: DeviceInfo? = null,
+    val tzOffsetMin: Int = 0,
+    val startPositionMs: Long = 0L,
+    var endPositionMs: Long? = null,
+    var seekFwdMs: Long = 0L,
+    var seekBackMs: Long = 0L,
+    val context: PlayContext? = null,
+    val queuePosition: Int? = null,
+    var repeat: String = "off",
+    val network: String? = null,
+    var outputType: String? = null,
+    var outputName: String? = null,
+    var stallMs: Long = 0L,
+    val formatCodec: String? = null,
+    val formatBitrateKbps: Int? = null,
+    val formatTranscoded: Boolean? = null,
+    var foregroundMs: Long = 0L,
+    var screenOffMs: Long = 0L,
+    var lyricsMs: Long = 0L,
+    var speed: Double? = null,
+    var crossfadeMs: Long = 0L,
+    var starred: Boolean? = null,
+    var rating: Int? = null,
+    val albumId: String? = null,
+    val artistId: String? = null,
+    val trackNumber: Int? = null,
+    /** Last upload rejection (local only; a non-null value keeps it out of automatic retries). */
+    var uploadError: String? = null,
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("id", id)
-        put("device", device)
-        put("source", source)
-        put("player", player)
-        put("start", isoUtc(startMs))
-        put("end", endMs?.let { isoUtc(it) } ?: JSONObject.NULL)
-        put("msPlayed", msPlayed)
-        put("reasonStart", reasonStart.wire)
-        put("reasonEnd", reasonEnd?.wire ?: JSONObject.NULL)
-        put("seeks", seeks)
-        put("offline", offline)
-        put("shuffle", shuffle)
-        put("track", JSONObject().apply {
-            put("title", title)
-            put("artist", artist)
-            put("album", album)
-            put("durationMs", durationMs)
-            put("navidromeId", navidromeId)
-        })
-        put("localFromDownload", localFromDownload)
-        put("localScrobbled", localScrobbled)
-        put("localSynced", localSynced)
+    private fun outputJson(): JSONObject? {
+        val type = outputType ?: return null
+        return JSONObject().apply {
+            put("type", type)
+            if (!outputName.isNullOrBlank()) put("name", outputName)
+        }
     }
+
+    private fun formatJson(): JSONObject? {
+        if (formatCodec.isNullOrBlank() && formatBitrateKbps == null &&
+            formatTranscoded == null
+        ) return null
+        return JSONObject().apply {
+            if (!formatCodec.isNullOrBlank()) put("codec", formatCodec)
+            if (formatBitrateKbps != null) put("bitrateKbps", formatBitrateKbps)
+            if (formatTranscoded != null) put("transcoded", formatTranscoded)
+        }
+    }
+
+    /**
+     * The v2 keys stored in the `extra` column. Kept separate from [toJson] because the local
+     * database always keeps the full record (model and output names included); the privacy
+     * switches are applied when uploading.
+     */
+    fun extraJson(): JSONObject = JSONObject().apply {
+        put("v", 2)
+        deviceInfo?.let { put("deviceInfo", it.toJson(sendModel = true)) }
+        put("tzOffsetMin", tzOffsetMin)
+        put("startPositionMs", startPositionMs)
+        endPositionMs?.let { put("endPositionMs", it) }
+        put("seekFwdMs", seekFwdMs)
+        put("seekBackMs", seekBackMs)
+        context?.let { put("context", it.toJson()) }
+        queuePosition?.let { put("queuePosition", it) }
+        put("repeat", repeat)
+        network?.let { put("network", it) }
+        outputJson()?.let { put("output", it) }
+        put("stallMs", stallMs)
+        formatJson()?.let { put("format", it) }
+        put("foregroundMs", foregroundMs)
+        put("screenOffMs", screenOffMs)
+        put("lyricsMs", lyricsMs)
+        speed?.let { put("speed", it) }
+        put("crossfadeMs", crossfadeMs)
+        starred?.let { put("starred", it) }
+        rating?.let { put("rating", it) }
+        albumId?.let { put("albumId", it) }
+        artistId?.let { put("artistId", it) }
+        trackNumber?.let { put("trackNumber", it) }
+    }
+
+    /**
+     * The record as Replay expects it. [sendModel] / [sendOutputNames] are the Settings privacy
+     * switches: when off the corresponding hardware name is left out of the upload.
+     */
+    fun toJson(sendModel: Boolean = true, sendOutputNames: Boolean = true): JSONObject =
+        JSONObject().apply {
+            if (v >= 2) put("v", 2)
+            put("id", id)
+            put("device", device)
+            put("source", source)
+            put("player", player)
+            put("start", isoUtc(startMs))
+            put("end", endMs?.let { isoUtc(it) } ?: JSONObject.NULL)
+            put("msPlayed", msPlayed)
+            put("reasonStart", reasonStart.wire)
+            put("reasonEnd", reasonEnd?.wire ?: JSONObject.NULL)
+            put("seeks", seeks)
+            put("offline", offline)
+            put("shuffle", shuffle)
+            if (v >= 2) {
+                deviceInfo?.let { put("deviceInfo", it.toJson(sendModel)) }
+                put("tzOffsetMin", tzOffsetMin)
+                put("startPositionMs", startPositionMs)
+                endPositionMs?.let { put("endPositionMs", it) }
+                put("seekMs", JSONObject().apply {
+                    put("fwd", seekFwdMs)
+                    put("back", seekBackMs)
+                })
+                context?.let { put("context", it.toJson()) }
+                queuePosition?.let { put("queuePosition", it) }
+                put("repeat", repeat)
+                network?.let { put("network", it) }
+                outputJson()?.let { output ->
+                    if (!sendOutputNames) output.remove("name")
+                    put("output", output)
+                }
+                put("stallMs", stallMs)
+                formatJson()?.let { put("format", it) }
+                put("foregroundMs", foregroundMs)
+                put("screenOffMs", screenOffMs)
+                put("lyricsMs", lyricsMs)
+                speed?.let { put("speed", it) }
+                put("crossfadeMs", crossfadeMs)
+                starred?.let { put("starred", it) }
+                rating?.let { put("rating", it) }
+            }
+            put("track", JSONObject().apply {
+                put("title", title)
+                put("artist", artist)
+                put("album", album)
+                put("durationMs", durationMs)
+                put("navidromeId", navidromeId)
+                if (v >= 2) {
+                    albumId?.let { put("albumId", it) }
+                    artistId?.let { put("artistId", it) }
+                    trackNumber?.let { put("trackNumber", it) }
+                }
+            })
+            put("localFromDownload", localFromDownload)
+            put("localScrobbled", localScrobbled)
+            put("localSynced", localSynced)
+            uploadError?.let { put("localUploadError", it) }
+        }
 }
 
 /* ------------------------------------------------------------------------- */

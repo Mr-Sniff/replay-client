@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { ReplayPlayer } from '../native/player';
+  import type { SyncStatus } from '../native/player';
   import type { TranscodeFormat } from '../api/subsonic';
   import { TRANSCODE_OPTIONS } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
@@ -14,13 +15,71 @@
 
   let pending = $state(0);
   let deviceName = $state(settings.s.deviceName);
+  let replayServer = $state(settings.s.replayServer);
+  let replayToken = $state(settings.s.replayToken);
+  let sync = $state<SyncStatus | null>(null);
+  let syncing = $state(false);
+  let removeSyncListener: (() => void) | undefined;
 
   const session = $derived(auth.session);
 
   onMount(() => {
     void loadPending();
     void downloads.refresh();
+    void loadSync();
+    ReplayPlayer.addListener('sync', (status) => {
+      sync = status;
+    })
+      .then((handle) => {
+        removeSyncListener = () => void handle.remove();
+      })
+      .catch(() => undefined);
   });
+
+  onDestroy(() => {
+    removeSyncListener?.();
+  });
+
+  async function loadSync(): Promise<void> {
+    try {
+      sync = await ReplayPlayer.getSyncStatus();
+    } catch {
+      sync = null;
+    }
+  }
+
+  async function saveReplayServer(): Promise<void> {
+    const server = replayServer.trim().replace(/\/+$/, '');
+    replayServer = server;
+    if (server === settings.s.replayServer) return;
+    await settings.patch({ replayServer: server });
+  }
+
+  async function saveReplayToken(): Promise<void> {
+    // The token is only stored in Preferences / native prefs; it is never logged.
+    const token = replayToken.trim();
+    replayToken = token;
+    if (token === settings.s.replayToken) return;
+    await settings.patch({ replayToken: token });
+  }
+
+  async function syncNow(): Promise<void> {
+    if (syncing) return;
+    syncing = true;
+    try {
+      sync = await ReplayPlayer.syncNow();
+    } catch {
+      await loadSync();
+    } finally {
+      syncing = false;
+    }
+  }
+
+  function syncTime(value: string | null): string {
+    if (!value) return 'Never';
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  }
 
   async function loadPending(): Promise<void> {
     try {
@@ -251,6 +310,90 @@
         <button class="text-btn accent" onclick={loadPending}>Check</button>
       </span>
     </div>
+  </section>
+
+  <section class="settings-card">
+    <h2 class="h2">Replay</h2>
+    <p class="setting-note">
+      Upload each play to your Replay server so it can show real listening minutes, skips, outputs
+      and context. The device token is stored on this device and never shown in diagnostics.
+    </p>
+    <div class="setting-row">
+      <label class="setting-name" for="replay-server">Server</label>
+      <input
+        id="replay-server"
+        class="input slim"
+        type="url"
+        autocomplete="off"
+        placeholder="http://host:30045"
+        bind:value={replayServer}
+        onblur={saveReplayServer}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') void saveReplayServer();
+        }}
+      />
+    </div>
+    <div class="setting-row">
+      <label class="setting-name" for="replay-token">Device token</label>
+      <input
+        id="replay-token"
+        class="input slim"
+        type="password"
+        autocomplete="off"
+        spellcheck="false"
+        bind:value={replayToken}
+        onblur={saveReplayToken}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') void saveReplayToken();
+        }}
+      />
+    </div>
+    <p class="setting-note">Uses the device name from Account. Device model is the phone model.</p>
+    <div class="setting-row">
+      <span class="setting-name">Send headphone/Bluetooth names</span>
+      <button
+        class="switch"
+        class:on={settings.s.replaySendOutputNames}
+        role="switch"
+        aria-checked={settings.s.replaySendOutputNames}
+        aria-label="Send headphone and Bluetooth names"
+        onclick={() =>
+          settings.patch({ replaySendOutputNames: !settings.s.replaySendOutputNames })}
+      >
+        <span></span>
+      </button>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Send device model</span>
+      <button
+        class="switch"
+        class:on={settings.s.replaySendModel}
+        role="switch"
+        aria-checked={settings.s.replaySendModel}
+        aria-label="Send device model"
+        onclick={() => settings.patch({ replaySendModel: !settings.s.replaySendModel })}
+      >
+        <span></span>
+      </button>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Last sync</span>
+      <span class="setting-value replay-last">{syncTime(sync?.lastSyncAt ?? null)}</span>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Waiting records</span>
+      <span class="setting-value replay-waiting">{sync?.waiting ?? 0}</span>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Rejected</span>
+      <span class="setting-value replay-rejected">{sync?.rejected ?? 0}</span>
+    </div>
+    {#if sync?.lastError}
+      <div class="error-box replay-error">{sync.lastError}</div>
+    {/if}
+    <button class="text-btn accent replay-sync" onclick={syncNow} disabled={syncing}>
+      {syncing ? 'Syncing…' : 'Sync now'}
+    </button>
   </section>
 
   <section class="settings-card">

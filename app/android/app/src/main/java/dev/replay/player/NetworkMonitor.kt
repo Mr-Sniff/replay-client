@@ -23,6 +23,9 @@ object NetworkMonitor {
         private set
     @Volatile var wifi: Boolean = false
         private set
+    /** EVENTS.md `network`: wifi | cellular | ethernet | none at the moment of the play. */
+    @Volatile private var transport: String = "none"
+        private set
 
     fun init(context: Context) {
         if (initialized) return
@@ -51,6 +54,9 @@ object NetworkMonitor {
 
     fun state(): NetworkState = NetworkState(online, wifi)
 
+    /** wifi | cellular | ethernet | none, for EVENTS.md `network`. */
+    fun type(): String = transport
+
     fun addListener(listener: (NetworkState) -> Unit) {
         if (!listeners.contains(listener)) listeners.add(listener)
     }
@@ -67,9 +73,19 @@ object NetworkMonitor {
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         val newWifi = capabilities != null &&
             capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val newTransport = when {
+            capabilities == null ||
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> "none"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            newWifi -> "wifi"
+            else -> "none"
+        }
         val changed = newOnline != online || newWifi != wifi
         online = newOnline
         wifi = newWifi
+        transport = newTransport
         if (changed) {
             val state = NetworkState(newOnline, newWifi)
             if (listeners.isNotEmpty()) {

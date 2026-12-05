@@ -159,7 +159,7 @@
 
   function play(index: number): void {
     void remember(query);
-    void playSongs(songs, index);
+    void playSongs(songs, index, { context: { type: 'search', name: query } });
   }
 </script>
 
@@ -248,7 +248,7 @@
         aria-label={`Top result: play ${top.song.title}`}
         use:longpress={{ onLongPress: () => songMenu.open(top.song) }}
         use:swipe={{
-          onRight: () => void playNext([top.song]),
+          onRight: () => void playNext([top.song], { type: 'search', name: query }),
           onLeft: () => playlistManager.open(top.song),
         }}
         onclick={() => play(top.index)}
@@ -272,7 +272,7 @@
             aria-label={`Play ${song.title}`}
             use:longpress={{ onLongPress: () => songMenu.open(song) }}
             use:swipe={{
-              onRight: () => void playNext([song]),
+              onRight: () => void playNext([song], { type: 'search', name: query }),
               onLeft: () => playlistManager.open(song),
             }}
             onclick={() => play(i)}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Album, Artist } from '../api/subsonic';
+  import type { Album, Artist, Song } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
   import { player } from '../stores/player.svelte';
@@ -9,7 +9,8 @@
   import { autoDownload } from '../stores/auto-download.svelte';
   import { albumArt, artistArt } from '../api/art';
   import { humanDuration, plural } from '../format';
-  import { playSongs } from '../play';
+  import { addToQueue, downloadAlbum, playNext, playSongs, shuffleSongs } from '../play';
+  import Sheet from '../components/Sheet.svelte';
   import HalftoneHeader from '../components/HalftoneHeader.svelte';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
@@ -58,25 +59,53 @@
     }
   }
 
-  async function playAll(): Promise<void> {
+  /** Every album of the artist with its songs (fetched once, then reused). */
+  async function fullAlbums(): Promise<Album[]> {
+    const client = auth.require();
+    const full = await Promise.all(
+      albums.map(async (album) => (album.song?.length ? album : await client.getAlbum(album.id))),
+    );
+    for (const album of full) {
+      const own = albums.find((a) => a.id === album.id);
+      if (own && !own.song?.length) own.song = album.song;
+    }
+    return full;
+  }
+
+  /** Collect the artist's songs and run [use] on them, with the shared busy state and errors. */
+  async function withSongs(use: (songs: Song[], full: Album[]) => Promise<void>): Promise<void> {
     if (!albums.length || starting) return;
     starting = true;
     try {
-      const client = auth.require();
-      const full = await Promise.all(
-        albums.map(async (album) => (album.song?.length ? album : await client.getAlbum(album.id))),
-      );
+      const full = await fullAlbums();
       const songs = full.flatMap((album) => album.song ?? []);
       if (!songs.length) {
         toast.error('No tracks for this artist.');
         return;
       }
-      await playSongs(songs, 0);
+      await use(songs, full);
     } catch (err) {
       toast.error(friendlyError(err));
     } finally {
       starting = false;
     }
+  }
+
+  const playAll = (): Promise<void> => withSongs((songs) => playSongs(songs, 0));
+  const shuffleAll = (): Promise<void> => withSongs((songs) => shuffleSongs(songs));
+  const nextAll = (): Promise<void> => withSongs((songs) => playNext(songs));
+  const queueAll = (): Promise<void> => withSongs((songs) => addToQueue(songs));
+  const downloadAll = (): Promise<void> =>
+    withSongs(async (_songs, full) => {
+      for (const album of full) await downloadAlbum(album);
+    });
+
+  let actionsOpen = $state(false);
+
+  /** Run an action from the ⋯ sheet, closing the sheet first. */
+  function act(action: () => unknown): void {
+    actionsOpen = false;
+    void action();
   }
 
   async function toggleAutoDownload(): Promise<void> {
@@ -125,15 +154,11 @@
           <button class="pill" onclick={playAll} disabled={starting || !albums.length}>
             <Icon name="play" size={16} /> {starting ? 'Collecting…' : 'Play'}
           </button>
-          <button
-            class="iconbtn soft"
-            class:on={following}
-            aria-label="Auto-download artist"
-            title={following ? 'Auto-download on' : 'Auto-download new songs'}
-            onclick={toggleAutoDownload}
-            disabled={starting}
-          >
-            <Icon name="refresh" size={20} />
+          <button class="iconbtn soft" aria-label="Shuffle artist" onclick={shuffleAll} disabled={starting || !albums.length}>
+            <Icon name="shuffle" size={20} />
+          </button>
+          <button class="iconbtn soft" aria-label="Artist actions" onclick={() => (actionsOpen = true)}>
+            <Icon name="more" size={20} />
           </button>
           <span class="mini-note">{stats.ms ? humanDuration(stats.ms) : 'No plays yet'}</span>
         </div>
@@ -161,3 +186,22 @@
     {/if}
   {/if}
 </main>
+
+<Sheet open={actionsOpen} title={artist?.name ?? 'Artist'} onclose={() => (actionsOpen = false)}>
+  <div class="menu-actions">
+    <button onclick={() => act(nextAll)} disabled={starting || !albums.length}>
+      <Icon name="queued" /> Play next
+    </button>
+    <button onclick={() => act(queueAll)} disabled={starting || !albums.length}>
+      <Icon name="queue" /> Add to queue
+    </button>
+    <button onclick={() => act(downloadAll)} disabled={starting || !albums.length}>
+      <Icon name="download" /> Download all
+    </button>
+    <button class:is-in={following} onclick={() => act(toggleAutoDownload)} disabled={starting}>
+      <Icon name="refresh" />
+      <span class="grow">Auto-download</span>
+      <span class="count">{following ? 'On' : 'Off'}</span>
+    </button>
+  </div>
+</Sheet>

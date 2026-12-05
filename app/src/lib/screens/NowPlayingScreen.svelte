@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { ReplayPlayer } from '../native/player';
   import type { PlayEvent, QueueState } from '../native/player';
   import type { Album, StructuredLyrics } from '../api/subsonic';
@@ -55,6 +55,17 @@
   let loadedLyricsFor = '';
   let lastScrolled = -1;
   let dragMoved = false;
+
+  /** EVENTS.md v2 lyricsMs: the Lyrics tab while the sheet is open, or the full-screen overlay. */
+  const lyricsVisible = $derived(lyricsFullscreen || (sheetOpen && tab === 'lyrics'));
+
+  $effect(() => {
+    void ReplayPlayer.setLyricsVisible({ visible: lyricsVisible }).catch(() => undefined);
+  });
+
+  onDestroy(() => {
+    void ReplayPlayer.setLyricsVisible({ visible: false }).catch(() => undefined);
+  });
 
   type QueueItem = QueueState['items'][number];
   type QueueKind = 'past' | 'current' | 'next';

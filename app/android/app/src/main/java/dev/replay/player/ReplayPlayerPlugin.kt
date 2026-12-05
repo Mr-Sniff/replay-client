@@ -38,10 +38,14 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun load() {
         val appContext = context.applicationContext
         NetworkMonitor.init(appContext)
+        AudioOutputTracker.init(appContext)
+        EventUploader.init(appContext)
         EnergyStats.init(appContext)
         Downloads.get(appContext).init()
         EventBus.addListener(this)
         ServiceHub.ensure(appContext)
+        // App start: upload waiting records even before playback starts.
+        if (NetworkMonitor.online) EventUploader.requestSync(force = false)
         // The plugin only loads with an activity, so the app is foreground from here on until
         // handleOnPause (a service-only process keeps the default background state).
         EnergyStats.setForeground(true)
@@ -92,6 +96,7 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     override fun onDownloads(json: JSONObject) = send("downloads", json)
     override fun onNetwork(json: JSONObject) = send("network", json)
     override fun onLevels(json: JSONObject) = send("levels", json)
+    override fun onSync(json: JSONObject) = send("sync", json)
 
     private fun send(eventName: String, json: JSONObject) {
         if (!foreground && (eventName == "state" || eventName == "levels")) return
@@ -135,9 +140,10 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
         val shuffle = call.getBoolean("shuffle")
         val reason = call.getString("reason")?.let { ReasonStart.fromWire(it) }
             ?: ReasonStart.CLICKROW
+        val context = PlayContext.fromJson(call.getObject("context"))
         ensureNotificationPermission()
         onService(call) { service ->
-            service.setQueue(items, startIndex, startPositionMs, shuffle, reason)
+            service.setQueue(items, startIndex, startPositionMs, shuffle, reason, context)
             call.resolve()
         }
     }
@@ -229,8 +235,9 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
             rejectCall(call, "items missing")
             return
         }
+        val context = PlayContext.fromJson(call.getObject("context"))
         onService(call) { service ->
-            service.addNext(items)
+            service.addNext(items, context)
             call.resolve()
         }
     }
@@ -244,8 +251,9 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
             rejectCall(call, "items missing")
             return
         }
+        val context = PlayContext.fromJson(call.getObject("context"))
         onService(call) { service ->
-            service.addToQueue(items)
+            service.addToQueue(items, context)
             call.resolve()
         }
     }
@@ -437,6 +445,94 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
                 rejectCall(call, e.message ?: "Could not read the scrobble queue")
             }
         }
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* EVENTS.md v2 UI hooks and Replay upload                                */
+    /* --------------------------------------------------------------------- */
+
+    @PluginMethod
+    fun setLyricsVisible(call: PluginCall) {
+        val visible = call.getBoolean("visible") ?: false
+        onService(call) { service ->
+            service.setLyricsVisible(visible)
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun noteRating(call: PluginCall) {
+        logCall(
+            "noteRating",
+            "songId=${DiagLog.safe(call.getString("songId"))} " +
+                "starred=${DiagLog.safe(call.data.opt("starred"))} " +
+                "rating=${DiagLog.safe(call.data.opt("rating"))}"
+        )
+        val songId = call.getString("songId")
+        if (songId.isNullOrBlank()) {
+            rejectCall(call, "songId missing")
+            return
+        }
+        val starred = call.getBoolean("starred")
+        val rating = (call.data.opt("rating") as? Number)?.toInt()
+        if (starred == null && rating == null) {
+            call.resolve()
+            return
+        }
+        onService(call) { service ->
+            service.noteRating(songId, starred, rating)
+            call.resolve()
+        }
+    }
+
+    @PluginMethod
+    fun setReplayConfig(call: PluginCall) {
+        val config = ReplaySyncConfig(
+            server = (call.getString("server") ?: "").trim().trimEnd('/'),
+            token = (call.getString("token") ?: "").trim(),
+            sendOutputNames = call.getBoolean("sendOutputNames") ?: true,
+            sendModel = call.getBoolean("sendModel") ?: true,
+        )
+        // Never log the token itself, only whether one is set.
+        logCall(
+            "setReplayConfig",
+            "server=${DiagLog.stripUrl(config.server)} " +
+                "token=${if (config.token.isBlank()) "missing" else "set"} " +
+                "sendOutputNames=${config.sendOutputNames} sendModel=${config.sendModel}"
+        )
+        try {
+            ReplaySyncStore.save(context, config)
+            EventUploader.requestSync(force = true)
+            call.resolve()
+        } catch (e: Exception) {
+            rejectCall(call, e.message ?: "Could not save Replay settings")
+        }
+    }
+
+    @PluginMethod
+    fun syncNow(call: PluginCall) {
+        logCall("syncNow")
+        EventUploader.requestSync(force = true, onDone = { status ->
+            resolveJson(call, status.toJson())
+        })
+    }
+
+    @PluginMethod
+    fun getSyncStatus(call: PluginCall) {
+        logCall("getSyncStatus")
+        try {
+            resolveJson(call, EventUploader.statusJson(context))
+        } catch (e: Exception) {
+            rejectCall(call, e.message ?: "Could not read the sync status")
+        }
+    }
+
+    @PluginMethod
+    fun retryRejected(call: PluginCall) {
+        logCall("retryRejected")
+        EventUploader.retryRejected(onDone = { status ->
+            resolveJson(call, status.toJson())
+        })
     }
 
     /* --------------------------------------------------------------------- */

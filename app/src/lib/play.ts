@@ -1,7 +1,7 @@
 /** Playback and download actions shared by all screens. */
 
 import { ReplayPlayer } from './native/player';
-import type { DownloadGroup, DownloadedTrack, TrackItem } from './native/player';
+import type { DownloadGroup, DownloadedTrack, PlayContext, TrackItem } from './native/player';
 import type { Album, Song } from './api/subsonic';
 import { auth } from './stores/auth.svelte';
 import { settings } from './stores/settings.svelte';
@@ -49,7 +49,11 @@ export function songFromTrack(track: {
 export async function playSongs(
   songs: Song[],
   startIndex = 0,
-  opts: { shuffle?: boolean; reason?: 'clickrow' | 'trackdone' | 'appload' } = {},
+  opts: {
+    shuffle?: boolean;
+    reason?: 'clickrow' | 'trackdone' | 'appload';
+    context?: PlayContext;
+  } = {},
 ): Promise<void> {
   if (!songs.length) return;
   try {
@@ -58,31 +62,32 @@ export async function playSongs(
       startIndex: Math.round(Math.max(0, Math.min(songs.length - 1, startIndex))),
       shuffle: opts.shuffle ?? false,
       reason: opts.reason ?? 'clickrow',
+      context: opts.context,
     });
   } catch (err) {
     toast.error(friendlyError(err));
   }
 }
 
-export async function shuffleSongs(songs: Song[]): Promise<void> {
+export async function shuffleSongs(songs: Song[], context?: PlayContext): Promise<void> {
   if (!songs.length) return;
-  await playSongs(songs, Math.floor(Math.random() * songs.length), { shuffle: true });
+  await playSongs(songs, Math.floor(Math.random() * songs.length), { shuffle: true, context });
 }
 
-export async function playNext(songs: Song[]): Promise<void> {
+export async function playNext(songs: Song[], context?: PlayContext): Promise<void> {
   if (!songs.length) return;
   try {
-    await ReplayPlayer.addNext({ items: tracksOf(songs) });
+    await ReplayPlayer.addNext({ items: tracksOf(songs), context });
     toast.show(songs.length === 1 ? 'Playing next' : `${songs.length} songs play next`);
   } catch (err) {
     toast.error(friendlyError(err));
   }
 }
 
-export async function addToQueue(songs: Song[]): Promise<void> {
+export async function addToQueue(songs: Song[], context?: PlayContext): Promise<void> {
   if (!songs.length) return;
   try {
-    await ReplayPlayer.addToQueue({ items: tracksOf(songs) });
+    await ReplayPlayer.addToQueue({ items: tracksOf(songs), context });
     toast.show(songs.length === 1 ? 'Added to queue' : `${songs.length} songs added to queue`);
   } catch (err) {
     toast.error(friendlyError(err));
@@ -95,6 +100,7 @@ export async function setSongStar(song: Song, starred: boolean): Promise<void> {
   else await client.unstar({ id: song.id });
   song.starred = starred ? new Date().toISOString() : undefined;
   library.setStar(song.id, starred);
+  void ReplayPlayer.noteRating({ songId: song.id, starred }).catch(() => undefined);
 }
 
 export async function setAlbumStar(album: Album, starred: boolean): Promise<void> {
@@ -108,6 +114,7 @@ export async function setAlbumStar(album: Album, starred: boolean): Promise<void
 export async function rateSong(song: Song, rating: number): Promise<void> {
   await auth.require().setRating(song.id, rating);
   song.userRating = rating;
+  void ReplayPlayer.noteRating({ songId: song.id, rating }).catch(() => undefined);
 }
 
 export async function addSongToPlaylist(playlistId: string, songId: string): Promise<void> {

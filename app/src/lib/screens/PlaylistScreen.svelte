@@ -11,6 +11,7 @@
   import { playlistCoverUrls } from '../api/art';
   import { humanDuration, plural } from '../format';
   import { addToQueue, downloadPlaylist, playNext, playSongs, shuffleSongs } from '../play';
+  import type { PlayContext } from '../native/player';
   import Sheet from '../components/Sheet.svelte';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
@@ -36,6 +37,10 @@
   const following = $derived(playlist ? autoDownload.isFollowing('playlist', playlist.id) : false);
   const coverUrls = $derived(playlistCoverUrls(playlist, songs, 600));
   const totalMs = $derived(songs.reduce((sum, song) => sum + (song.duration ?? 0) * 1000, 0));
+  /** What started this queue, recorded on every EVENTS.md v2 play. */
+  function playContext(): PlayContext | undefined {
+    return playlist ? { type: 'playlist', id: playlist.id, name: playlist.name } : undefined;
+  }
   const updated = $derived(
     playlist?.changed || playlist?.created
       ? new Date(playlist.changed ?? playlist.created ?? '').toLocaleDateString('en-GB', {
@@ -147,7 +152,7 @@
   }
 
   async function queueAll(): Promise<void> {
-    if (songs.length) await addToQueue(songs);
+    if (songs.length) await addToQueue(songs, playContext());
   }
 </script>
 
@@ -187,10 +192,10 @@
           {humanDuration(totalMs)}{updated ? ` · updated ${updated}` : ''}
         </p>
         <div class="album-actions">
-          <button class="pill" onclick={() => playSongs(songs, 0)} disabled={!songs.length}>
+          <button class="pill" onclick={() => playSongs(songs, 0, { context: playContext() })} disabled={!songs.length}>
             <Icon name="play" size={16} /> Play
           </button>
-          <button class="iconbtn soft" aria-label="Shuffle playlist" onclick={() => shuffleSongs(songs)} disabled={!songs.length}>
+          <button class="iconbtn soft" aria-label="Shuffle playlist" onclick={() => shuffleSongs(songs, playContext())} disabled={!songs.length}>
             <Icon name="shuffle" size={20} />
           </button>
           <button class="iconbtn soft" aria-label="Playlist actions" onclick={() => (actionsOpen = true)}>
@@ -217,7 +222,7 @@
           index={i}
           showArtist
           stagger={i < 12 ? i : 0}
-          onplay={() => playSongs(songs, i)}
+          onplay={() => playSongs(songs, i, { context: playContext() })}
         />
       {/each}
     </div>
@@ -232,7 +237,7 @@
 
 <Sheet open={actionsOpen} title={playlist?.name ?? 'Playlist'} onclose={() => (actionsOpen = false)}>
   <div class="menu-actions">
-    <button onclick={() => act(() => playNext(songs))} disabled={!songs.length}>
+    <button onclick={() => act(() => playNext(songs, playContext()))} disabled={!songs.length}>
       <Icon name="queued" /> Play next
     </button>
     <button onclick={() => act(queueAll)} disabled={!songs.length}>

@@ -20,7 +20,8 @@ class Db private constructor(context: Context) :
 
     companion object {
         private const val DB_NAME = "replay.db"
-        private const val DB_VERSION = 1
+        /** v2 added the EVENTS.md v2 `extra` JSON column and `uploadError`. */
+        private const val DB_VERSION = 2
 
         @Volatile private var instance: Db? = null
 
@@ -54,7 +55,9 @@ class Db private constructor(context: Context) :
                 localFromDownload INTEGER NOT NULL,
                 localScrobbled INTEGER NOT NULL,
                 localSynced INTEGER NOT NULL,
-                checkpointMs INTEGER NOT NULL
+                checkpointMs INTEGER NOT NULL,
+                extra TEXT,
+                uploadError TEXT
             )
             """.trimIndent()
         )
@@ -89,7 +92,12 @@ class Db private constructor(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // First release; nothing to migrate yet.
+        // v1 -> v2: EVENTS.md v2 fields live in one JSON column, upload bookkeeping in another.
+        // Never drop anything: existing rows simply stay v1 (extra = NULL, v = 1).
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE plays ADD COLUMN extra TEXT")
+            db.execSQL("ALTER TABLE plays ADD COLUMN uploadError TEXT")
+        }
     }
 
     /* --------------------------------------------------------------------- */
@@ -117,6 +125,74 @@ class Db private constructor(context: Context) :
     fun setPlayScrobbled(id: String) {
         val values = ContentValues().apply { put("localScrobbled", 1) }
         writableDatabase.update("plays", values, "id = ?", arrayOf(id))
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Replay upload bookkeeping                                              */
+    /* --------------------------------------------------------------------- */
+
+    /** Closed records that were never accepted and have no rejection waiting for a manual retry. */
+    fun pendingUploadPlays(limit: Int): List<PlayEvent> {
+        val result = ArrayList<PlayEvent>()
+        readableDatabase.query(
+            "plays", null,
+            "endMs IS NOT NULL AND localSynced = 0 AND uploadError IS NULL",
+            null, null, null, "startMs ASC", limit.coerceIn(1, 500).toString()
+        ).use { cursor ->
+            while (cursor.moveToNext()) result.add(readPlay(cursor))
+        }
+        return result
+    }
+
+    fun waitingUploadCount(): Int = countWhere(
+        "endMs IS NOT NULL AND localSynced = 0 AND uploadError IS NULL"
+    )
+
+    fun rejectedUploadCount(): Int = countWhere("uploadError IS NOT NULL")
+
+    fun lastUploadError(): String? {
+        readableDatabase.query(
+            "plays", arrayOf("uploadError"), "uploadError IS NOT NULL",
+            null, null, null, "startMs DESC", "1"
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }
+
+    fun markPlaysSynced(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val values = ContentValues().apply {
+                put("localSynced", 1)
+                putNull("uploadError")
+            }
+            for (id in ids) db.update("plays", values, "id = ?", arrayOf(id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun markPlayRejected(id: String, error: String) {
+        val values = ContentValues().apply {
+            put("localSynced", 0)
+            put("uploadError", error.take(500))
+        }
+        writableDatabase.update("plays", values, "id = ?", arrayOf(id))
+    }
+
+    /** Clear the rejection marks so the next sync tries those records again. */
+    fun retryRejectedPlays(): Int {
+        val values = ContentValues().apply { putNull("uploadError") }
+        return writableDatabase.update("plays", values, "uploadError IS NOT NULL", null)
+    }
+
+    private fun countWhere(where: String): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM plays WHERE $where", null).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getInt(0) else 0
+        }
     }
 
     /**
@@ -184,33 +260,78 @@ class Db private constructor(context: Context) :
         put("localScrobbled", if (play.localScrobbled) 1 else 0)
         put("localSynced", if (play.localSynced) 1 else 0)
         put("checkpointMs", play.checkpointMs)
+        if (play.v >= 2) put("extra", play.extraJson().toString()) else putNull("extra")
+        val uploadError = play.uploadError
+        if (uploadError != null) put("uploadError", uploadError) else putNull("uploadError")
     }
 
-    private fun readPlay(cursor: Cursor): PlayEvent = PlayEvent(
-        id = cursor.str("id"),
-        device = cursor.str("device"),
-        source = cursor.str("source"),
-        player = cursor.str("player"),
-        startMs = cursor.lng("startMs"),
-        endMs = if (cursor.isNull(cursor.col("endMs"))) null else cursor.lng("endMs"),
-        msPlayed = cursor.lng("msPlayed"),
-        reasonStart = ReasonStart.fromWire(cursor.str("reasonStart")),
-        reasonEnd = if (cursor.isNull(cursor.col("reasonEnd"))) {
-            null
-        } else ReasonEnd.fromWire(cursor.str("reasonEnd")),
-        seeks = cursor.int("seeks"),
-        offline = cursor.bool("offline"),
-        shuffle = cursor.bool("shuffle"),
-        title = cursor.str("title"),
-        artist = cursor.str("artist"),
-        album = cursor.str("album"),
-        durationMs = cursor.lng("durationMs"),
-        navidromeId = cursor.str("navidromeId"),
-        localFromDownload = cursor.bool("localFromDownload"),
-        localScrobbled = cursor.bool("localScrobbled"),
-        localSynced = cursor.bool("localSynced"),
-        checkpointMs = cursor.lng("checkpointMs"),
-    )
+    private fun readPlay(cursor: Cursor): PlayEvent {
+        val extra = cursor.optStr("extra")?.let {
+            runCatching { JSONObject(it) }.getOrNull()
+        }
+        val deviceInfo = DeviceInfo.fromJson(extra?.optJSONObject("deviceInfo"))
+        return PlayEvent(
+            id = cursor.str("id"),
+            device = cursor.str("device"),
+            source = cursor.str("source"),
+            player = cursor.str("player"),
+            startMs = cursor.lng("startMs"),
+            endMs = if (cursor.isNull(cursor.col("endMs"))) null else cursor.lng("endMs"),
+            msPlayed = cursor.lng("msPlayed"),
+            reasonStart = ReasonStart.fromWire(cursor.str("reasonStart")),
+            reasonEnd = if (cursor.isNull(cursor.col("reasonEnd"))) {
+                null
+            } else ReasonEnd.fromWire(cursor.str("reasonEnd")),
+            seeks = cursor.int("seeks"),
+            offline = cursor.bool("offline"),
+            shuffle = cursor.bool("shuffle"),
+            title = cursor.str("title"),
+            artist = cursor.str("artist"),
+            album = cursor.str("album"),
+            durationMs = cursor.lng("durationMs"),
+            navidromeId = cursor.str("navidromeId"),
+            localFromDownload = cursor.bool("localFromDownload"),
+            localScrobbled = cursor.bool("localScrobbled"),
+            localSynced = cursor.bool("localSynced"),
+            checkpointMs = cursor.lng("checkpointMs"),
+            v = extra?.optInt("v", 1) ?: 1,
+            deviceInfo = deviceInfo,
+            tzOffsetMin = extra?.optInt("tzOffsetMin", 0) ?: 0,
+            startPositionMs = extra?.optLong("startPositionMs", 0L) ?: 0L,
+            endPositionMs = if (extra != null && extra.has("endPositionMs")) {
+                extra.optLong("endPositionMs")
+            } else null,
+            seekFwdMs = extra?.optLong("seekFwdMs", 0L) ?: 0L,
+            seekBackMs = extra?.optLong("seekBackMs", 0L) ?: 0L,
+            context = PlayContext.fromJson(extra?.optJSONObject("context")),
+            queuePosition = if (extra != null && extra.has("queuePosition")) {
+                extra.optInt("queuePosition")
+            } else null,
+            repeat = extra?.optString("repeat", "off") ?: "off",
+            network = extra?.optString("network", "")?.takeIf { it.isNotBlank() },
+            outputType = extra?.optJSONObject("output")?.optString("type"),
+            outputName = extra?.optJSONObject("output")?.optString("name", "")
+                ?.takeIf { it.isNotBlank() },
+            stallMs = extra?.optLong("stallMs", 0L) ?: 0L,
+            formatCodec = extra?.optJSONObject("format")?.optString("codec", "")
+                ?.takeIf { it.isNotBlank() },
+            formatBitrateKbps = extra?.optJSONObject("format")?.optInt("bitrateKbps"),
+            formatTranscoded = extra?.optJSONObject("format")?.let {
+                if (it.has("transcoded")) it.optBoolean("transcoded") else null
+            },
+            foregroundMs = extra?.optLong("foregroundMs", 0L) ?: 0L,
+            screenOffMs = extra?.optLong("screenOffMs", 0L) ?: 0L,
+            lyricsMs = extra?.optLong("lyricsMs", 0L) ?: 0L,
+            speed = extra?.let { if (it.has("speed")) it.optDouble("speed") else null },
+            crossfadeMs = extra?.optLong("crossfadeMs", 0L) ?: 0L,
+            starred = extra?.let { if (it.has("starred")) it.optBoolean("starred") else null },
+            rating = extra?.let { if (it.has("rating")) it.optInt("rating") else null },
+            albumId = extra?.optString("albumId", "")?.takeIf { it.isNotBlank() },
+            artistId = extra?.optString("artistId", "")?.takeIf { it.isNotBlank() },
+            trackNumber = extra?.let { if (it.has("trackNumber")) it.optInt("trackNumber") else null },
+            uploadError = cursor.optStr("uploadError"),
+        )
+    }
 
     /* --------------------------------------------------------------------- */
     /* Pending scrobbles                                                       */

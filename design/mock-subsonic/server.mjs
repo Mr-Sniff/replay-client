@@ -170,6 +170,14 @@ const playlists = [
 let playlistSeq = playlists.length;
 
 /* ------------------------------------------------------------------------- */
+/* Replay event sink (POST /api/events)                                       */
+/* ------------------------------------------------------------------------- */
+
+const REPLAY_TOKEN = 'test-token';
+const replayEvents = [];
+const replayIds = new Set();
+
+/* ------------------------------------------------------------------------- */
 /* Audio                                                                      */
 /* ------------------------------------------------------------------------- */
 
@@ -221,8 +229,8 @@ function wavFor(song) {
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': 'Range, Content-Type, Accept, Origin',
+  'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Range, Content-Type, Accept, Origin, Authorization',
   'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length',
 };
 
@@ -386,6 +394,64 @@ const server = createServer((req, res) => {
 
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const params = url.searchParams;
+
+  if (url.pathname === '/healthz') {
+    json(res, { ok: true });
+    return;
+  }
+
+  if (url.pathname === '/api/events') {
+    const auth = req.headers.authorization || '';
+    if (auth !== `Bearer ${REPLAY_TOKEN}`) {
+      json(res, { error: 'unauthorized' }, 401);
+      return;
+    }
+    if (req.method === 'GET') {
+      json(res, { count: replayEvents.length, events: replayEvents });
+      return;
+    }
+    if (req.method !== 'POST') {
+      json(res, { error: 'method not allowed' }, 405);
+      return;
+    }
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 5_000_000) req.destroy();
+    });
+    req.on('end', () => {
+      try {
+        const body = JSON.parse(raw || '{}');
+        const list = Array.isArray(body.events) ? body.events : [];
+        let accepted = 0;
+        let duplicates = 0;
+        const rejected = [];
+        for (const event of list) {
+          const id = event && typeof event.id === 'string' ? event.id : '';
+          const title =
+            event && event.track && typeof event.track.title === 'string'
+              ? event.track.title
+              : '';
+          if (!id || !event.start || !title) {
+            rejected.push({ id, error: 'missing id, start or track.title' });
+            continue;
+          }
+          if (replayIds.has(id)) {
+            duplicates += 1;
+            continue;
+          }
+          replayIds.add(id);
+          replayEvents.push(event);
+          accepted += 1;
+        }
+        json(res, { accepted, duplicates, rejected });
+      } catch {
+        json(res, { error: 'invalid JSON' }, 400);
+      }
+    });
+    return;
+  }
 
   if (url.pathname === '/' || url.pathname === '/health') {
     json(res, { ok: true, songs: songs.length, albums: albums.length, playlists: playlists.length });

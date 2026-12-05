@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { ReplayPlayer } from '../native/player';
-  import type { EnergyContextStats, EnergyReport, EnergyStats } from '../native/player';
+  import type { EnergyContextStats, EnergyReport, EnergyStats, SyncStatus } from '../native/player';
   import { diagLines } from '../diag';
   import { ui } from '../stores/ui.svelte';
   import { toast } from '../stores/toast.svelte';
@@ -17,6 +17,9 @@
   let energyError = $state('');
   let energySel = $state('today');
   let copyFallback = $state<HTMLTextAreaElement | null>(null);
+  let sync = $state<SyncStatus | null>(null);
+  let syncBusy = $state(false);
+  let removeSyncListener: (() => void) | undefined;
 
   const merged = $derived.by(() => {
     const all = [...nativeLines, ...js];
@@ -75,7 +78,57 @@
 
   onMount(() => {
     void refresh();
+    void loadSync();
+    ReplayPlayer.addListener('sync', (status) => {
+      sync = status;
+    })
+      .then((handle) => {
+        removeSyncListener = () => void handle.remove();
+      })
+      .catch(() => undefined);
   });
+
+  onDestroy(() => {
+    removeSyncListener?.();
+  });
+
+  async function loadSync(): Promise<void> {
+    try {
+      sync = await ReplayPlayer.getSyncStatus();
+    } catch {
+      sync = null;
+    }
+  }
+
+  async function syncNow(): Promise<void> {
+    if (syncBusy) return;
+    syncBusy = true;
+    try {
+      sync = await ReplayPlayer.syncNow();
+    } catch {
+      await loadSync();
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  async function retryRejected(): Promise<void> {
+    if (syncBusy) return;
+    syncBusy = true;
+    try {
+      sync = await ReplayPlayer.retryRejected();
+    } catch {
+      await loadSync();
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  function syncTime(value: string | null): string {
+    if (!value) return 'Never';
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  }
 
   async function refresh(): Promise<void> {
     loading = true;
@@ -304,6 +357,39 @@
       password tokens are in here.
     </p>
   </header>
+
+  <section class="settings-card replay-card" aria-label="Replay sync">
+    <div class="energy-head">
+      <div>
+        <span class="eyebrow">Uploads to Replay</span>
+        <h2 class="h2">Replay sync</h2>
+      </div>
+      <span class="mini-note">{sync?.waiting ?? 0} waiting</span>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Last sync</span>
+      <span class="setting-value replay-last">{syncTime(sync?.lastSyncAt ?? null)}</span>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Waiting records</span>
+      <span class="setting-value replay-waiting">{sync?.waiting ?? 0}</span>
+    </div>
+    <div class="setting-row">
+      <span class="setting-name">Rejected</span>
+      <span class="setting-value replay-rejected">{sync?.rejected ?? 0}</span>
+    </div>
+    {#if sync?.lastError}
+      <div class="error-box replay-error">{sync.lastError}</div>
+    {/if}
+    <div class="text-actions">
+      <button class="text-btn" onclick={syncNow} disabled={syncBusy}>
+        <Icon name="refresh" size={15} /> Sync now
+      </button>
+      <button class="text-btn danger" onclick={retryRejected} disabled={syncBusy || !sync?.rejected}>
+        Retry rejected
+      </button>
+    </div>
+  </section>
 
   <section class="settings-card energy-card" aria-label="Battery">
     <div class="energy-head">

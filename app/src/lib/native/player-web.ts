@@ -12,6 +12,7 @@ import type { PluginListenerHandle } from '@capacitor/core';
 import { clearDiagLines, diagLines, diagLog, stripQuery } from '../diag';
 import type {
   AudioLevels,
+  DeviceInfo,
   DownloadGroup,
   DownloadSettings,
   DownloadedTrack,
@@ -20,6 +21,7 @@ import type {
   EnergyReport,
   EnergyStats,
   NetworkState,
+  PlayContext,
   PlayEvent,
   PlayerConfig,
   PlayerState,
@@ -28,13 +30,23 @@ import type {
   ReasonStart,
   RepeatMode,
   ReplayPlayerPlugin,
+  SyncStatus,
   TrackItem,
 } from './player';
 
 const STORE_KEY = 'rp.web.plays.v1';
 const SESSION_KEY = 'rp.web.session.v1';
+const REPLAY_CONFIG_KEY = 'rp.web.replay.v1';
+const REPLAY_DEVICE_KEY = 'rp.web.device.v1';
 const MAX_STORED = 5000;
 const ULID_CHARS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+interface WebReplayConfig {
+  server: string;
+  token: string;
+  sendOutputNames: boolean;
+  sendModel: boolean;
+}
 
 interface StoredSession {
   items: TrackItem[];
@@ -155,6 +167,22 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private saveTick = 0;
   private downloadSettings: DownloadSettings = { wifiOnly: true, limitBytes: 0 };
 
+  /* EVENTS.md v2: lyrics visibility, seek anchor and buffering clock. */
+  private lyricsVisible = false;
+  private bufferingStartedAt = 0;
+
+  /* Replay upload (same rules as the native EventUploader). */
+  private replayConfig: WebReplayConfig = {
+    server: '',
+    token: '',
+    sendOutputNames: true,
+    sendModel: true,
+  };
+  private lastSyncAt: string | null = null;
+  private lastSyncError: string | null = null;
+  private syncPromise: Promise<SyncStatus> | null = null;
+  private syncDebounce: ReturnType<typeof setTimeout> | null = null;
+
   /* Playback rate (pitch preserved) and crossfade/gapless configuration. */
   private playbackSpeed = 1;
   private crossfadeSeconds = 0;
@@ -202,16 +230,23 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   constructor() {
     super();
+    this.loadReplayConfig();
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', () => {
         this.saveSession();
         if (this.currentPlay) this.closePlay('appclose');
       });
-      window.addEventListener('online', () => this.emitNetwork());
+      window.addEventListener('online', () => {
+        this.emitNetwork();
+        void this.syncNow();
+      });
       window.addEventListener('offline', () => this.emitNetwork());
       this.tickTimer = setInterval(() => this.tick(), 1000);
       this.crossfadeTickTimer = setInterval(() => this.tickCrossfade(), 250);
+      // The native service uploads every 15 minutes while it lives; mirror that here.
+      setInterval(() => void this.syncNow(), 15 * 60 * 1000);
       this.restoreSession();
+      if (this.replayConfig.server) void this.syncNow();
     }
   }
 
@@ -243,10 +278,12 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       });
       audio.addEventListener('waiting', () => {
         this.state.buffering = true;
+        if (this.currentPlay && !this.bufferingStartedAt) this.bufferingStartedAt = Date.now();
         this.emitState();
       });
       audio.addEventListener('playing', () => {
         this.state.buffering = false;
+        this.settleBuffering();
         this.emitState();
       });
       audio.addEventListener('ended', () => this.onEnded());
@@ -424,8 +461,15 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (this.state.playing && delta > 0 && delta < 2.5) {
       // msPlayed is real listening time, so media time at a higher rate counts less.
       const rate = audio.playbackRate > 0 ? audio.playbackRate : 1;
-      this.msPlayed += (delta / rate) * 1000;
+      const realMs = (delta / rate) * 1000;
+      this.msPlayed += realMs;
       play.msPlayed = Math.round(this.msPlayed);
+      // EVENTS.md v2: parts of msPlayed. The browser cannot see "screen off"; a hidden tab is
+      // the closest equivalent and is what background playback looks like on the web.
+      const visible = typeof document === 'undefined' || document.visibilityState === 'visible';
+      if (visible) play.foregroundMs = Math.round((play.foregroundMs ?? 0) + realMs);
+      else play.screenOffMs = Math.round((play.screenOffMs ?? 0) + realMs);
+      if (this.lyricsVisible) play.lyricsMs = Math.round((play.lyricsMs ?? 0) + realMs);
     }
     this.state.positionMs = Math.round(t * 1000);
     if (!Number.isNaN(audio.duration) && audio.duration > 0) {
@@ -460,7 +504,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.sleepFinishSong = false;
       this.sleepEndsAtMs = null;
       this.stopSleepFade(true);
-      if (play) this.closePlay('trackdone');
+      // The sleep timer stopped playback at the end of the song.
+      if (play) this.closePlay('sleeptimer');
       this.state = {
         ...this.state,
         playing: false,
@@ -583,10 +628,11 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }, 500);
   }
 
-  private newPlay(reason: ReasonStart, item: TrackItem): PlayEvent {
+  private newPlay(reason: ReasonStart, item: TrackItem, startPositionMs = 0): PlayEvent {
     const config = this.config;
     const network = this.network();
     return {
+      v: 2,
       id: ulid(),
       device: config?.deviceName ?? 'browser',
       source: 'player-web',
@@ -599,12 +645,35 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       seeks: 0,
       offline: !network.online,
       shuffle: this.shuffleOn,
+      deviceInfo: this.deviceInfo(),
+      tzOffsetMin: -new Date().getTimezoneOffset(),
+      startPositionMs: Math.max(0, Math.round(startPositionMs)),
+      seekMs: { fwd: 0, back: 0 },
+      context: item.context,
+      queuePosition: this.index >= 0 ? this.index : undefined,
+      repeat: this.repeat,
+      network: this.networkType(network),
+      output: { type: 'speaker' },
+      stallMs: 0,
+      format: {
+        codec: item.suffix,
+        bitrateKbps: item.bitrateKbps,
+        transcoded: item.transcoded === true,
+      },
+      foregroundMs: 0,
+      screenOffMs: 0,
+      lyricsMs: 0,
+      speed: this.playbackSpeed,
+      crossfadeMs: 0,
       track: {
         title: item.title,
         artist: item.artist,
         album: item.album,
         durationMs: item.durationMs,
         navidromeId: item.id,
+        albumId: item.albumId,
+        artistId: item.artistId,
+        trackNumber: item.trackNumber,
       },
       localFromDownload: false,
       localScrobbled: false,
@@ -619,6 +688,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     play.end = end.toISOString();
     play.reasonEnd = reason;
     play.msPlayed = Math.round(this.msPlayed);
+    const audioDuration = this.audio && Number.isFinite(this.audio.duration)
+      ? Math.round(this.audio.duration * 1000)
+      : 0;
+    play.endPositionMs =
+      reason === 'trackdone'
+        ? Math.max(play.track.durationMs || 0, audioDuration)
+        : Math.round((this.audio?.currentTime || 0) * 1000);
+    play.speed = this.playbackSpeed;
+    this.settleBuffering();
+    play.stallMs = Math.round(play.stallMs ?? 0);
     play.localScrobbled = this.scrobbled;
     this.writeStored(
       this.readStored().filter((p) => p.id !== play.id).concat({ ...play }).slice(-MAX_STORED),
@@ -627,6 +706,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.msPlayed = 0;
     this.scrobbled = false;
     this.notifyListeners('play', { ...play });
+    this.scheduleSyncAfterClose();
   }
 
   private schedulePauseTimeout(): void {
@@ -706,7 +786,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.lastMediaTime = positionMs / 1000;
     audio.src = item.streamUrl;
     audio.currentTime = positionMs / 1000;
-    const play = this.newPlay(reason, item);
+    this.bufferingStartedAt = 0;
+    const play = this.newPlay(reason, item, positionMs);
     this.currentPlay = play;
     this.notifyListeners('play', { ...play });
     audio
@@ -770,6 +851,50 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     ).connection;
     const wifi = conn?.type ? conn.type === 'wifi' || conn.type === 'ethernet' : true;
     return { online: typeof navigator === 'undefined' ? true : navigator.onLine, wifi };
+  }
+
+  /** EVENTS.md `network`: wifi | cellular | ethernet | none at the start of the play. */
+  private networkType(state: NetworkState): PlayEvent['network'] {
+    if (!state.online) return 'none';
+    const conn = (
+      navigator as Navigator & { connection?: { type?: string } }
+    ).connection;
+    switch (conn?.type) {
+      case 'cellular':
+        return 'cellular';
+      case 'ethernet':
+        return 'ethernet';
+      case 'wifi':
+        return 'wifi';
+      default:
+        return state.wifi ? 'wifi' : 'cellular';
+    }
+  }
+
+  /** Stable device id (once per browser profile) and the environment the play happened in. */
+  private deviceInfo(): DeviceInfo {
+    try {
+      const raw = localStorage.getItem(REPLAY_DEVICE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as DeviceInfo;
+        if (parsed?.id) return parsed;
+      }
+    } catch {
+      // fall through and make a new one
+    }
+    const info: DeviceInfo = {
+      id: ulid(),
+      kind: 'phone',
+      model: 'Browser',
+      os: (typeof navigator !== 'undefined' && navigator.platform) || 'Web',
+      appVersion: 'web',
+    };
+    try {
+      localStorage.setItem(REPLAY_DEVICE_KEY, JSON.stringify(info));
+    } catch {
+      // best effort
+    }
+    return info;
   }
 
   /* ---------- playback speed ---------- */
@@ -879,6 +1004,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }
     this.sleepEndsAtMs = null;
     this.sleepFinishSong = false;
+    // A sleep timer pause ends the record with "sleeptimer" at that moment (EVENTS.md v2).
+    if (this.currentPlay) this.closePlay('sleeptimer');
     void this.pause().then(() => {
       this.stopSleepFade(true);
       this.emitState();
@@ -947,6 +1074,9 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     if (!audio) return;
     // The tail plays the rest of the outgoing track, so its record counts as played to the end.
     this.msPlayed += remainingWallMs;
+    if (this.currentPlay) {
+      this.currentPlay.crossfadeMs = Math.min(remainingWallMs, this.crossfadeSeconds * 1000);
+    }
     const tail = new Audio(audio.src);
     this.applyPlaybackRate(tail);
     tail.volume = 1;
@@ -1001,9 +1131,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     startPositionMs?: number;
     shuffle?: boolean;
     reason?: ReasonStart;
+    context?: PlayContext;
   }): Promise<void> {
     this.cancelCrossfade();
-    const items = [...opts.items];
+    const items = this.stampContext([...opts.items], opts.context);
     if (items.length === 0) {
       await this.clearQueue();
       return;
@@ -1041,7 +1172,11 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }
     if (!this.currentPlay) {
       // resuming after a pause timeout: that play was closed, so a new record starts here
-      this.currentPlay = this.newPlay('unknown', this.state.current);
+      this.currentPlay = this.newPlay(
+        'unknown',
+        this.state.current,
+        this.state.positionMs || 0,
+      );
       this.msPlayed = 0;
       this.scrobbled = false;
       this.notifyListeners('play', { ...this.currentPlay });
@@ -1096,10 +1231,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.cancelCrossfade();
     if (!this.audio || !this.currentPlay) return;
     const seconds = Math.max(0, opts.positionMs / 1000);
+    const from = this.audio.currentTime || 0;
     this.audio.currentTime = seconds;
     this.lastMediaTime = seconds;
     this.state.positionMs = opts.positionMs;
-    this.currentPlay.seeks += 1;
+    const play = this.currentPlay;
+    play.seeks += 1;
+    const seekMs = play.seekMs ?? (play.seekMs = { fwd: 0, back: 0 });
+    const distance = Math.round(Math.abs(seconds - from) * 1000);
+    if (seconds >= from) seekMs.fwd += distance;
+    else seekMs.back += distance;
     this.scheduleSessionSave();
     this.emitState();
   }
@@ -1111,17 +1252,28 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.emitQueue();
   }
 
-  async addNext(opts: { items: TrackItem[] }): Promise<void> {
+  async addNext(opts: { items: TrackItem[]; context?: PlayContext }): Promise<void> {
+    const items = this.stampContext(opts.items, opts.context);
     const at = this.index >= 0 ? this.index + 1 : this.queue.length;
-    this.queue.splice(at, 0, ...opts.items);
-    this.baseQueue.push(...opts.items);
+    this.queue.splice(at, 0, ...items);
+    this.baseQueue.push(...items);
     this.emitQueue();
   }
 
-  async addToQueue(opts: { items: TrackItem[] }): Promise<void> {
-    this.queue.push(...opts.items);
-    this.baseQueue.push(...opts.items);
+  async addToQueue(opts: { items: TrackItem[]; context?: PlayContext }): Promise<void> {
+    const items = this.stampContext(opts.items, opts.context);
+    this.queue.push(...items);
+    this.baseQueue.push(...items);
     this.emitQueue();
+  }
+
+  /** Queue context, so every play in this queue knows what started it. */
+  private stampContext(items: TrackItem[], context?: PlayContext): TrackItem[] {
+    if (!context || items.some((item) => item.context)) {
+      if (!context) return items;
+      return items.map((item) => (item.context ? item : { ...item, context }));
+    }
+    return items.map((item) => ({ ...item, context }));
   }
 
   async removeAt(opts: { index: number }): Promise<void> {
@@ -1301,6 +1453,217 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
 
   async getScrobbleQueue(): Promise<{ pending: number }> {
     return { pending: 0 };
+  }
+
+  /* ---------- EVENTS.md v2 UI hooks ---------- */
+
+  async setLyricsVisible(opts: { visible: boolean }): Promise<void> {
+    this.lyricsVisible = opts.visible;
+  }
+
+  async noteRating(opts: { songId: string; starred?: boolean; rating?: number }): Promise<void> {
+    const play = this.currentPlay;
+    if (!play || play.track.navidromeId !== opts.songId) return;
+    if (opts.starred !== undefined) play.starred = opts.starred;
+    if (opts.rating !== undefined) play.rating = opts.rating;
+    this.notifyListeners('play', { ...play });
+  }
+
+  private settleBuffering(): void {
+    if (!this.bufferingStartedAt) return;
+    const elapsed = Date.now() - this.bufferingStartedAt;
+    this.bufferingStartedAt = 0;
+    if (this.currentPlay) {
+      this.currentPlay.stallMs = Math.round((this.currentPlay.stallMs ?? 0) + elapsed);
+    }
+  }
+
+  /* ---------- Replay upload ---------- */
+
+  private loadReplayConfig(): void {
+    try {
+      const raw = localStorage.getItem(REPLAY_CONFIG_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<WebReplayConfig>;
+      this.replayConfig = {
+        server: String(parsed.server ?? '').trim().replace(/\/+$/, ''),
+        token: String(parsed.token ?? '').trim(),
+        sendOutputNames: parsed.sendOutputNames !== false,
+        sendModel: parsed.sendModel !== false,
+      };
+    } catch {
+      // keep defaults
+    }
+  }
+
+  async setReplayConfig(opts: {
+    server: string;
+    token: string;
+    sendOutputNames: boolean;
+    sendModel: boolean;
+  }): Promise<void> {
+    this.replayConfig = {
+      server: String(opts.server ?? '').trim().replace(/\/+$/, ''),
+      token: String(opts.token ?? '').trim(),
+      sendOutputNames: opts.sendOutputNames !== false,
+      sendModel: opts.sendModel !== false,
+    };
+    try {
+      localStorage.setItem(REPLAY_CONFIG_KEY, JSON.stringify(this.replayConfig));
+    } catch {
+      // best effort
+    }
+    this.emitSync();
+    if (this.replayConfig.server && this.replayConfig.token) void this.syncNow();
+  }
+
+  async getSyncStatus(): Promise<SyncStatus> {
+    const stored = this.readStored().filter((play) => play.end !== null);
+    const waiting = stored.filter((play) => !play.localSynced && !play.localUploadError).length;
+    const rejected = stored.filter((play) => Boolean(play.localUploadError)).length;
+    return {
+      lastSyncAt: this.lastSyncAt,
+      waiting,
+      rejected,
+      lastError: this.lastSyncError,
+    };
+  }
+
+  async syncNow(): Promise<SyncStatus> {
+    if (this.syncPromise) return this.syncPromise;
+    const promise = this.performSync().finally(() => {
+      this.syncPromise = null;
+    });
+    this.syncPromise = promise;
+    return promise;
+  }
+
+  async retryRejected(): Promise<SyncStatus> {
+    const plays = this.readStored().map((play) => {
+      if (!play.localUploadError) return play;
+      const copy = { ...play };
+      delete copy.localUploadError;
+      return copy;
+    });
+    this.writeStored(plays);
+    this.lastSyncError = null;
+    return this.syncNow();
+  }
+
+  private scheduleSyncAfterClose(): void {
+    if (this.syncDebounce) clearTimeout(this.syncDebounce);
+    this.syncDebounce = setTimeout(() => {
+      this.syncDebounce = null;
+      void this.syncNow();
+    }, 30_000);
+  }
+
+  private emitSync(): void {
+    const status = {
+      lastSyncAt: this.lastSyncAt,
+      waiting: this.readStored().filter(
+        (play) => play.end !== null && !play.localSynced && !play.localUploadError,
+      ).length,
+      rejected: this.readStored().filter((play) => Boolean(play.localUploadError)).length,
+      lastError: this.lastSyncError,
+    };
+    this.notifyListeners('sync', status);
+  }
+
+  private async performSync(): Promise<SyncStatus> {
+    const config = this.replayConfig;
+    if (!config.server || !config.token) return this.getSyncStatus();
+    try {
+      // A 404 on /healthz just means "POST anyway" (EVENTS.md).
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const health = await fetch(`${config.server}/healthz`, {
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        });
+        if (health.status !== 404 && !health.ok) {
+          throw new Error(`Health check failed (HTTP ${health.status})`);
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+
+      let stored = this.readStored();
+      for (;;) {
+        const batch = stored
+          .filter((play) => play.end !== null && !play.localSynced && !play.localUploadError)
+          .slice(0, 500);
+        if (!batch.length) break;
+        const response = await fetch(`${config.server}/api/events`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${config.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            sentAt: new Date().toISOString(),
+            events: batch.map((play) => this.wireEvent(play, config)),
+          }),
+        });
+        if (!response.ok) throw new Error(`Upload failed (HTTP ${response.status})`);
+        const answer = (await response.json()) as {
+          accepted?: number;
+          duplicates?: number;
+          rejected?: { id?: string; error?: string }[];
+        };
+        const rejected = new Map<string, string>();
+        for (const item of answer.rejected ?? []) {
+          if (item?.id) rejected.set(item.id, item.error || 'rejected');
+        }
+        const accepted = Number(answer.accepted) || 0;
+        const duplicates = Number(answer.duplicates) || 0;
+        if (accepted + duplicates + rejected.size < batch.length) {
+          throw new Error('Replay did not account for the whole batch');
+        }
+        const synced = new Set(batch.map((play) => play.id).filter((id) => !rejected.has(id)));
+        if (!synced.size && !rejected.size) {
+          throw new Error('Replay did not report the batch');
+        }
+        stored = stored.map((play) => {
+          if (synced.has(play.id)) {
+            const copy = { ...play, localSynced: true };
+            delete copy.localUploadError;
+            return copy;
+          }
+          const error = rejected.get(play.id);
+          if (error) return { ...play, localSynced: false, localUploadError: error };
+          return play;
+        });
+        this.writeStored(stored);
+      }
+      this.lastSyncAt = new Date().toISOString();
+      this.lastSyncError = null;
+    } catch (error) {
+      this.lastSyncError = error instanceof Error ? error.message : 'Replay sync failed';
+    }
+    this.emitSync();
+    return this.getSyncStatus();
+  }
+
+  /** One record in the EVENTS.md wire shape, with the hardware-name switches applied. */
+  private wireEvent(play: PlayEvent, config: WebReplayConfig): Record<string, unknown> {
+    const event = { ...play } as Record<string, unknown>;
+    delete event.localFromDownload;
+    delete event.localScrobbled;
+    delete event.localSynced;
+    delete event.localUploadError;
+    if (!config.sendModel && event.deviceInfo) {
+      const info = { ...(event.deviceInfo as DeviceInfo) };
+      delete info.model;
+      event.deviceInfo = info;
+    }
+    if (!config.sendOutputNames && event.output) {
+      const output = { ...(event.output as NonNullable<PlayEvent['output']>) };
+      delete output.name;
+      event.output = output;
+    }
+    return event;
   }
 
   async download(opts: { items: TrackItem[]; group: DownloadGroup }): Promise<void> {
@@ -1515,6 +1878,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   async addListener(
     event: 'network',
     fn: (n: NetworkState) => void,
+  ): Promise<PluginListenerHandle>;
+  async addListener(
+    event: 'sync',
+    fn: (s: SyncStatus) => void,
   ): Promise<PluginListenerHandle>;
   async addListener(
     event: string,
