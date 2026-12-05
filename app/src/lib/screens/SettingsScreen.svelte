@@ -151,6 +151,10 @@
     void settings.patch({ backgroundMotion: value as 'system' | 'always' | 'off' });
   }
 
+  function setDotsFollow(value: string): void {
+    void settings.patch({ dotsFollow: value as 'voice' | 'whole' });
+  }
+
   async function deleteAll(): Promise<void> {
     if (!confirm('Delete every downloaded track? They can be downloaded again later.')) return;
     try {
@@ -320,10 +324,23 @@
         <option value="off">Off</option>
       </select>
     </div>
+    <div class="setting-row">
+      <label class="setting-name" for="dots-follow">Dots follow</label>
+      <select
+        id="dots-follow"
+        class="select"
+        value={settings.s.dotsFollow}
+        onchange={(e) => setDotsFollow(e.currentTarget.value)}
+      >
+        <option value="voice">Voice</option>
+        <option value="whole">Whole song</option>
+      </select>
+    </div>
     <p class="setting-note">
       The halftone dots behind Home and Now playing. “Follow system” honours the reduced-motion
       preference; “Always” animates even on desktops that ask for less motion. Desktop starts on
-      Always, phones on Follow system.
+      Always, phones on Follow system. On Now playing, “Dots follow” sets what makes them swell:
+      the singing voice (instruments behind it matter less) or the whole song's loudness.
     </p>
   </section>
 

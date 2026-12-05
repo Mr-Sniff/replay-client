@@ -14,7 +14,7 @@ import kotlin.math.sqrt
 
 /**
  * Turns PCM frames from [LevelTap] into the 'levels' payload: overall RMS, a fast peak follower,
- * 8 auto-gained log-spaced bands and a bass-onset flag.
+ * 8 auto-gained log-spaced bands, a bass-onset flag and a mid/side vocal estimate.
  *
  * DSP only: no Android or player objects, no allocations while audio is flowing. One instance is
  * only ever touched by the audio thread (except [reset] / the volatile reads from the UI thread).
@@ -47,6 +47,16 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
         private const val BEAT_RATIO = 1.18f
         private const val BEAT_MIN_AMPLITUDE = 0.004f
         private const val BEAT_MIN_INTERVAL_S = 0.26f
+
+        /* Vocal estimate: mid minus a scaled side, summed over the singing range only. */
+        private const val VOCAL_LOW_HZ = 250f
+        private const val VOCAL_HIGH_HZ = 4_000f
+        private const val VOCAL_CORE_LOW_HZ = 300f
+        private const val VOCAL_CORE_HIGH_HZ = 3_400f
+        private const val VOCAL_SIDE_K = 1.2f
+        private const val VOCAL_CORE_GAIN = 1.5f
+        private const val VOCAL_ATTACK_S = 0.030f
+        private const val VOCAL_RELEASE_S = 0.150f
     }
 
     /** Frames (for all channels) written since the last flush. Read by the UI thread. */
@@ -69,6 +79,8 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
     private var supported = false
 
     private val mono = FloatArray(WINDOW)
+    private val mid = FloatArray(WINDOW)
+    private val side = FloatArray(WINDOW)
     private var monoFill = 0
 
     /* Per-epoch coefficients, derived from the sample rate in [flush]. */
@@ -79,6 +91,8 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
     private var agcDecay = 0f
     private var beatAverageCoef = 0f
     private var beatMinFrames = 0L
+    private var vocalAttackCoef = 0f
+    private var vocalReleaseCoef = 0f
 
     /* Smoothing / auto-gain state. */
     private var rmsSmooth = 0f
@@ -88,6 +102,7 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
     private val bandRaw = FloatArray(BAND_COUNT)
     private var bassAverage = 0f
     private var lastBeatFrame = Long.MIN_VALUE / 4
+    private var vocalValue = 0f
 
     /* FFT scratch and tables (fixed 1024-point radix-2). */
     private val re = FloatArray(FFT_SIZE)
@@ -106,6 +121,13 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
     }
     private val bandStart = IntArray(BAND_COUNT)
     private val bandEnd = IntArray(BAND_COUNT)
+    /** Per-bin power of the mid window, kept between the mid and side FFTs. */
+    private val midPower = FloatArray(FFT_SIZE / 2)
+    /** Per-bin vocal weighting (1 outside 300–3400 Hz, VOCAL_CORE_GAIN inside). */
+    private val vocalWeight = FloatArray(FFT_SIZE / 2)
+    private var vocalWeightSum = 1f
+    private var vocalStart = 0
+    private var vocalEnd = 0
 
     /**
      * New stream epoch (initial configure, seek, gapless transition, end of stream): the frame
@@ -151,18 +173,36 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
         var frame = 0
         while (frame < frames) {
             var sum = 0f
+            var first = 0f
+            var second = 0f
             var channel = 0
             while (channel < channelCount) {
-                sum += if (isFloat) buffer.getFloat() else buffer.getShort() / 32_768f
+                val sample = if (isFloat) buffer.getFloat() else buffer.getShort() / 32_768f
+                if (channel == 0) first = sample
+                if (channel == 1) second = sample
+                sum += sample
                 channel++
             }
             val value = sum / channelCount
-            mono[monoFill++] = value
+            mono[monoFill] = value
+            if (channelCount >= 2) {
+                mid[monoFill] = (first + second) * 0.5f
+                side[monoFill] = (first - second) * 0.5f
+            } else {
+                // Mono: there is no side signal, so the vocal estimate is band-limited mid energy.
+                mid[monoFill] = value
+                side[monoFill] = 0f
+            }
+            monoFill++
             framesSinceFlush++
             if (monoFill == WINDOW) {
                 analyze()
                 // Keep the overlap (none at HOP == WINDOW), drop the rest.
-                if (WINDOW > HOP) System.arraycopy(mono, HOP, mono, 0, WINDOW - HOP)
+                if (WINDOW > HOP) {
+                    System.arraycopy(mono, HOP, mono, 0, WINDOW - HOP)
+                    System.arraycopy(mid, HOP, mid, 0, WINDOW - HOP)
+                    System.arraycopy(side, HOP, side, 0, WINDOW - HOP)
+                }
                 monoFill = WINDOW - HOP
             }
             frame++
@@ -174,6 +214,7 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
         peakFollower = 0f
         bassAverage = 0f
         lastBeatFrame = Long.MIN_VALUE / 4
+        vocalValue = 0f
         bandMax.fill(0f)
         bandValue.fill(0f)
         bandRaw.fill(0f)
@@ -185,6 +226,8 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
         agcDecay = exp(-dt / BAND_AGC_DECAY_S)
         beatAverageCoef = 1f - exp(-dt / BEAT_AVERAGE_S)
         beatMinFrames = (BEAT_MIN_INTERVAL_S * sampleRate).toLong()
+        vocalAttackCoef = 1f - exp(-dt / VOCAL_ATTACK_S)
+        vocalReleaseCoef = 1f - exp(-dt / VOCAL_RELEASE_S)
     }
 
     private fun configureBands() {
@@ -199,6 +242,28 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
             bandStart[band] = start
             bandEnd[band] = end
         }
+        configureVocalBins(maxBin)
+    }
+
+    /** Bin range and weighting for the vocal estimate, derived from the sample rate. */
+    private fun configureVocalBins(maxBin: Int) {
+        vocalWeight.fill(0f)
+        val start = ceil(VOCAL_LOW_HZ * FFT_SIZE / sampleRate).toInt().coerceIn(1, maxBin - 1)
+        val end = ceil(VOCAL_HIGH_HZ * FFT_SIZE / sampleRate).toInt().coerceIn(start + 1, maxBin)
+        vocalStart = start
+        vocalEnd = end
+        var weightSum = 0f
+        for (bin in start until end) {
+            val hz = bin * sampleRate.toFloat() / FFT_SIZE
+            val weight = if (hz >= VOCAL_CORE_LOW_HZ && hz <= VOCAL_CORE_HIGH_HZ) {
+                VOCAL_CORE_GAIN
+            } else {
+                1f
+            }
+            vocalWeight[bin] = weight
+            weightSum += weight
+        }
+        vocalWeightSum = weightSum.coerceAtLeast(1f)
     }
 
     private fun analyze() {
@@ -210,10 +275,8 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
             sumSquares += sample * sample
             val magnitude = abs(sample)
             if (magnitude > windowPeak) windowPeak = magnitude
-            re[i] = sample * hann[i]
-            im[i] = 0f
         }
-        fft()
+        fft(mono)
 
         val rms = sqrt(sumSquares / WINDOW)
         rmsSmooth += (rms - rmsSmooth) * rmsCoef
@@ -255,13 +318,40 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
             lastBeatFrame = framesSinceFlush
         }
 
+        // Vocal estimate: the mid signal minus a scaled side signal. Wide/panned instruments live
+        // mostly in the side channel, so subtracting it leaves centred singing. Two FFTs per window
+        // (mid, then side) keep the same HOP; only the vocal bins are summed.
+        fft(mid)
+        for (bin in 0 until FFT_SIZE / 2) {
+            val r = re[bin]
+            val i = im[bin]
+            midPower[bin] = r * r + i * i
+        }
+        fft(side)
+        var vocalEnergy = 0f
+        for (bin in vocalStart until vocalEnd) {
+            val r = re[bin]
+            val i = im[bin]
+            val residual = midPower[bin] - VOCAL_SIDE_K * (r * r + i * i)
+            if (residual > 0f) vocalEnergy += residual * vocalWeight[bin]
+        }
+        // Weighted average bin amplitude: 0..1-ish and, unlike an AGC value, it keeps phrase-to-
+        // phrase dynamics so DotMatrix can rank it honestly over the last 30 s.
+        val vocalAmplitude = sqrt(vocalEnergy / vocalWeightSum) * (2f / WINDOW)
+        val vocalCoefficient = if (vocalAmplitude > vocalValue) vocalAttackCoef else vocalReleaseCoef
+        vocalValue += (vocalAmplitude - vocalValue) * vocalCoefficient
+
         // The window just analysed covers [framesSinceFlush - WINDOW, framesSinceFlush); its
         // centre (a half hop back) is the timestamp that best matches what is being heard.
-        ring.push(framesSinceFlush - WINDOW / 2, rmsSmooth, peakFollower, bandValue, beat)
+        ring.push(framesSinceFlush - WINDOW / 2, rmsSmooth, peakFollower, bandValue, beat, vocalValue)
     }
 
-    /** In-place iterative radix-2 Cooley-Tukey FFT. */
-    private fun fft() {
+    /** In-place iterative radix-2 Cooley-Tukey FFT of [input], windowed into [re]/[im]. */
+    private fun fft(input: FloatArray) {
+        for (i in 0 until FFT_SIZE) {
+            re[i] = input[i] * hann[i]
+            im[i] = 0f
+        }
         for (i in 1 until FFT_SIZE) {
             val j = bitReverse[i]
             if (j > i) {
@@ -302,6 +392,8 @@ internal class LevelFrame {
     var peak: Float = 0f
     val bands: FloatArray = FloatArray(LevelAnalyzer.BAND_COUNT)
     var beat: Boolean = false
+    /** Mid-minus-side singing-range amplitude, smoothed, 0..1-ish. */
+    var vocal: Float = 0f
 }
 
 /**
@@ -329,7 +421,7 @@ internal class LevelRing(private val capacity: Int = 128) {
         }
     }
 
-    fun push(stampFrames: Long, rms: Float, peak: Float, bands: FloatArray, beat: Boolean) {
+    fun push(stampFrames: Long, rms: Float, peak: Float, bands: FloatArray, beat: Boolean, vocal: Float) {
         synchronized(lock) {
             val index: Int
             if (size < capacity) {
@@ -344,6 +436,7 @@ internal class LevelRing(private val capacity: Int = 128) {
             frame.rms = rms
             frame.peak = peak
             frame.beat = beat
+            frame.vocal = vocal
             System.arraycopy(bands, 0, frame.bands, 0, frame.bands.size)
         }
     }
@@ -370,6 +463,7 @@ internal class LevelRing(private val capacity: Int = 128) {
             out.rms = frame.rms
             out.peak = frame.peak
             out.beat = frame.beat
+            out.vocal = frame.vocal
             System.arraycopy(frame.bands, 0, out.bands, 0, out.bands.size)
             return true
         }

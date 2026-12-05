@@ -226,6 +226,7 @@
         canvas,
         spacing: 10,
         motion: settings.s.backgroundMotion,
+        follow: settings.s.dotsFollow,
         // Beat waves start at the cover. Canvas and cover share the sliding sheet, so the
         // relative position is right even mid-animation.
         origin: () => {
@@ -301,6 +302,10 @@
 
   $effect(() => {
     matrix?.setMotion(settings.s.backgroundMotion);
+  });
+
+  $effect(() => {
+    matrix?.setFollow(settings.s.dotsFollow);
   });
 
   // Cover and title crossfade on every track change; direction comes from the action that made

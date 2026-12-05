@@ -9,12 +9,19 @@
   import { autoDownload } from '../stores/auto-download.svelte';
   import { albumArt, artistArt } from '../api/art';
   import { humanDuration, plural } from '../format';
-  import { addToQueue, downloadAlbum, playNext, playSongs, shuffleSongs } from '../play';
+  import { addToQueue, downloadAlbum, playNext, playSongs, shuffleSongs, songFromTrack } from '../play';
   import Sheet from '../components/Sheet.svelte';
   import HalftoneHeader from '../components/HalftoneHeader.svelte';
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
   import AlbumCard from '../components/AlbumCard.svelte';
+  import TrackRow from '../components/TrackRow.svelte';
+
+  interface ArtistTopEntry {
+    song: Song;
+    ms: number;
+    plays: number;
+  }
 
   let { id }: { id: string } = $props();
 
@@ -41,8 +48,90 @@
     return { ms, plays: count };
   });
 
+  /** The listener's own most-played tracks for this artist, from the local play log. */
+  const topEntries = $derived.by(() => {
+    const out: ArtistTopEntry[] = [];
+    const name = artist?.name ?? '';
+    const artistId = artist?.id ?? '';
+    if (!name) return out;
+    const bySong = new Map<string, ArtistTopEntry>();
+    for (const play of plays.merged(player.currentPlay)) {
+      const recordArtistId = play.track.artistId;
+      const matches = recordArtistId
+        ? recordArtistId === artistId
+        : (play.track.artist ?? '').toLowerCase() === name.toLowerCase();
+      if (!matches) continue;
+      const key = play.track.navidromeId || `${play.track.title}::${play.track.album}`;
+      let entry = bySong.get(key);
+      if (!entry) {
+        entry = { song: songFromTrack(play.track), ms: 0, plays: 0 };
+        bySong.set(key, entry);
+      }
+      entry.ms += Math.max(0, play.msPlayed || 0);
+      entry.plays += 1;
+    }
+    for (const entry of bySong.values()) out.push(entry);
+    return out.sort((a, b) => b.ms - a.ms);
+  });
+
+  let topExpanded = $state(false);
+  let topFallback = $state<Song[]>([]);
+  let fallbackFor = '';
+  let fallbackSeq = 0;
+
+  /** No local plays yet: fall back to Navidrome's top songs for the artist. */
+  $effect(() => {
+    const name = artist?.name ?? '';
+    if (topEntries.length) {
+      if (fallbackFor) {
+        fallbackFor = '';
+        topFallback = [];
+      }
+      return;
+    }
+    if (!name || fallbackFor === name) return;
+    fallbackFor = name;
+    void loadTopSongs(name);
+  });
+
+  async function loadTopSongs(name: string): Promise<void> {
+    const seq = ++fallbackSeq;
+    try {
+      const list = await auth.require().getTopSongs(name, 10);
+      if (seq === fallbackSeq && fallbackFor === name) topFallback = list;
+    } catch {
+      if (seq === fallbackSeq && fallbackFor === name) topFallback = [];
+    }
+  }
+
+  function minuteLabel(ms: number): string {
+    const minutes = ms / 60000;
+    return minutes < 1 ? '<1 min' : `${Math.round(minutes)} min`;
+  }
+
+  const topRows = $derived.by(() => {
+    if (topEntries.length) {
+      return topEntries.map((entry) => ({
+        song: entry.song,
+        meta: `${entry.plays} ${plural(entry.plays, 'play')} · ${minuteLabel(entry.ms)}` as string | undefined,
+      }));
+    }
+    return topFallback.map((song) => ({ song, meta: undefined as string | undefined }));
+  });
+  const visibleTopRows = $derived(topRows.slice(0, topExpanded ? 10 : 5));
+  const topIsLocal = $derived(topEntries.length > 0);
+
+  function playTopSong(index: number): void {
+    const list = topRows.map((row) => row.song);
+    if (!list.length) return;
+    void playSongs(list, index, {
+      context: { type: 'artist', id: artist?.id, name: artist?.name },
+    });
+  }
+
   $effect(() => {
     const artistId = id;
+    topExpanded = false;
     if (!artistId) return;
     void load(artistId);
   });
@@ -174,6 +263,30 @@
       <button class="text-btn accent" onclick={() => load(id)}>Try again</button>
     </div>
   {:else if artist}
+    {#if visibleTopRows.length}
+      <div class="sec-head">
+        <h2 class="h2">{topIsLocal ? 'Your top songs' : 'Top songs'}</h2>
+        <span class="mini-note">{topRows.length} {plural(topRows.length, 'track')}</span>
+      </div>
+      <div class="list top-songs">
+        {#each visibleTopRows as row, i (row.song.id || `${row.song.title}:${i}`)}
+          <TrackRow
+            song={row.song}
+            index={i}
+            meta={row.meta}
+            stagger={i < 12 ? i : 0}
+            onplay={() => playTopSong(i)}
+          />
+        {/each}
+      </div>
+      {#if topRows.length > 5 && !topExpanded}
+        <button class="show-all" onclick={() => (topExpanded = true)}>
+          Show more
+          <Icon name="chevronDown" size={18} />
+        </button>
+      {/if}
+    {/if}
+
     <div class="sec-head"><h2 class="h2">Albums</h2><span class="mini-note">{albums.length} {plural(albums.length, 'release')}</span></div>
     {#if albums.length}
       <div class="grid">

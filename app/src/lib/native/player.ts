@@ -219,6 +219,7 @@ export interface AudioLevels {
   peak: number;               // fast peak follower
   bands: number[];            // 8 log-spaced frequency bands, low → high, each normalised 0..1
   beat: boolean;              // true on the frame a bass onset is detected
+  vocal?: number;             // mid-minus-side singing-range amplitude, smoothed (~0..1)
 }
 
 export interface NetworkState {
@@ -295,7 +296,9 @@ export interface ReplayPlayerPlugin {
   pause(): Promise<void>;
   toggle(): Promise<void>;
   next(): Promise<void>;                          // reasonEnd/reasonStart = fwdbtn
-  previous(): Promise<void>;                      // restarts the song if position > 3 s, else previous item; backbtn
+  // Restarts the song if position > 3 s, else the previous item (backbtn). force: always the
+  // previous item (mini-bar swipe).
+  previous(opts?: { force?: boolean }): Promise<void>;
   seekTo(opts: { positionMs: number }): Promise<void>;
   skipTo(opts: { index: number }): Promise<void>; // tap in queue: reasonEnd fwdbtn, reasonStart clickrow
   addNext(opts: { items: TrackItem[]; context?: PlayContext }): Promise<void>;

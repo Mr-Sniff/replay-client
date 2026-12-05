@@ -1033,6 +1033,11 @@ code { font-family: var(--mono); }
   font-variant-numeric: tabular-nums;
   padding-left: 8px;
 }
+/* Play count + minutes on the artist page's "Your top songs" rows. */
+.track-dur.track-meta {
+  font-size: var(--fs-11);
+  white-space: nowrap;
+}
 .track.is-current .track-title { font-weight: 700; }
 .track.is-current .track-no { color: var(--text); }
 .track-hit:active { background: var(--panel-2); }
@@ -1940,16 +1945,39 @@ code { font-family: var(--mono); }
 .topcard {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   width: 100%;
-  margin-top: 20px;
   padding: 16px;
   text-align: left;
   background: var(--panel);
   border: 1px solid var(--hairline);
   border-radius: var(--r-card);
 }
-.topcard .cover { width: 96px; flex: 0 0 96px; }
+.topcard-main {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  border-radius: inherit;
+}
+.topcard .cover { width: 112px; flex: 0 0 112px; }
+.topcard-main:active { transform: none; }
+.topcard-play {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tint-1);
+  color: var(--on-tint);
+  transition: background-color 600ms ease, color 600ms ease;
+}
+.topcard-play:active { transform: scale(.94); }
+.topcard-play:disabled { opacity: .7; }
 .topcard-info { flex: 1; min-width: 0; display: block; }
 .top-name {
   display: block;
@@ -2003,6 +2031,33 @@ code { font-family: var(--mono); }
   font-weight: 600;
   color: var(--text-2);
 }
+/* Artists and albums sit in horizontal shelves; the desktop shell widens them into grids. */
+.artist-tile {
+  flex: 0 0 112px;
+  width: 112px;
+  align-items: center;
+  text-align: center;
+}
+.artist-tile .cover { width: 112px; }
+.artist-tile .tile-title,
+.artist-tile .tile-artist { width: 100%; text-align: center; }
+.show-all {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 10px;
+  padding: 0 16px;
+  border-radius: var(--r-card);
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  color: var(--text-2);
+  font-size: var(--fs-13);
+  font-weight: 600;
+}
+.show-all:active { background: var(--panel-press); transform: none; }
 .search-empty {
   display: flex;
   flex-direction: column;
@@ -2050,8 +2105,41 @@ code { font-family: var(--mono); }
   height: 100%;
   padding: 0 8px 0 12px;
   text-align: left;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .mini-open .cover { width: 44px; flex: 0 0 44px; }
+/* The mini bar swipes: never let the browser start a native image drag on the cover. */
+.mini-open img { -webkit-user-drag: none; user-select: none; pointer-events: none; }
+.mini-stage {
+  position: relative;
+  display: block;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+/* One full cover+title block per track, stacked so they can slide past each other. */
+.mini-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.mini-layer.leaving { pointer-events: none; }
+.mini-layer.dragging { transition: none; }
+.mini-layer.spring {
+  transition: transform 220ms cubic-bezier(.22, .8, .2, 1), opacity 220ms ease;
+}
+.mini-layer.enter-fade { animation: mini-in 260ms ease both; }
+.mini-layer.exit-fade { animation: mini-out 260ms ease both; }
+.mini-layer.exit-next { animation: mini-swipe-out-left 260ms ease-out both; }
+.mini-layer.exit-prev { animation: mini-swipe-out-right 260ms ease-out both; }
+.mini-layer.enter-next { animation: mini-swipe-in-right 260ms ease-out both; }
+.mini-layer.enter-prev { animation: mini-swipe-in-left 260ms ease-out both; }
 .mini-art {
   position: relative;
   width: 44px;
@@ -2061,22 +2149,9 @@ code { font-family: var(--mono); }
   overflow: hidden;
 }
 .mini-art .cover { width: 100%; height: 100%; aspect-ratio: auto; }
-.mini-art-layer { position: absolute; inset: 0; }
-.mini-art-layer.leaving { animation: mini-out 260ms ease both; }
-.mini-art-layer:not(.leaving) { animation: mini-in 260ms ease both; }
-.mini-text { position: relative; min-width: 0; flex: 1; }
-.mini-text-layer {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-.mini-text-layer.leaving {
-  position: absolute;
-  inset: 0;
-  animation: mini-out 260ms ease both;
-}
-.mini-text-layer:not(.leaving) { animation: mini-in 260ms ease both; }
+.mini-text { position: relative; min-width: 0; flex: 1; display: block; }
+.mini-title,
+.mini-artist { display: block; }
 @keyframes mini-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -2084,6 +2159,28 @@ code { font-family: var(--mono); }
 @keyframes mini-out {
   from { opacity: 1; }
   to { opacity: 0; }
+}
+@keyframes mini-swipe-out-left {
+  from {
+    transform: translate3d(var(--from-x, 0px), 0, 0);
+    opacity: var(--from-o, 1);
+  }
+  to { transform: translate3d(-100%, 0, 0); opacity: 0; }
+}
+@keyframes mini-swipe-out-right {
+  from {
+    transform: translate3d(var(--from-x, 0px), 0, 0);
+    opacity: var(--from-o, 1);
+  }
+  to { transform: translate3d(100%, 0, 0); opacity: 0; }
+}
+@keyframes mini-swipe-in-right {
+  from { transform: translate3d(100%, 0, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+@keyframes mini-swipe-in-left {
+  from { transform: translate3d(-100%, 0, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
 }
 .mini-title {
   font-size: var(--fs-13);
@@ -3499,6 +3596,24 @@ code { font-family: var(--mono); }
   grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
   gap: 24px 20px;
 }
+/* Search keeps its Top result / Artists / Albums / Songs order, with wider shelves on desktop. */
+.desktop .search-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 20px;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+}
+.desktop .search-row .tile,
+.desktop .search-row .artist-tile {
+  width: 100%;
+  flex: none;
+}
+.desktop .search-row .tile .cover,
+.desktop .search-row .artist-tile .cover { width: 100%; }
+.desktop .topcard .cover { width: 132px; flex-basis: 132px; }
+.desktop .topcard-main:hover .cover { filter: brightness(1.08); }
 .desktop .settings-card { max-width: 900px; }
 .desktop .shead, .desktop .lib-head { max-width: 900px; }
 .desktop .track { min-height: 46px; padding-right: 8px; border-radius: 10px; }

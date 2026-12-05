@@ -3,9 +3,10 @@
  *
  * One canvas → one rAF loop. Dots sit on a 45° grid, take the colour of the cover pixel beneath
  * them, and size themselves from that pixel's brightness. While music plays the audio levels fold
- * into the picture: every dot breathes together with smoothed loudness (RMS plus bass), and each
- * detected beat sends a ring outward from the cover centre (a soft ring every ~2.6 s in quiet
- * passages without beats). Everything is smoothed, so it never snaps.
+ * into the picture: every dot breathes together with smoothed loudness — the estimated voice by
+ * default on Now playing, the whole mix elsewhere — and each detected beat sends a ring outward
+ * from the cover centre (a soft ring every ~2.6 s in quiet passages without beats). Everything is
+ * smoothed, so it never snaps.
  */
 
 import { fallbackPalette, type Palette } from '../color';
@@ -14,6 +15,9 @@ import { energy } from '../energy';
 
 /** How the dots treat the OS reduced-motion preference. */
 export type DotMotion = 'system' | 'always' | 'off';
+
+/** What drives the shared dot size: the estimated voice, or the whole song's loudness. */
+export type DotFollow = 'voice' | 'whole';
 
 export interface DotMatrixOptions {
   canvas: HTMLCanvasElement;
@@ -24,6 +28,12 @@ export interface DotMatrixOptions {
    * motion (the desktop default), 'off' keeps the field still.
    */
   motion?: DotMotion;
+  /**
+   * Dot size driver. 'voice' follows the mid/side vocal estimate when the levels frame carries
+   * one; 'whole' (the default here, so other instances keep the old behaviour) follows overall
+   * loudness. Now playing passes the user setting explicitly.
+   */
+  follow?: DotFollow;
   /** Called when the canvas enters or leaves the viewport. */
   onVisibility?: (visible: boolean) => void;
   /**
@@ -98,6 +108,13 @@ const BREATHE_MAX = 1.3;
 /** Loudness percentiles (of the last ~30 s) that map to the smallest and largest dots. */
 const LOW_PCT = 0.25;
 const HIGH_PCT = 0.9;
+
+/** Vocal rank smoothing: quick enough for syllables, slow enough not to flicker. */
+const VOCAL_ATTACK_MS = 80;
+const VOCAL_RELEASE_MS = 220;
+/** Below this rank the singer is between phrases; after QUIET_SETTLE_MS the dots fully settle. */
+const QUIET_RANK = 0.05;
+const QUIET_SETTLE_MS = 600;
 
 function parseCssColor(input: string): [number, number, number] | null {
   const value = input.trim();
@@ -213,6 +230,17 @@ export class DotMatrix {
   private dbLo = -30;
   private dbHi = -10;
   private rangeTs = 0;
+  /** Voice estimate from the levels frame; NaN while the player does not provide one. */
+  private vocal = Number.NaN;
+  /** Its own 30 s dB history and percentile range, mirroring the loudness ranking. */
+  private vocalHist = new Float32Array(900);
+  private vocalCount = 0;
+  private vocalPos = 0;
+  private vocalLo = -30;
+  private vocalHi = -10;
+  private vocalS = 0;
+  private quietSince = 0;
+  private follow: DotFollow = 'whole';
   private bassS = 0;
   /** Beat waves in flight: progress 0..1 and strength. */
   private rings: { p: number; s: number }[] = [];
@@ -243,6 +271,7 @@ export class DotMatrix {
     this.ramp = opts.ramp ? { ...opts.ramp, inset: opts.ramp.inset ?? 0 } : undefined;
     this.dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
     this.motion = opts.motion ?? 'system';
+    this.follow = opts.follow ?? 'whole';
     try {
       this.systemReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     } catch {
@@ -320,6 +349,13 @@ export class DotMatrix {
     this.syncLoop();
   }
 
+  /** Change what drives the dot size live (Settings → Dots follow). */
+  setFollow(follow: DotFollow): void {
+    if (this.follow === follow) return;
+    this.follow = follow;
+    this.quietSince = 0;
+  }
+
   /** Stop the loop while another full-screen layer covers this canvas. */
   setSuspended(suspended: boolean): void {
     if (this.suspended === suspended) return;
@@ -327,15 +363,30 @@ export class DotMatrix {
     this.syncLoop();
   }
 
-  setLevels(levels: { rms: number; bands: number[]; beat: boolean }): void {
+  setLevels(levels: { rms: number; bands: number[]; beat: boolean; vocal?: number }): void {
     this.rms = clamp(levels.rms, 0, 1);
     if (this.playing && this.rms > 1e-4) {
       this.dbHist[this.dbPos] = 20 * Math.log10(this.rms);
       this.dbPos = (this.dbPos + 1) % this.dbHist.length;
       this.dbCount = Math.min(this.dbCount + 1, this.dbHist.length);
     }
+    this.vocal = typeof levels.vocal === 'number' ? clamp(levels.vocal, 0, 1) : Number.NaN;
+    if (this.playing && Number.isFinite(this.vocal) && this.vocal > 1e-4) {
+      this.vocalHist[this.vocalPos] = 20 * Math.log10(this.vocal);
+      this.vocalPos = (this.vocalPos + 1) % this.vocalHist.length;
+      this.vocalCount = Math.min(this.vocalCount + 1, this.vocalHist.length);
+    }
     for (let i = 0; i < 8; i++) this.bands[i] = clamp(levels.bands[i] ?? 0, 0, 1);
     if (levels.beat && this.playing) this.spawnRing(0.55 + 0.55 * ((this.bands[0] + this.bands[1]) / 2));
+  }
+
+  /** Percentile range for a dB history: LOW_PCT maps to the bottom, HIGH_PCT to the top. */
+  private rangeFor(hist: Float32Array, count: number): { lo: number; hi: number } | null {
+    if (count < 20) return null;
+    const sorted = Array.from(hist.subarray(0, count)).sort((a, b) => a - b);
+    const at = (pct: number): number => sorted[Math.min(sorted.length - 1, Math.floor(pct * sorted.length))];
+    const lo = at(LOW_PCT);
+    return { lo, hi: Math.max(at(HIGH_PCT), lo + 1.5) };
   }
 
   /**
@@ -344,11 +395,18 @@ export class DotMatrix {
    * the time spent at each extreme the same for heavily compressed and dynamic songs.
    */
   private loudnessRange(): void {
-    if (this.dbCount < 20) return;
-    const sorted = Array.from(this.dbHist.subarray(0, this.dbCount)).sort((a, b) => a - b);
-    const at = (pct: number): number => sorted[Math.min(sorted.length - 1, Math.floor(pct * sorted.length))];
-    this.dbLo = at(LOW_PCT);
-    this.dbHi = Math.max(at(HIGH_PCT), this.dbLo + 1.5);
+    const range = this.rangeFor(this.dbHist, this.dbCount);
+    if (!range) return;
+    this.dbLo = range.lo;
+    this.dbHi = range.hi;
+  }
+
+  /** The same ranking for the vocal estimate, so phrases sit at a consistent size. */
+  private vocalRange(): void {
+    const range = this.rangeFor(this.vocalHist, this.vocalCount);
+    if (!range) return;
+    this.vocalLo = range.lo;
+    this.vocalHi = range.hi;
   }
 
   private spawnRing(strength: number): void {
@@ -616,13 +674,41 @@ export class DotMatrix {
     // Raw RMS of real music is small (≈0.05–0.3), so normalise it against a slowly decaying peak:
     // loud parts reach ~1 whatever the mastering level.
     const now = performance.now();
+    const hasVocal = Number.isFinite(this.vocal);
     if (now - this.rangeTs > 500) {
       this.rangeTs = now;
       this.loudnessRange();
+      if (hasVocal) this.vocalRange();
     }
     const db = 20 * Math.log10(Math.max(this.rms, 1e-4));
     this.rmsS += (clamp((db - this.dbLo) / (this.dbHi - this.dbLo), 0, 1) - this.rmsS) * ease(140);
     this.bassS += ((this.bands[0] + this.bands[1]) / 2 - this.bassS) * ease(90);
+
+    // With a voice estimate, size the dots from the singing instead of the whole mix (which
+    // instruments can hold up). Its own 30 s percentile rank keeps phrases at a consistent size;
+    // a faster attack/release than the overall loudness makes syllables visible.
+    let level = this.rmsS;
+    if (hasVocal) {
+      const vocalDb = 20 * Math.log10(Math.max(this.vocal, 1e-4));
+      const vocalTarget = clamp((vocalDb - this.vocalLo) / (this.vocalHi - this.vocalLo), 0, 1);
+      const vocalTau = vocalTarget > this.vocalS ? VOCAL_ATTACK_MS : VOCAL_RELEASE_MS;
+      this.vocalS += (vocalTarget - this.vocalS) * ease(vocalTau);
+      if (this.follow === 'voice') {
+        level = this.vocalS;
+        // Between phrases the rank sits at the floor of its history; after a short hold let the
+        // dots fully settle instead of hovering at a mid size.
+        if (vocalTarget <= QUIET_RANK) {
+          if (!this.quietSince) this.quietSince = now;
+          else if (now - this.quietSince > QUIET_SETTLE_MS) level = 0;
+        } else {
+          this.quietSince = 0;
+        }
+      } else {
+        this.quietSince = 0;
+      }
+    } else {
+      this.quietSince = 0;
+    }
 
     // Passages where no beat is detected still get a regular soft wave.
     if (this.playing && ts > 0 && performance.now() - this.lastRingTs > 1600 && this.rmsS > 0.15) {
@@ -637,7 +723,6 @@ export class DotMatrix {
     // Uniform, smooth breathing from loudness: every dot moves together, nothing jitters.
     // Where this moment ranks among the last ~30 s: quietest LOW_PCT → smallest dots, loudest
     // (1 - HIGH_PCT) → largest. Bass adds a small kick on top.
-    const level = this.rmsS;
     const breathe = 1 + amp * (BREATHE_MIN + (BREATHE_MAX - BREATHE_MIN) * level - 1 + 0.08 * this.bassS);
     const rings = this.rings;
     if (now - this.occTs > 250) {

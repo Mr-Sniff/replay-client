@@ -85,6 +85,8 @@ page.on('dialog', (dialog) => void dialog.accept());
 const tab = (name) => `nav.tabbar .tab:has-text("${name}")`;
 const segment = (name) => `.seg .segbtn:has-text("${name}")`;
 const npTitle = () => page.locator('.np-title').first().textContent();
+const miniTitle = async () =>
+  ((await page.locator('.mini-title').last().textContent()) ?? '').trim();
 
 async function settle(ms = 350) {
   await page.waitForTimeout(ms);
@@ -177,6 +179,23 @@ async function swipeRow(locator, direction) {
   await page.mouse.move(endX, y, { steps: 14 });
   await page.mouse.up();
   await settle(600);
+}
+
+/** Swipe the mini player sideways: left = next track, right = previous track. */
+async function swipeMini(direction) {
+  const locator = page.locator('.mini-open');
+  await locator.waitFor({ state: 'visible' });
+  const box = await locator.boundingBox();
+  assert(box, 'mini player is not visible');
+  const y = box.y + box.height / 2;
+  const distance = Math.min(170, box.width * 0.5);
+  const startX = direction === 'left' ? box.x + box.width - 24 : box.x + 24;
+  const endX = direction === 'left' ? startX - distance : startX + distance;
+  await page.mouse.move(startX, y);
+  await page.mouse.down();
+  await page.mouse.move(endX, y, { steps: 16 });
+  await page.mouse.up();
+  await settle(800);
 }
 
 /** Wait until the manage-playlists sheet has the list and its membership marks. */
@@ -335,6 +354,23 @@ try {
     await page.locator('.mini').waitFor({ state: 'visible', timeout: 10000 });
     await settle(1200);
     assert(await page.locator('.mini').isVisible(), 'mini player missing after play');
+  });
+
+  await check('mini player swipe left skips to the next track', async () => {
+    const before = await miniTitle();
+    assert(before.length > 0, 'mini player has no title before swipe');
+    await swipeMini('left');
+    const after = await miniTitle();
+    assert(after.length > 0, 'mini player has no title after swipe');
+    assert(after !== before, `swipe left did not change the track (${before} -> ${after})`);
+  });
+
+  await check('mini player swipe right goes back', async () => {
+    const before = await miniTitle();
+    await swipeMini('right');
+    const after = await miniTitle();
+    assert(after.length > 0, 'mini player has no title after the back swipe');
+    assert(after !== before, `swipe right did not change the track (${before} -> ${after})`);
   });
 
   await check('album add to queue shows exactly one toast', async () => {
@@ -912,6 +948,14 @@ try {
     assert(await page.locator('.mini').isVisible(), 'artist play did not start');
   });
 
+  await check('artist page lists your top songs after a play', async () => {
+    await page.locator('.top-songs .track').first().waitFor({ state: 'visible', timeout: 10000 });
+    const head = await page.locator('.sec-head').filter({ hasText: 'Your top songs' }).first().textContent();
+    assertIncludes(head, 'Your top songs');
+    const rows = await page.locator('.top-songs .track').count();
+    assert(rows > 0 && rows <= 5, `top songs shows ${rows} rows, expected 1–5`);
+  });
+
   await check('playlist page play', async () => {
     await page.click(tab('Library'));
     await page.click(segment('Playlists'));
@@ -1021,6 +1065,36 @@ try {
     await page.locator('.chip').first().click();
     await settle(300);
     assert((await page.locator('.search-input').inputValue()).length > 0, 'recent chip did not fill search');
+  });
+
+  await check('search puts the matching artist in the Top result before songs', async () => {
+    await page.fill('.search-input', 'helen');
+    // Wait for this query's results: the previous search's Top result is still on screen at first.
+    await page.locator('.topcard', { hasText: 'Artist' }).waitFor({ state: 'visible', timeout: 10000 });
+    const text = await page.locator('.topcard').textContent();
+    assertIncludes(text, 'Helen Sun');
+    assertIncludes(await page.locator('.sec-head', { hasText: 'Top result' }).first().textContent(), 'Top result');
+    const ordered = await page.evaluate(() => {
+      const top = document.querySelector('.topcard');
+      const songs = document.querySelector('.search-songs');
+      if (!top || !songs) return false;
+      return Boolean(top.compareDocumentPosition(songs) & Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+    assert(ordered, 'Top result does not come before the Songs list');
+    // The only matching artist is the Top result, so it isn't repeated in the Artists row.
+    assert((await page.locator('.search-row.artists .artist-tile', { hasText: 'Helen Sun' }).count()) === 0, 'Top result repeated in Artists');
+  });
+
+  await check('search shows five songs until Show all expands them', async () => {
+    const songs = page.locator('.search-songs .sres');
+    const initial = await songs.count();
+    assert(initial > 0 && initial <= 5, `songs list shows ${initial} rows before Show all`);
+    const showAll = page.locator('.show-all');
+    assert((await showAll.count()) > 0, 'no Show all button');
+    assertIncludes(await showAll.textContent(), 'Show all');
+    await showAll.click();
+    await settle(400);
+    assert((await songs.count()) > initial, 'Show all did not expand the songs list');
   });
 
   /* ---------------- activity ---------------- */

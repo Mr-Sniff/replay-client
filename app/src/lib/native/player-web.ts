@@ -154,6 +154,17 @@ function cloneEnergy(stats: EnergyStats): EnergyStats {
 const WEB_BEAT_RATIO = 1.35;
 const BEAT_MIN_GAP_MS = 260;
 
+/* Vocal estimate: mid minus a scaled side, summed over the singing range only. Mirrors the
+ * phone's LevelAnalyzer so both platforms drive the dots the same way. */
+const VOCAL_LOW_HZ = 250;
+const VOCAL_HIGH_HZ = 4000;
+const VOCAL_CORE_LOW_HZ = 300;
+const VOCAL_CORE_HIGH_HZ = 3400;
+const VOCAL_SIDE_K = 1.2;
+const VOCAL_CORE_GAIN = 1.5;
+const VOCAL_ATTACK_S = 0.03;
+const VOCAL_RELEASE_S = 0.15;
+
 export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private audio: HTMLAudioElement | null = null;
   private queue: TrackItem[] = [];
@@ -248,6 +259,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private analyserTried = false;
   private timeData: Uint8Array<ArrayBuffer> | null = null;
   private freqData: Uint8Array<ArrayBuffer> | null = null;
+  /* Mid/side analysers for the vocal estimate: same FFT range as the main analyser. */
+  private midAnalyser: AnalyserNode | null = null;
+  private sideAnalyser: AnalyserNode | null = null;
+  private midFreqData: Uint8Array<ArrayBuffer> | null = null;
+  private sideFreqData: Uint8Array<ArrayBuffer> | null = null;
+  private vocalLo = 0;
+  private vocalHi = 0;
+  private vocalWeight: Float32Array = new Float32Array(0);
+  private vocalWeightSum = 1;
+  private vocalValue = 0;
   private silentEmitted = false;
   private lastBeatAt = 0;
   private synthPhase = 0;
@@ -530,13 +551,69 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       const source = ctx.createMediaElementSource(this.audio);
       source.connect(analyser);
       analyser.connect(ctx.destination);
+
+      // Mid/side branches for the vocal estimate. They only feed analysers; a zero-gain node
+      // keeps them pulled by the graph without adding mid+side (= left) to the speakers.
+      const mid = ctx.createAnalyser();
+      const side = ctx.createAnalyser();
+      for (const node of [mid, side]) {
+        node.fftSize = 512;
+        node.smoothingTimeConstant = 0.72;
+        node.minDecibels = -90;
+        node.maxDecibels = -10;
+      }
+      const splitter = ctx.createChannelSplitter(2);
+      const midL = ctx.createGain();
+      const midR = ctx.createGain();
+      const sideL = ctx.createGain();
+      const sideR = ctx.createGain();
+      midL.gain.value = 0.5;
+      midR.gain.value = 0.5;
+      sideL.gain.value = 0.5;
+      sideR.gain.value = -0.5;
+      source.connect(splitter);
+      splitter.connect(midL, 0);
+      splitter.connect(midR, 1);
+      splitter.connect(sideL, 0);
+      splitter.connect(sideR, 1);
+      midL.connect(mid);
+      midR.connect(mid);
+      sideL.connect(side);
+      sideR.connect(side);
+      const silent = ctx.createGain();
+      silent.gain.value = 0;
+      mid.connect(silent);
+      side.connect(silent);
+      silent.connect(ctx.destination);
+
       this.audioCtx = ctx;
       this.analyser = analyser;
+      this.midAnalyser = mid;
+      this.sideAnalyser = side;
       this.timeData = new Uint8Array(analyser.fftSize);
       this.freqData = new Uint8Array(analyser.frequencyBinCount);
+      this.midFreqData = new Uint8Array(mid.frequencyBinCount);
+      this.sideFreqData = new Uint8Array(side.frequencyBinCount);
+      // Vocal bin range and weighting, derived from this context's sample rate.
+      const binHz = ctx.sampleRate / 2 / mid.frequencyBinCount;
+      this.vocalLo = Math.max(1, Math.floor(VOCAL_LOW_HZ / binHz));
+      this.vocalHi = Math.min(mid.frequencyBinCount - 1, Math.ceil(VOCAL_HIGH_HZ / binHz));
+      const weight = new Float32Array(mid.frequencyBinCount);
+      let weightSum = 0;
+      for (let i = this.vocalLo; i <= this.vocalHi; i++) {
+        const hz = (i + 0.5) * binHz;
+        const w = hz >= VOCAL_CORE_LOW_HZ && hz <= VOCAL_CORE_HIGH_HZ ? VOCAL_CORE_GAIN : 1;
+        weight[i] = w;
+        weightSum += w;
+      }
+      this.vocalWeight = weight;
+      this.vocalWeightSum = Math.max(1, weightSum);
+      this.vocalValue = 0;
     } catch {
       // Some browsers refuse a media source; the synthetic fallback keeps the dots moving.
       this.analyser = null;
+      this.midAnalyser = null;
+      this.sideAnalyser = null;
       void ctx.close().catch(() => undefined);
     }
   }
@@ -549,6 +626,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       peak: 0,
       bands: [0, 0, 0, 0, 0, 0, 0, 0],
       beat: false,
+      vocal: 0,
     });
   }
 
@@ -611,7 +689,36 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       const beat =
         bass > 0.12 && power > this.bassAverage * WEB_BEAT_RATIO && now - this.lastBeatAt > BEAT_MIN_GAP_MS;
       if (beat) this.lastBeatAt = now;
-      this.notifyListeners('levels', { rms, peak, bands, beat });
+
+      // Vocal estimate: per-bin mid power minus a scaled side power. Wide/panned instruments
+      // sit mostly in the side channel, so the residual tracks centred singing. Only the vocal
+      // bins are converted from dB bytes back to power, and both arrays are preallocated.
+      let vocal: number | undefined;
+      const midAnalyser = this.midAnalyser;
+      const sideAnalyser = this.sideAnalyser;
+      const midData = this.midFreqData;
+      const sideData = this.sideFreqData;
+      if (midAnalyser && sideAnalyser && midData && sideData && this.vocalHi > this.vocalLo) {
+        midAnalyser.getByteFrequencyData(midData);
+        sideAnalyser.getByteFrequencyData(sideData);
+        let vocalEnergy = 0;
+        const weight = this.vocalWeight;
+        const midMinDb = midAnalyser.minDecibels;
+        const midSpanDb = midAnalyser.maxDecibels - midAnalyser.minDecibels;
+        for (let i = this.vocalLo; i <= this.vocalHi; i++) {
+          const midPower = 10 ** ((midMinDb + (midData[i] / 255) * midSpanDb) / 10);
+          const sidePower = 10 ** ((midMinDb + (sideData[i] / 255) * midSpanDb) / 10);
+          const residual = midPower - VOCAL_SIDE_K * sidePower;
+          if (residual > 0) vocalEnergy += residual * weight[i];
+        }
+        // Weighted average bin amplitude: 0..1-ish and, unlike an AGC value, it keeps phrase-to-
+        // phrase dynamics so DotMatrix can rank it honestly over the last 30 s.
+        const amplitude = Math.sqrt(vocalEnergy / this.vocalWeightSum);
+        const tau = amplitude > this.vocalValue ? VOCAL_ATTACK_S : VOCAL_RELEASE_S;
+        this.vocalValue += (amplitude - this.vocalValue) * (1 - Math.exp(-dt / tau));
+        vocal = this.vocalValue;
+      }
+      this.notifyListeners('levels', { rms, peak, bands, beat, vocal });
       return;
     }
 
@@ -629,7 +736,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     });
     const beat = Math.sin(t * 1.05) > 0.996 && now - this.lastBeatAt > 500;
     if (beat) this.lastBeatAt = now;
-    this.notifyListeners('levels', { rms, peak: Math.min(1, rms * 1.35), bands, beat });
+    this.notifyListeners('levels', { rms, peak: Math.min(1, rms * 1.35), bands, beat, vocal: rms });
   }
 
   private emitLevelsFrame = (): void => {
@@ -1568,10 +1675,10 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     this.emitQueue();
   }
 
-  async previous(): Promise<void> {
+  async previous(opts?: { force?: boolean }): Promise<void> {
     this.cancelCrossfade();
     if (!this.state.current) return;
-    if ((this.state.positionMs || 0) > 3000 || this.index <= 0) {
+    if ((!opts?.force && (this.state.positionMs || 0) > 3000) || this.index <= 0) {
       await this.seekTo({ positionMs: 0 });
       return;
     }

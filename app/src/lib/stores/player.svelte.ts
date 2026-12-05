@@ -59,9 +59,9 @@ class PlayerStore {
     await ReplayPlayer.next();
   }
 
-  async previous(): Promise<void> {
+  async previous(force = false): Promise<void> {
     this.noteAction('previous');
-    await ReplayPlayer.previous();
+    await ReplayPlayer.previous(force ? { force: true } : undefined);
   }
 
   async skipTo(index: number): Promise<void> {

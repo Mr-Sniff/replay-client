@@ -2,7 +2,7 @@
 
 import { ReplayPlayer, type AudioLevels } from '../native/player';
 
-const ZERO: AudioLevels = { rms: 0, peak: 0, bands: [0, 0, 0, 0, 0, 0, 0, 0], beat: false };
+const ZERO: AudioLevels = { rms: 0, peak: 0, bands: [0, 0, 0, 0, 0, 0, 0, 0], beat: false, vocal: 0 };
 
 class LevelsStore {
   levels = $state<AudioLevels>(ZERO);

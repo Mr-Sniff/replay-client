@@ -193,9 +193,10 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     @PluginMethod
     fun previous(call: PluginCall) {
         logCall("previous")
+        val force = call.getBoolean("force", false) == true
 
         onService(call) { service ->
-            service.previous()
+            service.previous(force)
             call.resolve()
         }
     }

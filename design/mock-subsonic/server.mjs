@@ -552,6 +552,16 @@ const server = createServer((req, res) => {
         });
       }
 
+      case 'getTopSongs': {
+        const name = (params.get('artist') || '').trim().toLowerCase();
+        const count = Math.max(0, Number(params.get('count') || 10) || 10);
+        const list = songs
+          .filter((s) => s.artist.toLowerCase() === name)
+          .sort((a, b) => (b.playCount || 0) - (a.playCount || 0) || a.title.localeCompare(b.title))
+          .slice(0, count);
+        return ok(res, { topSongs: { song: list.map(withCover) } });
+      }
+
       case 'getPlaylists':
         return ok(res, { playlists: { playlist: playlists.map((p) => playlistJson(p)) } });
 

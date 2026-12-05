@@ -402,6 +402,18 @@ export class Subsonic {
     return res.randomSongs?.song ?? [];
   }
 
+  /** Navidrome's most played songs for an artist (used when the local log has no plays). */
+  async getTopSongs(artist: string, count = 10): Promise<Song[]> {
+    const key = cacheKey(this.creds.user, this.creds.server, `topSongs.${artist}.${count}`);
+    return cached(key, async () => {
+      const res = await this.call<{ topSongs?: { song?: Song[] } }>('getTopSongs', {
+        artist,
+        count,
+      });
+      return res.topSongs?.song ?? [];
+    });
+  }
+
   async search3(
     query: string,
     opts: {

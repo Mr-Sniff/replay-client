@@ -564,7 +564,8 @@ class PlaybackService : MediaSessionService() {
         emitState()
     }
 
-    fun previous() {
+    /** [force]: always go to the previous track (mini-bar swipe), never restart the current one. */
+    fun previous(force: Boolean = false) {
         DiagLog.log(
             "previous() count=${player.mediaItemCount} index=${player.currentMediaItemIndex} " +
                 "position=${player.currentPosition} hasNext=${player.hasNextMediaItem()} " +
@@ -572,7 +573,7 @@ class PlaybackService : MediaSessionService() {
         )
         cancelCrossfade()
         if (player.mediaItemCount == 0) return
-        if (player.currentPosition > 3000L) {
+        if (!force && player.currentPosition > 3000L) {
             // Restarting the song is a seek, not a new play record.
             player.seekTo(0L)
             emitState()
@@ -1687,6 +1688,7 @@ class PlaybackService : MediaSessionService() {
             put("peak", 0f)
             put("bands", JSONArray().apply { repeat(LevelAnalyzer.BAND_COUNT) { put(0f) } })
             put("beat", false)
+            put("vocal", 0f)
         })
     }
 
@@ -1698,6 +1700,7 @@ class PlaybackService : MediaSessionService() {
             put("peak", round3(frame.peak))
             put("bands", bands)
             put("beat", frame.beat)
+            put("vocal", round3(frame.vocal))
         }
     }
 

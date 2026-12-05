@@ -3,7 +3,7 @@
 import { Preferences } from '@capacitor/preferences';
 import type { NetworkState } from '../native/player';
 import type { TranscodeFormat } from '../api/subsonic';
-import type { DotMotion } from '../dots/DotMatrix';
+import type { DotFollow, DotMotion } from '../dots/DotMatrix';
 import { desktopApi, isDesktop } from '../desktop';
 
 const SETTINGS_KEY = 'rp.settings.v1';
@@ -47,6 +47,8 @@ export interface Settings {
   volume: number;
   /** Dot background animation: follow the OS, always animate, or keep it still. */
   backgroundMotion: DotMotion;
+  /** What sizes the dots: the estimated voice (default) or the whole song's loudness. */
+  dotsFollow: DotFollow;
 }
 
 export function defaultSettings(): Settings {
@@ -75,6 +77,7 @@ export function defaultSettings(): Settings {
     volume: 1,
     // Linux desktops often report reduced motion; animate by default in the desktop app.
     backgroundMotion: isDesktop ? 'always' : 'system',
+    dotsFollow: 'voice',
   };
 }
 

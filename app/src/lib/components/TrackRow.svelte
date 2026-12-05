@@ -22,6 +22,7 @@
     showArtist = false,
     number = true,
     stagger,
+    meta,
   }: {
     song: Song;
     index?: number;
@@ -31,6 +32,8 @@
     showArtist?: boolean;
     number?: boolean;
     stagger?: number;
+    /** Override the right-hand label (e.g. play count and minutes instead of the duration). */
+    meta?: string;
   } = $props();
 
   const isCurrent = $derived(player.isCurrent(song.id));
@@ -87,7 +90,7 @@
     {#if song.album}
       <span class="track-album">{song.album}</span>
     {/if}
-    <span class="track-dur">{song.duration ? clock(song.duration * 1000) : ''}</span>
+    <span class="track-dur" class:track-meta={Boolean(meta)}>{meta ?? (song.duration ? clock(song.duration * 1000) : '')}</span>
   </button>
   {#if onremove}
     <button class="track-more" aria-label={`Remove ${song.title}`} title="Remove" onclick={remove}>
