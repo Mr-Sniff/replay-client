@@ -186,6 +186,15 @@
           const r = art.getBoundingClientRect();
           return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         },
+        // The cover is an opaque box on top of the dots: skip the dots it hides. Not while the
+        // cover is faded out (e.g. lyrics view), where the dots behind it are visible.
+        occluder: () => {
+          const art = canvas?.parentElement?.querySelector<HTMLElement>('.now-art');
+          if (!art || art.offsetParent === null) return null;
+          const style = getComputedStyle(art);
+          if (style.visibility === 'hidden' || Number(style.opacity) < 0.99) return null;
+          return art.getBoundingClientRect();
+        },
         // Halftone blend into the accent plate behind the control panel.
         bottomRamp: {
           height: 95,

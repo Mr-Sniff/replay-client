@@ -256,7 +256,7 @@
       `Battery dropped ${fmtPct(stats.batteryDrop)} while discharging; level ${
         stats.batteryLevel >= 0 ? `${stats.batteryLevel}%` : 'unknown'
       }${stats.charging ? ' (charging)' : ''}.`,
-      `CPU ${fmtDur(stats.cpuMs)} · wall ${fmtDur(stats.wallMs)} · playback ${fmtDur(stats.playbackMs)} (stream ${fmtDur(
+      `CPU ${fmtDur(stats.cpuMs)} · running ${fmtDur(stats.wallMs)} · playback ${fmtDur(stats.playbackMs)} (stream ${fmtDur(
         stats.playbackStreamMs,
       )}, local ${fmtDur(stats.playbackLocalMs)})`,
       `Likely cause: ${likelyCause}`,
@@ -265,7 +265,7 @@
     ];
     for (const row of contextRows) {
       lines.push(
-        `${contextLabel(row)}: CPU ${fmtDur(row.cpuMs)}, wall ${fmtDur(row.wallMs)}, ${fmtPct(
+        `${contextLabel(row)}: CPU ${fmtDur(row.cpuMs)}, running ${fmtDur(row.wallMs)}, ${fmtPct(
           row.batteryDrop,
         )} dropped, ${cpuPerHour(row.cpuMs, row.wallMs)}`,
       );

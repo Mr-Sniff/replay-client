@@ -24,6 +24,11 @@ export interface DotMatrixOptions {
    */
   origin?: () => { x: number; y: number } | null;
   /**
+   * An opaque element drawn on top of the canvas (the cover), in client coordinates. Dots fully
+   * hidden behind it are not painted. Read every 250 ms.
+   */
+  occluder?: () => DOMRect | null;
+  /**
    * Halftone blend into a solid colour at the bottom edge: over the last `height` px the cover
    * dots shrink away while dots in `color()` grow until they merge into a solid fill.
    */
@@ -37,6 +42,9 @@ interface Dot {
   ph: number;
   dist: number;
   band: number;
+  /** sin/cos of the swell phase, so a frame needs no Math.sin per dot. */
+  sw: number;
+  cw: number;
 }
 
 interface Group {
@@ -124,6 +132,13 @@ export class DotMatrix {
   private spacing: number;
   private onVisibility?: (visible: boolean) => void;
   private origin?: () => { x: number; y: number } | null;
+  private occluder?: () => DOMRect | null;
+  /** Occluded box in canvas coordinates (already inset), or null. */
+  private occ: { l: number; t: number; r: number; b: number } | null = null;
+  private occTs = 0;
+  private rampColorTs = 0;
+  /** Until this time the accent may be fading, so the ramp re-reads it every frame. */
+  private rampHotUntil = 0;
   private ramp?: { height: number; color: () => string };
   private rampDots: { x: number; y: number; t: number }[] = [];
   private rampColor = '';
@@ -189,6 +204,7 @@ export class DotMatrix {
     this.spacing = opts.spacing ?? 10;
     this.onVisibility = opts.onVisibility;
     this.origin = opts.origin;
+    this.occluder = opts.occluder;
     this.ramp = opts.bottomRamp;
     this.dpr = Math.min(1.5, Math.max(1, window.devicePixelRatio || 1));
     try {
@@ -321,6 +337,8 @@ export class DotMatrix {
     }
     this.groups = this.makeDots(tone, W, H);
     this.drawn = false;
+    this.rampHotUntil = performance.now() + 2000;
+    this.occTs = 0;
     this.amp = this.playing && !this.reduced ? 1 : 0;
     this.syncLoop();
     if (this.reduced) this.draw(0, 16);
@@ -435,6 +453,8 @@ export class DotMatrix {
           ph: x * 0.018 + y * 0.028,
           dist,
           band: Math.min(7, Math.floor(dist * 8)),
+          sw: Math.sin(dist * 7),
+          cw: Math.cos(dist * 7),
         });
       }
     }
@@ -464,13 +484,14 @@ export class DotMatrix {
   private frame = (ts: number): void => {
     this.raf = 0;
     if (this.destroyed || !this.visible || !this.docVisible || this.reduced || this.suspended) return;
-    // Up to 60 fps with steady pacing on 60/90/120 Hz screens. Once paused and settled only the
-    // very slow idle swell moves, so ~10 fps looks the same and costs a fraction of the battery.
+    // 30 fps with steady pacing on 60/90/120 Hz screens: the dots move slowly, and half the
+    // frames halve the CPU. Once paused and settled only the very slow idle swell moves, so
+    // ~10 fps looks the same.
     const settled = !this.playing && this.amp === 0 && this.blend >= 1 && this.rings.length === 0;
     const since = ts - this.lastFrame;
-    if (since >= (settled ? 100 : 14)) {
-      const delta = this.lastFrame ? since : 16;
-      this.lastFrame = since > 100 ? ts : this.lastFrame + 16.67 * Math.max(1, Math.floor(since / 16.67));
+    if (since >= (settled ? 100 : 30)) {
+      const delta = this.lastFrame ? since : 33;
+      this.lastFrame = since > 100 ? ts : this.lastFrame + 33.33 * Math.max(1, Math.floor(since / 33.33));
       this.draw(ts, delta);
     }
     this.raf = requestAnimationFrame(this.frame);
@@ -519,6 +540,10 @@ export class DotMatrix {
     const level = this.rmsS;
     const breathe = 1 + amp * (BREATHE_MIN + (BREATHE_MAX - BREATHE_MIN) * level - 1 + 0.08 * this.bassS);
     const rings = this.rings;
+    if (now - this.occTs > 250) {
+      this.occTs = now;
+      this.occ = this.readOccluder();
+    }
 
     if (this.blend < 1) this.blend = Math.min(1, this.blend + dt / 600);
     const blending = this.blend < 1;
@@ -537,7 +562,12 @@ export class DotMatrix {
       // fades between songs. --tint-1 is a registered <color> property with a CSS transition, so
       // reading it every frame returns the same in-between colour the plate is showing. No
       // separate blending here: one clock, one colour.
-      this.rampColor = this.ramp.color() || this.rampColor || '#ffffff';
+      // Reading it means a style recalculation, so only every frame while the accent may be
+      // fading after a song change (or while the cover crossfade runs), otherwise twice a second.
+      if (blending || now < this.rampHotUntil || now - this.rampColorTs > 500 || !this.rampColor) {
+        this.rampColorTs = now;
+        this.rampColor = this.ramp.color() || this.rampColor || '#ffffff';
+      }
       const full = this.spacing * 0.74; // on a 45° grid this radius closes the gaps
       ctx.globalAlpha = 1;
       ctx.fillStyle = this.rampColor;
@@ -564,6 +594,21 @@ export class DotMatrix {
     energy.dotFrame(settled);
   }
 
+  /** The occluder's box in canvas coordinates, inset so no dot that peeks out is skipped. */
+  private readOccluder(): { l: number; t: number; r: number; b: number } | null {
+    const box = this.occluder?.();
+    if (!box || box.width < 40 || box.height < 40) return null;
+    const c = this.canvas.getBoundingClientRect();
+    // Largest dot radius (~spacing·0.52·1.9 with breathing and a wave) plus the rounded corner's
+    // diagonal cut-in.
+    const inset = this.spacing * 1.1 + 8;
+    const l = box.left - c.left + inset;
+    const t = box.top - c.top + inset;
+    const r = box.right - c.left - inset;
+    const b = box.bottom - c.top - inset;
+    return r > l && b > t ? { l, t, r, b } : null;
+  }
+
   /**
    * One path and one fill per colour group: thousands of separate fill() calls made phones stutter.
    * Covers both the current and the outgoing dot field during a crossfade.
@@ -578,15 +623,23 @@ export class DotMatrix {
   ): void {
     const ctx = this.ctx;
     if (!ctx) return;
+    const occ = this.occ;
+    // sin(a - b) = sin a·cos b − cos a·sin b, with sin a / cos a stored per dot.
+    const swell = 0.025 * amp + 0.015 * idle;
+    const sb = Math.sin(t * 0.7) * swell;
+    const cb = Math.cos(t * 0.7) * swell;
     for (const group of groups) {
       ctx.fillStyle = group.css;
       ctx.beginPath();
       for (const dot of group.dots) {
+        if (occ && dot.x > occ.l && dot.x < occ.r && dot.y > occ.t && dot.y < occ.b) continue;
         // A slow swell travelling outward, spatially smooth (depends only on distance).
-        let scale = breathe + (0.025 * amp + 0.015 * idle) * Math.sin(dot.dist * 7 - t * 0.7);
+        let scale = breathe + dot.sw * cb - dot.cw * sb;
         for (let i = 0; i < rings.length; i++) {
           const ring = rings[i];
           const d = dot.dist - ring.p * 1.1;
+          // Beyond ±0.25 the Gaussian is < 1e-4: skip the exp.
+          if (d > 0.25 || d < -0.25) continue;
           scale += amp * ring.s * (1 - ring.p) * 0.6 * Math.exp(-(d * d) / 0.0065);
         }
         const r = dot.r * scale;

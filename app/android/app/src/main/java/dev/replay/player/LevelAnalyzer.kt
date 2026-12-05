@@ -26,8 +26,11 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
         /** Analysis window in samples (~23 ms at 44.1 kHz). */
         const val WINDOW = 1024
 
-        /** Hop between windows; 50 % overlap gives ~86 analyses per second. */
-        const val HOP = 512
+        /**
+         * Hop between windows. No overlap: ~43 analyses per second, still above the 30 Hz the UI
+         * polls, at half the FFT work of 50 % overlap. Time constants scale with the hop.
+         */
+        const val HOP = WINDOW
 
         const val BAND_COUNT = 8
 
@@ -158,8 +161,8 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
             framesSinceFlush++
             if (monoFill == WINDOW) {
                 analyze()
-                // 50 % overlap: keep the newest half, drop the oldest.
-                System.arraycopy(mono, HOP, mono, 0, WINDOW - HOP)
+                // Keep the overlap (none at HOP == WINDOW), drop the rest.
+                if (WINDOW > HOP) System.arraycopy(mono, HOP, mono, 0, WINDOW - HOP)
                 monoFill = WINDOW - HOP
             }
             frame++
@@ -254,7 +257,7 @@ internal class LevelAnalyzer(private val ring: LevelRing) {
 
         // The window just analysed covers [framesSinceFlush - WINDOW, framesSinceFlush); its
         // centre (a half hop back) is the timestamp that best matches what is being heard.
-        ring.push(framesSinceFlush - HOP, rmsSmooth, peakFollower, bandValue, beat)
+        ring.push(framesSinceFlush - WINDOW / 2, rmsSmooth, peakFollower, bandValue, beat)
     }
 
     /** In-place iterative radix-2 Cooley-Tukey FFT. */
