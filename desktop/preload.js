@@ -30,6 +30,11 @@
  * @typedef {{ server: string, token: string, body: unknown }} PostEventsOptions
  * @typedef {{ status: number, json: unknown }} PostEventsResult
  *
+ * @typedef {{ supported: boolean, currentVersion?: string, available?: boolean,
+ *             version?: string, size?: number, error?: string }} UpdateCheckResult
+ * @typedef {{ supported: boolean, error?: string }} UpdateActionResult
+ * @typedef {{ percent: number }} UpdateProgress
+ *
  * @typedef {{ id: string, name: string, type: 'chromecast'|'dlna', model?: string }} CastDevice
  * @typedef {{ tool: 'ufw'|'firewalld', port: number, subnet: string, deviceId?: string }} CastFirewall
  * @typedef {{ id: string, title: string, artist: string, album: string, durationMs: number,
@@ -84,6 +89,34 @@ const api = {
 
   /** Hide to tray instead of quitting when the window is closed. @returns {Promise<boolean>} */
   setCloseToTray: (enabled) => invoke('desktop:set-close-to-tray', Boolean(enabled)),
+
+  /* ---- in-app updates (Windows installer) ---- */
+
+  /**
+   * Check the Replay server for a newer Windows build. `baseUrl` is the configured Replay server;
+   * the updater reads `${baseUrl}/app/windows/latest.yml`. Unsupported runtimes return
+   * `{ supported: false }`.
+   * @param {string} baseUrl
+   * @returns {Promise<UpdateCheckResult>}
+   */
+  updateCheck: (baseUrl) => invoke('update:check', baseUrl),
+
+  /**
+   * Download the update found by updateCheck(). Progress arrives via onUpdateProgress; the promise
+   * resolves once the installer is downloaded and ready.
+   * @returns {Promise<UpdateActionResult>}
+   */
+  updateDownload: () => invoke('update:download'),
+
+  /** Quit, install the downloaded update silently and relaunch. @returns {Promise<UpdateActionResult>} */
+  updateInstall: () => invoke('update:install'),
+
+  /**
+   * Download progress in percent.
+   * @param {(progress: UpdateProgress) => void} callback
+   * @returns {() => void} unsubscribe
+   */
+  onUpdateProgress: (callback) => subscribe('update:progress', callback),
 
   /* ---- downloads (main process streams to userData/library) ---- */
 

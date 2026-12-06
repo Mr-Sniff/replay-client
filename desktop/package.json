@@ -13,7 +13,7 @@
     "build:web": "npm --prefix ../app run build && node scripts/copy-web.mjs",
     "pack": "npm run build:web && electron-builder --dir",
     "dist:linux": "npm run icon && npm run build:web && electron-builder --linux AppImage",
-    "dist:win": "npm run icon && npm run build:web && electron-builder --win zip --x64",
+    "dist:win": "npm run icon && npm run build:web && electron-builder --win nsis --x64 -p never",
     "dist:linux-tar": "npm run icon && npm run build:web && electron-builder --linux tar.gz -c.artifactName='replay-player-linux-x64.${ext}'"
   },
   "dependencies": {
@@ -58,10 +58,16 @@
       "synopsis": "Navidrome music player",
       "description": "Replay Player — a Navidrome music player for your desktop."
     },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://updates.invalid/"
+      }
+    ],
     "win": {
       "target": [
         {
-          "target": "zip",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
@@ -69,6 +75,13 @@
       ],
       "icon": "build/icon.png",
       "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "artifactName": "Replay-Player-Setup-${version}.${ext}",
+      "createDesktopShortcut": true
     }
   }
 }

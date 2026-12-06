@@ -60,6 +60,27 @@ export interface DesktopPostEventsResult {
   json: unknown;
 }
 
+/* ---------- in-app updates (Windows installer) ---------- */
+
+export interface DesktopUpdateCheck {
+  supported: boolean;
+  currentVersion?: string;
+  available?: boolean;
+  version?: string;
+  size?: number;
+  error?: string;
+}
+
+export interface DesktopUpdateResult {
+  supported: boolean;
+  error?: string;
+}
+
+export interface DesktopUpdateProgress {
+  /** 0–100. */
+  percent: number;
+}
+
 /* ---------- casting (Chromecast / Google TV and DLNA) ---------- */
 
 export interface DesktopCastDevice {
@@ -149,6 +170,12 @@ export interface ReplayDesktopApi {
   setTitle(title: string): Promise<boolean>;
   openExternal(url: string): Promise<boolean>;
   setCloseToTray(enabled: boolean): Promise<boolean>;
+
+  /** Windows installer only; `supported` is false on Linux and in development. */
+  updateCheck(baseUrl: string): Promise<DesktopUpdateCheck>;
+  updateDownload(): Promise<DesktopUpdateResult>;
+  updateInstall(): Promise<DesktopUpdateResult>;
+  onUpdateProgress(callback: (progress: DesktopUpdateProgress) => void): () => void;
 
   download(options: DesktopDownloadOptions): Promise<{ id: string; state: string }>;
   cancelDownload(id: string): Promise<boolean>;

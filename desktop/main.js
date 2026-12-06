@@ -207,6 +207,9 @@ let secretsDoc = null;
 /* Platform info is computed once. */
 let platformInfoCache = null;
 
+/* In-app updater (Windows installer only, created lazily). */
+let updaterInstance = null;
+
 /* ------------------------------------------------------------------ */
 /* Startup                                                            */
 /* ------------------------------------------------------------------ */
@@ -1581,6 +1584,115 @@ async function replayHealthz(rawServer) {
 }
 
 /* ------------------------------------------------------------------ */
+/* In-app updates (Windows installer)                                 */
+/* ------------------------------------------------------------------ */
+
+/** electron-updater only on packaged Windows builds; null everywhere else. */
+function getAutoUpdater() {
+  if (process.platform !== 'win32' || !app.isPackaged) return null;
+  if (updaterInstance) return updaterInstance;
+
+  // Required lazily so Linux and development builds never load the updater.
+  const { autoUpdater } = require('electron-updater');
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  // The Replay site answers multi-range requests with the whole file, so skip blockmap diffs.
+  autoUpdater.disableDifferentialDownload = true;
+  autoUpdater.on('download-progress', (progress) => {
+    const percent = Number(progress && progress.percent);
+    sendToRenderer('update:progress', {
+      percent: Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0,
+    });
+  });
+  autoUpdater.on('update-downloaded', () => sendToRenderer('update:downloaded'));
+  // AppUpdater emits 'error' while checking/downloading; without a listener that would throw.
+  autoUpdater.on('error', (error) => {
+    console.error('[updates]', error instanceof Error ? error.message : String(error));
+  });
+
+  updaterInstance = autoUpdater;
+  return updaterInstance;
+}
+
+/** Compare dotted versions such as "0.94.0"; prerelease suffixes are ignored. */
+function isNewerVersion(latest, current) {
+  const parse = (value) =>
+    String(value)
+      .replace(/^v/i, '')
+      .split('.')
+      .map((part) => {
+        const n = parseInt(part, 10);
+        return Number.isFinite(n) ? n : 0;
+      });
+  const a = parse(latest);
+  const b = parse(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+async function updateCheck(rawBaseUrl) {
+  const currentVersion = app.getVersion();
+  try {
+    const updater = getAutoUpdater();
+    if (!updater) return { supported: false };
+
+    const base = asHttpUrl(rawBaseUrl).replace(/\/+$/, '');
+    updater.setFeedURL({ provider: 'generic', url: `${base}/app/windows/` });
+    const result = await updater.checkForUpdates();
+    const info = result && result.updateInfo;
+    const available = Boolean(info && isNewerVersion(info.version, currentVersion));
+    const firstFile = info && Array.isArray(info.files) ? info.files[0] : null;
+    const size = firstFile ? Number(firstFile.size) : 0;
+    return {
+      supported: true,
+      currentVersion,
+      available,
+      ...(info ? { version: info.version } : {}),
+      ...(Number.isFinite(size) && size > 0 ? { size } : {}),
+    };
+  } catch (error) {
+    return {
+      supported: process.platform === 'win32' && app.isPackaged,
+      currentVersion,
+      available: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+async function updateDownload() {
+  try {
+    const updater = getAutoUpdater();
+    if (!updater) return { supported: false };
+    await updater.downloadUpdate();
+    return { supported: true };
+  } catch (error) {
+    return {
+      supported: process.platform === 'win32' && app.isPackaged,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function updateInstall() {
+  try {
+    const updater = getAutoUpdater();
+    if (!updater) return { supported: false };
+    updater.quitAndInstall(true, true);
+    return { supported: true };
+  } catch (error) {
+    return {
+      supported: process.platform === 'win32' && app.isPackaged,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* IPC                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1612,6 +1724,10 @@ function registerIpc() {
     await shell.openExternal(asHttpUrl(url));
     return true;
   });
+
+  handle('update:check', (baseUrl) => updateCheck(baseUrl));
+  handle('update:download', () => updateDownload());
+  handle('update:install', () => updateInstall());
 
   handle('download:start', (options) => startDownload(options));
   handle('download:cancel', (id) => cancelDownload(id));

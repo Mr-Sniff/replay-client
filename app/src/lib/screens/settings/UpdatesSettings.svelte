@@ -10,14 +10,14 @@
     <span class="setting-name">Current version</span>
     <span class="setting-value app-update-version">{updates.currentVersion || '—'}</span>
   </div>
-  {#if isDesktop}
+  {#if isDesktop && !updates.windows}
     <div class="setting-row">
       <span class="setting-name">Update</span>
       <span class="setting-value">Update with <code>replay-player update</code></span>
     </div>
     <p class="setting-note">
-      The desktop app updates through its own script. The phone app updates itself from your
-      Replay server.
+      The Linux desktop app updates through its own script. The phone and Windows apps update
+      themselves from your Replay server.
     </p>
   {:else}
     <div class="setting-row">
@@ -36,7 +36,7 @@
         {:else if updates.checked && updates.reason === 'unpublished'}
           No build published on the server
         {:else if updates.checked && updates.reason === 'web'}
-          Updates need the Android app
+          {isDesktop ? 'Updates need the installed Windows app' : 'Updates need the Android app'}
         {:else if updates.checked}
           You're up to date
         {:else}
@@ -72,11 +72,13 @@
           updates.state === 'verifying' ||
           updates.state === 'installing'}
       >
-        {updates.state === 'installing'
-          ? 'Opening installer…'
-          : updates.state === 'ready'
-            ? 'Install update'
-            : 'Download and install'}
+        {#if updates.state === 'installing'}
+          {updates.windows ? 'Restarting…' : 'Opening installer…'}
+        {:else if updates.state === 'ready'}
+          {updates.windows ? 'Restart to update' : 'Install update'}
+        {:else}
+          Download and install
+        {/if}
       </button>
     {/if}
     <button
