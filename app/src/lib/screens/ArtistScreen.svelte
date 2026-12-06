@@ -9,6 +9,8 @@
   import { autoDownload } from '../stores/auto-download.svelte';
   import { albumArt, artistArt } from '../api/art';
   import { humanDuration, plural } from '../format';
+  import { knownArtistNames, normName, playArtists } from '../stats/compute';
+  import type { PlayEvent } from '../native/player';
   import { addToQueue, downloadAlbum, playNext, playSongs, shuffleSongs, songFromTrack } from '../play';
   import Sheet from '../components/Sheet.svelte';
   import HalftoneHeader from '../components/HalftoneHeader.svelte';
@@ -36,12 +38,25 @@
   const trackCount = $derived(albums.reduce((sum, album) => sum + (album.songCount ?? 0), 0));
   const albumCount = $derived(artist?.albumCount ?? albums.length);
   const following = $derived(artist ? autoDownload.isFollowing('artist', artist.id) : false);
-  const stats = $derived.by(() => {
+  /** All plays credited to this artist, collabs included (every listed artist gets the play). */
+  const artistPlays = $derived.by((): PlayEvent[] => {
     const all = plays.merged(player.currentPlay);
+    const name = normName(artist?.name ?? '');
+    const artistId = artist?.id ?? '';
+    if (!name) return [];
+    const known = knownArtistNames(all);
+    return all.filter((play) => {
+      if (artistId && play.track.artistId === artistId) return true;
+      return playArtists(play, known).some(
+        (credited) => (artistId && credited.id === artistId) || normName(credited.name) === name,
+      );
+    });
+  });
+
+  const stats = $derived.by(() => {
     let ms = 0;
     let count = 0;
-    for (const play of all) {
-      if (play.track.artist !== artist?.name) continue;
+    for (const play of artistPlays) {
       ms += play.msPlayed;
       count++;
     }
@@ -55,12 +70,7 @@
     const artistId = artist?.id ?? '';
     if (!name) return out;
     const bySong = new Map<string, ArtistTopEntry>();
-    for (const play of plays.merged(player.currentPlay)) {
-      const recordArtistId = play.track.artistId;
-      const matches = recordArtistId
-        ? recordArtistId === artistId
-        : (play.track.artist ?? '').toLowerCase() === name.toLowerCase();
-      if (!matches) continue;
+    for (const play of artistPlays) {
       const key = play.track.navidromeId || `${play.track.title}::${play.track.album}`;
       let entry = bySong.get(key);
       if (!entry) {

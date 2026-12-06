@@ -111,6 +111,39 @@ data class DeviceInfo(
 /* Core models                                                                 */
 /* ------------------------------------------------------------------------- */
 
+data class TrackArtist(
+    val id: String? = null,
+    val name: String,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("name", name)
+        if (!id.isNullOrBlank()) put("id", id)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): TrackArtist? {
+            val name = obj.optString("name", "").trim()
+            if (name.isEmpty()) return null
+            return TrackArtist(
+                id = obj.optString("id", "").takeIf { it.isNotBlank() },
+                name = name,
+            )
+        }
+
+        fun listToJson(artists: List<TrackArtist>): JSONArray =
+            JSONArray().apply { artists.forEach { put(it.toJson()) } }
+
+        fun listFromJson(array: JSONArray?): List<TrackArtist> {
+            if (array == null) return emptyList()
+            val result = ArrayList<TrackArtist>(array.length())
+            for (i in 0 until array.length()) {
+                array.optJSONObject(i)?.let { fromJson(it)?.let(result::add) }
+            }
+            return result
+        }
+    }
+}
+
 data class TrackItem(
     val id: String,
     val title: String,
@@ -118,6 +151,8 @@ data class TrackItem(
     val album: String,
     val albumId: String? = null,
     val artistId: String? = null,
+    /** Every credited artist from OpenSubsonic; empty when the server does not list them. */
+    val artists: List<TrackArtist> = emptyList(),
     val trackNumber: Int? = null,
     val durationMs: Long = 0L,
     val coverUrl: String? = null,
@@ -141,6 +176,7 @@ data class TrackItem(
         put("streamUrl", streamUrl)
         if (albumId != null) put("albumId", albumId)
         if (artistId != null) put("artistId", artistId)
+        if (artists.isNotEmpty()) put("artists", TrackArtist.listToJson(artists))
         if (trackNumber != null) put("trackNumber", trackNumber)
         if (coverUrl != null) put("coverUrl", coverUrl)
         if (downloadUrl != null) put("downloadUrl", downloadUrl)
@@ -180,6 +216,7 @@ data class TrackItem(
                 album = obj.optString("album", ""),
                 albumId = obj.optString("albumId", "").takeIf { it.isNotBlank() },
                 artistId = obj.optString("artistId", "").takeIf { it.isNotBlank() },
+                artists = TrackArtist.listFromJson(obj.optJSONArray("artists")),
                 trackNumber = trackNumber,
                 durationMs = obj.optLong("durationMs", 0L),
                 coverUrl = obj.optString("coverUrl", "").takeIf { it.isNotBlank() },
@@ -378,6 +415,8 @@ data class PlayEvent(
     val albumId: String? = null,
     val artistId: String? = null,
     val trackNumber: Int? = null,
+    /** Every credited artist (v2, from TrackItem); empty means split `artist` for stats. */
+    val artists: List<TrackArtist> = emptyList(),
     /** Last upload rejection (local only; a non-null value keeps it out of automatic retries). */
     var uploadError: String? = null,
 ) {
@@ -430,6 +469,7 @@ data class PlayEvent(
         albumId?.let { put("albumId", it) }
         artistId?.let { put("artistId", it) }
         trackNumber?.let { put("trackNumber", it) }
+        if (artists.isNotEmpty()) put("artists", TrackArtist.listToJson(artists))
     }
 
     /**
@@ -488,6 +528,7 @@ data class PlayEvent(
                     albumId?.let { put("albumId", it) }
                     artistId?.let { put("artistId", it) }
                     trackNumber?.let { put("trackNumber", it) }
+                    if (artists.isNotEmpty()) put("artists", TrackArtist.listToJson(artists))
                 }
             })
             put("localFromDownload", localFromDownload)

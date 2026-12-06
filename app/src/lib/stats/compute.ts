@@ -10,7 +10,7 @@
  * switching periods on a log with tens of thousands of records stays instant.
  */
 
-import type { PlayEvent } from '../native/player';
+import type { PlayEvent, TrackArtist } from '../native/player';
 
 export type StatsPeriod = 'week' | 'month' | 'year' | 'all';
 
@@ -226,8 +226,81 @@ function songKey(p: PlayEvent): string {
   return p.track.navidromeId || `${p.track.title}::${p.track.artist}`;
 }
 
-function artistKey(p: PlayEvent): string {
-  return p.track.artistId || p.track.artist || '';
+export function normName(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Separators that always split a display string into credited artists. */
+const ALWAYS_ARTIST_SPLIT =
+  /\s*•\s*|;|\s+\/\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+|\s+with\s+|\s+x\s+/i;
+
+/** Ambiguous separators: only split when the first part is seen as a standalone artist. */
+const AMBIGUOUS_ARTIST_SPLIT = [', ', ' & '];
+
+function splitAlways(artist: string): string[] {
+  return artist
+    .split(ALWAYS_ARTIST_SPLIT)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function splitAmbiguous(part: string, known: Set<string>): string[] {
+  for (const separator of AMBIGUOUS_ARTIST_SPLIT) {
+    if (!part.includes(separator)) continue;
+    const pieces = part
+      .split(separator)
+      .map((piece) => piece.trim())
+      .filter(Boolean);
+    if (pieces.length > 1 && known.has(normName(pieces[0]))) {
+      return pieces.flatMap((piece) => splitAmbiguous(piece, known));
+    }
+  }
+  return [part];
+}
+
+function namesFromArtist(artist: string | undefined, known: Set<string>): string[] {
+  if (!artist) return [];
+  return splitAlways(artist).flatMap((part) => splitAmbiguous(part, known));
+}
+
+/** Standalone names in these plays; ambiguous splits only fire when a first part is in here. */
+export function knownArtistNames(plays: PlayEvent[]): Set<string> {
+  const known = new Set<string>();
+  for (const p of plays) {
+    for (const artist of p.track.artists ?? []) {
+      const key = normName(artist.name);
+      if (key) known.add(key);
+    }
+    for (const name of splitAlways(p.track.artist ?? '')) {
+      const key = normName(name);
+      if (key) known.add(key);
+    }
+  }
+  return known;
+}
+
+/** Every artist credited on a play: the listed `artists`, or the display string split up. */
+export function playArtists(p: PlayEvent, known: Set<string>): TrackArtist[] {
+  const listed = (p.track.artists ?? []).filter((artist) => artist.name?.trim());
+  const source: TrackArtist[] = listed.length
+    ? listed.map((artist) => ({ id: artist.id, name: artist.name.trim() }))
+    : namesFromArtist(p.track.artist, known).map((name) => ({ name }));
+  const seen = new Set<string>();
+  const result: TrackArtist[] = [];
+  for (const artist of source) {
+    const key = normName(artist.name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    result.push({ id: artist.id, name: artist.name.trim() });
+  }
+  return result;
+}
+
+function addArtist(map: Map<string, TopItem>, artist: TrackArtist, p: PlayEvent): void {
+  const key = normName(artist.name);
+  addTop(map, key, artist.name.trim(), '', p, artist.id);
+  const entry = map.get(key);
+  if (entry && artist.id && !entry.navId) entry.navId = artist.id;
 }
 
 function albumKey(p: PlayEvent): string {
@@ -344,6 +417,7 @@ export function computeStats(
   const overviewSongs = new Map<string, TopItem>();
   const overviewArtists = new Map<string, TopItem>();
   const overviewAlbums = new Map<string, TopItem>();
+  const overviewKnownArtists = knownArtistNames(plays);
   const heatmap: number[][] = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
 
   const skipSongs = new Map<string, { item: TopItem; skips: number; closed: number }>();
@@ -422,7 +496,7 @@ export function computeStats(
     else shortPlays++;
 
     addTop(overviewSongs, songKey(p), p.track.title, p.track.artist, p, p.track.navidromeId, true);
-    addTop(overviewArtists, artistKey(p), p.track.artist, '', p, p.track.artistId);
+    for (const artist of playArtists(p, overviewKnownArtists)) addArtist(overviewArtists, artist, p);
     addTop(overviewAlbums, albumKey(p), p.track.album || 'Unknown album', p.track.artist, p, p.track.albumId);
 
     const local = localParts(p);
@@ -738,13 +812,16 @@ export function computeStats(
   // ---- discovery: first ever play of a song / artist ----
   const firstSong = new Map<string, number>();
   const firstArtist = new Map<string, number>();
+  const allKnownArtists = knownArtistNames(allClosed);
   for (const p of allClosed) {
     const t = timeOf(p);
     const song = songKey(p);
-    const artist = artistKey(p);
     if (!firstSong.has(song) || t < (firstSong.get(song) ?? Infinity)) firstSong.set(song, t);
-    if (artist && (!firstArtist.has(artist) || t < (firstArtist.get(artist) ?? Infinity))) {
-      firstArtist.set(artist, t);
+    for (const artist of playArtists(p, allKnownArtists)) {
+      const key = normName(artist.name);
+      if (key && (!firstArtist.has(key) || t < (firstArtist.get(key) ?? Infinity))) {
+        firstArtist.set(key, t);
+      }
     }
   }
   const newSongs = new Set<string>();
@@ -752,9 +829,11 @@ export function computeStats(
   for (const p of plays) {
     const songAt = firstSong.get(songKey(p));
     if (songAt !== undefined && songAt >= sinceMs) newSongs.add(songKey(p));
-    const artist = artistKey(p);
-    const artistAt = firstArtist.get(artist);
-    if (artist && artistAt !== undefined && artistAt >= sinceMs) newArtists.add(artist);
+    for (const artist of playArtists(p, allKnownArtists)) {
+      const key = normName(artist.name);
+      const artistAt = firstArtist.get(key);
+      if (key && artistAt !== undefined && artistAt >= sinceMs) newArtists.add(key);
+    }
   }
 
   // Combacks: a song in this period whose previous play was 6+ months earlier.

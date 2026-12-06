@@ -45,6 +45,9 @@ export interface Song {
   created?: string;
   albumId?: string;
   artistId?: string;
+  /** OpenSubsonic: every credited artist (collaborations list more than one). */
+  artists?: { id?: string; name: string }[];
+  displayArtist?: string;
   type?: string;
   starred?: string;
   userRating?: number;
@@ -555,6 +558,12 @@ export class Subsonic {
     }
     if (song.albumId) item.albumId = song.albumId;
     if (song.artistId) item.artistId = song.artistId;
+    if (song.artists?.length) {
+      const artists = song.artists
+        .map((artist) => ({ id: artist.id, name: artist.name?.trim() }))
+        .filter((artist): artist is { id?: string; name: string } => Boolean(artist.name));
+      if (artists.length) item.artists = artists;
+    }
     if (coverId) item.coverUrl = this.getCoverArt(coverId, 600);
     item.downloadUrl = this.download(song.id);
     if (song.replayGain?.trackGain !== undefined) item.replayGainTrack = song.replayGain.trackGain;

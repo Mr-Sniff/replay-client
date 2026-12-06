@@ -148,6 +148,7 @@ class PlayTracker(
             formatTranscoded = track.transcoded,
             albumId = track.albumId,
             artistId = track.artistId,
+            artists = track.artists,
             trackNumber = track.trackNumber,
         )
         current = event

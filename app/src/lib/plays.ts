@@ -2,6 +2,7 @@
 
 import type { PlayEvent } from './native/player';
 import { ReplayPlayer } from './native/player';
+import { knownArtistNames, normName, playArtists } from './stats/compute';
 import {
   dayLabel,
   humanDuration,
@@ -119,28 +120,30 @@ export function topTracks(plays: PlayEvent[], limit = 5): TopEntry[] {
   );
 }
 
+/** Top artists; a collab play counts in full for every credited artist. */
 export function topArtists(plays: PlayEvent[], limit = 9): TopEntry[] {
-  const tracksByArtist = new Map<string, Set<string>>();
+  const known = knownArtistNames(plays);
+  const map = new Map<string, TopEntry & { titles: Set<string> }>();
   for (const p of plays) {
-    const artist = p.track.artist;
-    if (!artist) continue;
-    let titles = tracksByArtist.get(artist);
-    if (!titles) {
-      titles = new Set<string>();
-      tracksByArtist.set(artist, titles);
+    for (const artist of playArtists(p, known)) {
+      const key = normName(artist.name);
+      let entry = map.get(key);
+      if (!entry) {
+        entry = { id: key, title: artist.name, sub: '', ms: 0, plays: 0, titles: new Set() };
+        map.set(key, entry);
+      }
+      entry.ms += Math.max(0, p.msPlayed || 0);
+      entry.plays += 1;
+      entry.titles.add(p.track.title);
     }
-    titles.add(p.track.title);
   }
-  return topBy(
-    plays,
-    (p) => p.track.artist,
-    (p) => p.track.artist,
-    (p) => {
-      const count = tracksByArtist.get(p.track.artist)?.size ?? 0;
-      return `${count} ${plural(count, 'song')}`;
-    },
-    limit,
-  );
+  return [...map.values()]
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, limit)
+    .map(({ titles, ...entry }) => ({
+      ...entry,
+      sub: `${titles.size} ${plural(titles.size, 'song')}`,
+    }));
 }
 
 export function topAlbums(plays: PlayEvent[], limit = 5): TopEntry[] {
@@ -189,7 +192,10 @@ export function onThisDay(plays: PlayEvent[], now = new Date()): PlayEvent[] {
 }
 
 export function uniqueArtists(plays: PlayEvent[]): number {
-  return new Set(plays.map((p) => p.track.artist).filter(Boolean)).size;
+  const known = knownArtistNames(plays);
+  const names = new Set<string>();
+  for (const p of plays) for (const artist of playArtists(p, known)) names.add(normName(artist.name));
+  return names.size;
 }
 
 export function busiestHour(plays: PlayEvent[]): number | null {

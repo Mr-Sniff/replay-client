@@ -48,6 +48,12 @@ export interface PlayOutput {
   name?: string;
 }
 
+/** One credited artist, from OpenSubsonic `artists` when the server lists them. */
+export interface TrackArtist {
+  id?: string;
+  name: string;
+}
+
 /** One play, the EVENTS.md v2 record plus local-only fields prefixed with "local". */
 export interface PlayEvent {
   v?: 1 | 2;                  // 2 when the v2 fields are present; missing means 1
@@ -90,6 +96,7 @@ export interface PlayEvent {
     navidromeId: string;
     albumId?: string;
     artistId?: string;
+    artists?: TrackArtist[];
     trackNumber?: number;
   };
   /* local-only, not sent to Replay */
@@ -155,6 +162,7 @@ export interface TrackItem {
   album: string;
   albumId?: string;
   artistId?: string;
+  artists?: TrackArtist[];    // every credited artist, when the server lists them
   trackNumber?: number;       // position on the album (EVENTS.md v2)
   durationMs: number;
   coverUrl?: string;          // full getCoverArt URL incl. auth (used for notification artwork)
@@ -242,6 +250,7 @@ export interface SessionTrack {
   album: string;
   albumId?: string;
   artistId?: string;
+  artists?: TrackArtist[];
   trackNumber?: number;
   durationMs: number;
   coverArt?: string;

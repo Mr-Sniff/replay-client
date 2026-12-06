@@ -28,6 +28,7 @@ export function songFromTrack(track: {
   album?: string;
   albumId?: string;
   artistId?: string;
+  artists?: { id?: string; name: string }[];
   durationMs?: number;
   suffix?: string;
   starred?: boolean;
@@ -39,6 +40,7 @@ export function songFromTrack(track: {
     album: track.album,
     albumId: track.albumId,
     artistId: track.artistId,
+    artists: track.artists,
     suffix: track.suffix,
     duration: track.durationMs ? Math.round(track.durationMs / 1000) : undefined,
     starred: track.starred ? new Date().toISOString() : undefined,

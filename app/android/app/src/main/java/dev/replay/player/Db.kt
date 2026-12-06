@@ -329,6 +329,7 @@ class Db private constructor(context: Context) :
             albumId = extra?.optString("albumId", "")?.takeIf { it.isNotBlank() },
             artistId = extra?.optString("artistId", "")?.takeIf { it.isNotBlank() },
             trackNumber = extra?.let { if (it.has("trackNumber")) it.optInt("trackNumber") else null },
+            artists = TrackArtist.listFromJson(extra?.optJSONArray("artists")),
             uploadError = cursor.optStr("uploadError"),
         )
     }
