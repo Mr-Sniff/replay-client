@@ -1093,6 +1093,7 @@
             class="lyr-poster-cluster"
             class:zoom={!still}
             style:animation-duration={`${poster.windowMs}ms`}
+            style:animation-play-state={player.state.playing ? 'running' : 'paused'}
           >
             {#each poster.layout.words as word, w (w)}
               <span
@@ -1215,7 +1216,9 @@
     z-index: 1;
   }
   .lyr-poster-cluster.zoom {
-    animation: lyr-poster-zoom linear;
+    /* Hold the final size when the line outlasts its window (late next line, slow position
+       updates on the phone) instead of snapping back to 1. */
+    animation: lyr-poster-zoom linear forwards;
   }
   @keyframes lyr-poster-zoom {
     from { scale: 1; }
