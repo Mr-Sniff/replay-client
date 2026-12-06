@@ -93,6 +93,7 @@ class ChromecastSession {
         clearTimeout(timer);
         reject(error);
       });
+      this.log(`chromecast ${this.device.name} at ${host}:${port}`);
       client.connect({ host, port }, () => {
         if (settled) return;
         settled = true;
