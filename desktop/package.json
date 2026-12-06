@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "castv2-client": "1.2.0",
+    "electron-updater": "6.3.9",
     "multicast-dns": "7.2.5"
   },
   "devDependencies": {
@@ -55,7 +56,7 @@
       "executableName": "replay-player",
       "icon": "build/icon.png",
       "synopsis": "Navidrome music player",
-      "description": "Replay Player \u2014 a Navidrome music player for your desktop."
+      "description": "Replay Player — a Navidrome music player for your desktop."
     },
     "win": {
       "target": [
