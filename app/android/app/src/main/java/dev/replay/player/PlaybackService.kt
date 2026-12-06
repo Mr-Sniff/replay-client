@@ -587,8 +587,8 @@ class PlaybackService : MediaSessionService() {
             EventBus.emitToast(
                 JSONObject().put(
                     "text",
-                    "$name couldn't reach this phone. If a VPN is on (Tailscale exit node, " +
-                        "Mullvad), allow local network access."
+                    "$name never asked this phone for the music. Check that both are on the " +
+                        "same Wi-Fi (not a guest network) and that no VPN blocks the local network."
                 )
             )
             stopCasting()

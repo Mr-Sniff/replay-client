@@ -230,6 +230,12 @@ class CastRelay(
                 return
             }
             val headOnly = method == "HEAD"
+            if (requestCount <= 6) {
+                DiagLog.log(
+                    "cast relay ${method} ${segments[1]} from ${socket.inetAddress?.hostAddress} " +
+                        "range=${headers["Range"] ?: "-"}"
+                )
+            }
             when (segments[1]) {
                 "track" -> serveTrack(track, headers, output, headOnly)
                 "cover" -> serveCover(track, headers, output, headOnly)
@@ -384,6 +390,7 @@ class CastRelay(
             headers["User-Agent"]?.let { conn.setRequestProperty("User-Agent", it) }
             val code = conn.responseCode
             if (code !in 200..299 && code != 416) {
+                DiagLog.log("cast relay upstream HTTP $code")
                 writeStatus(output, 502, "Bad Gateway")
                 return
             }
@@ -393,6 +400,9 @@ class CastRelay(
                 ?.takeIf { it.startsWith("audio/") || it.startsWith("image/") }
             val mime = upstreamType ?: fallbackMime
             val length = conn.contentLengthLong
+            if (requestCount <= 6) {
+                DiagLog.log("cast relay upstream $code ${conn.contentType} length=$length")
+            }
             val contentRange = conn.getHeaderField("Content-Range")
             val sb = StringBuilder()
             sb.append("HTTP/1.1 ")
@@ -614,9 +624,16 @@ class RelayMediaItemConverter(
     private val base = DefaultMediaItemConverter()
 
     override fun toMediaQueueItem(mediaItem: MediaItem): MediaQueueItem {
-        val current = relay() ?: return base.toMediaQueueItem(mediaItem)
-        if (current.baseUrl.isNullOrBlank()) return base.toMediaQueueItem(mediaItem)
-        val track = trackOf(mediaItem) ?: return base.toMediaQueueItem(mediaItem)
+        val current = relay()
+        val track = trackOf(mediaItem)
+        if (current == null || current.baseUrl.isNullOrBlank() || track == null) {
+            // The TV would get the phone's own URL (Tailscale/file), which it can't open.
+            DiagLog.log(
+                "cast item without relay: relay=${current != null} " +
+                    "base=${!current?.baseUrl.isNullOrBlank()} track=${track != null}"
+            )
+            return base.toMediaQueueItem(mediaItem)
+        }
         val extras = android.os.Bundle(mediaItem.mediaMetadata.extras ?: android.os.Bundle())
             .apply {
                 putString(
