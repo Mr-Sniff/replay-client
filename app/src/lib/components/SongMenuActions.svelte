@@ -30,6 +30,31 @@
   const downloadState = $derived(downloads.statusOf(song.id));
   const downloading = $derived(downloadState === 'queued' || downloadState === 'downloading');
 
+  /**
+   * Word sync for this song: 'synced' (lyrics exist), 'pending' (queued/working), 'open' (nothing
+   * yet, or failed) or null while checking. The request button only shows for 'open'.
+   */
+  let wordSync = $state<'synced' | 'pending' | 'open' | null>(null);
+  $effect(() => {
+    const id = song.id;
+    wordSync = null;
+    if (!replayReady || !id) return;
+    let stale = false;
+    void Promise.all([
+      ReplayPlayer.getWordLyrics({ songId: id }).catch(() => ({ lyrics: null })),
+      ReplayPlayer.getWordSyncRequests().catch(() => ({ requests: [] })),
+    ]).then(([words, list]) => {
+      if (stale) return;
+      const request = list.requests.find((entry) => entry.songId === id);
+      if (words.lyrics || request?.done || request?.status === 'done') wordSync = 'synced';
+      else if (request && (request.status === 'queued' || request.status === 'processing')) wordSync = 'pending';
+      else wordSync = 'open';
+    });
+    return () => {
+      stale = true;
+    };
+  });
+
   function close(): void {
     songMenu.close();
   }
@@ -112,7 +137,7 @@
     <Icon name={downloaded ? 'trash' : 'download'} />
     {downloaded ? 'Remove download' : downloading ? 'Downloading…' : 'Download'}
   </button>
-  {#if replayReady}
+  {#if replayReady && wordSync === 'open'}
     <button role={popover ? 'menuitem' : undefined} onclick={requestWordSync}>
       <Icon name="sparkle" /> Request word sync
     </button>

@@ -2944,7 +2944,10 @@ code { font-family: var(--mono); }
   justify-content: space-between;
   gap: 8px;
   min-height: 36px;
-  padding-bottom: 4px;
+  padding-bottom: 6px;
+  /* Solid, so lyrics scrolling underneath don't show through the badge and buttons. */
+  background: var(--panel);
+  box-shadow: 0 6px 10px -6px var(--panel);
 }
 /* Temporary badge: which timing the lyrics have (word / line / none). */
 .lyr-sync {

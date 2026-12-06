@@ -25,8 +25,8 @@ export interface Settings {
   deviceName: string;
   /** Full-screen lyrics on the current accent colour instead of off-white. */
   lyricsAccent: boolean;
-  /** Full-screen lyrics look: the original word-by-word view or the one-line poster view. */
-  lyricsStyle: 'classic' | 'poster';
+  /** Full-screen lyrics look: word-by-word, one whole bold line, or a kinetic word cloud. */
+  lyricsStyle: 'classic' | 'bold' | 'poster';
   /** Playback rate 0.5–2.0, pitch preserved (default 1). */
   playbackSpeed: number;
   /** Crossfade length in seconds, 0 = off (gapless), up to 12. */

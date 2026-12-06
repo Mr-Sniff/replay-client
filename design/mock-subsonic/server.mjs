@@ -601,6 +601,11 @@ const server = createServer(async (req, res) => {
     }
 
     const id = decodeURIComponent(url.pathname.slice('/api/lyrics/'.length));
+    // "Raster" has no word sync until it has been requested (the song-menu request check uses it).
+    if (songs.find((song) => song.id === id)?.title === 'Raster' && wordSyncRequests.get(id)?.status !== 'done') {
+      json(res, { error: 'no word lyrics for this song' }, 404);
+      return;
+    }
     const [first] = lyricsFor(id);
     const lines = (first?.line ?? []).map((line) => {
       const words = line.value.split(/\s+/).filter(Boolean);

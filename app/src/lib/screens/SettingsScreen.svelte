@@ -434,18 +434,17 @@
         value={settings.s.lyricsStyle}
         onchange={(e) =>
           void settings.patch({
-            lyricsStyle: e.currentTarget.value as 'classic' | 'poster',
+            lyricsStyle: e.currentTarget.value as 'classic' | 'bold' | 'poster',
           })}
       >
         <option value="classic">Classic</option>
+        <option value="bold">Bold</option>
         <option value="poster">Poster</option>
       </select>
     </div>
     <p class="setting-note">
-      Classic shows the current line word by word. Poster shows one whole line at a time, larger,
-      with the background and text colours flipping on each line. Poster only works on word-synced
-      songs; plain (unsynced) and line-synced lyrics use Classic. Request word sync for a song
-      from its long-press menu.
+      Classic shows the line word by word, Bold shows the whole line in large type, and Poster is
+      a kinetic word cloud for word-synced songs.
     </p>
   </section>
 

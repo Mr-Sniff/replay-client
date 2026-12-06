@@ -626,8 +626,17 @@ try {
     await page.locator('.lyr-full').waitFor({ state: 'visible', timeout: 5000 });
     await page.locator('.lyr-full-tap').click();
     await settle(200);
-    assert(await page.locator('.lyr-full-style').isDisabled(), 'Poster toggle is enabled without word timing');
+    const styleOption = (value) => page.locator(`.lyr-full-styles button[data-style="${value}"]`);
+    assert(await styleOption('poster').isDisabled(), 'Poster option is enabled without word timing');
+    assert(!(await styleOption('bold').isDisabled()), 'Bold is disabled on line-synced lyrics');
     assert((await page.locator('.lyr-full.poster').count()) === 0, 'poster rendered without word timing');
+    // Bold works on line-synced lyrics and shows the whole line at once.
+    await styleOption('bold').click();
+    await page.locator('.lyr-full.bold').waitFor({ state: 'attached', timeout: 3000 });
+    const boldLine = ((await page.locator('.lyr-bold-line').first().textContent()) ?? '').trim();
+    assert(boldLine.length > 0, 'Bold did not show the whole line');
+    await styleOption('classic').click();
+    await settle(200);
     await page.keyboard.press('Escape');
     await settle(400);
     assert((await page.locator('.lyr-full').count()) === 0, 'full-screen lyrics did not close');
@@ -1360,7 +1369,7 @@ try {
     await settle(200);
     const play = page.locator('.lyr-full-play');
     if ((await play.getAttribute('aria-label')) === 'Play') await play.click();
-    await page.locator('.lyr-full-style').click();
+    await page.locator('.lyr-full-styles button[data-style="poster"]').click();
     await page.locator('.lyr-full.poster').waitFor({ state: 'attached', timeout: 3000 });
     await page.locator('.lyr-poster-word.sung').first().waitFor({ state: 'attached', timeout: 6000 });
     const posterState = () =>
@@ -1380,7 +1389,7 @@ try {
       await page.locator('.lyr-full-tap').click();
       await settle(200);
     }
-    await page.locator('.lyr-full-style').click();
+    await page.locator('.lyr-full-styles button[data-style="classic"]').click();
     await page.keyboard.press('Escape');
     await settle(400);
     await page.click('button[aria-label="Close now playing"]');
@@ -1398,12 +1407,26 @@ try {
     await page.click(tab('Library'));
     await page.click(segment('Tracks'));
     await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 10000 });
-    const title = ((await page.locator('.track-hit .track-title').first().textContent()) ?? '').trim();
-    assert(title, 'the first track has no title');
+    // "Raster" is the mock song without word sync; synced songs don't offer the request.
+    const title = 'Raster';
+    const row = page.locator('.track-hit', { hasText: title }).first();
+    await row.scrollIntoViewIfNeeded();
 
     await longPress(page.locator('.track-hit').first());
+    let panel0 = page.locator('.sheet-wrap.open .sheet-panel');
+    await panel0.waitFor({ state: 'visible', timeout: 10000 });
+    await settle(800);
+    assert(
+      (await panel0.locator('.menu-actions button:has-text("Request word sync")').count()) === 0,
+      'word-synced song still offers Request word sync',
+    );
+    await page.keyboard.press('Escape');
+    await panel0.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
+
+    await longPress(row);
     const panel = page.locator('.sheet-wrap.open .sheet-panel');
     await panel.waitFor({ state: 'visible', timeout: 10000 });
+    await panel.locator('.menu-actions button:has-text("Request word sync")').waitFor({ state: 'visible', timeout: 5000 });
     await panel.locator('.menu-actions button:has-text("Request word sync")').click();
     await panel.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
 

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  // Inter for the full-screen lyrics and Roboto Condensed for the poster word cloud (bundled, work offline).
+  // Inter for the full-screen lyrics, Roboto Condensed for the poster word cloud and Anton for
+  // short Bold lines (all bundled, so they work offline).
   import '@fontsource-variable/inter/wght.css';
   import '@fontsource-variable/roboto-condensed/wght.css';
+  import '@fontsource/anton/400.css';
   import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
   import type { StructuredLyrics } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
@@ -12,7 +14,7 @@
   import { registerBack } from '../stores/back.svelte';
   import { toast } from '../stores/toast.svelte';
   import { energy } from '../energy';
-  import { hueOf, rgbToHex } from '../color';
+  import { rgbToHex } from '../color';
   import Icon from './Icon.svelte';
 
   let {
@@ -129,14 +131,18 @@
   interface PosterWordLayout {
     text: string;
     at: number;
-    /** Centre of the word box, relative to the centre of the finished cluster (layout px). */
+    /** Centre of the word's ink box, relative to the centre of the finished cluster (layout px). */
     x: number;
     y: number;
-    width: number;
-    height: number;
+    /** Ink box size at layout scale, before rotation. */
+    w: number;
+    h: number;
     size: number;
     weight: number;
     rot: boolean;
+    /** Offset from the ink centre to the centre of the CSS box (layout px). */
+    dx: number;
+    dy: number;
   }
 
   interface PosterLineLayout {
@@ -167,41 +173,42 @@
     windowMs: number;
   }
 
+  interface BoldFrame {
+    /** Per-word sung state when the line has real word times; the rest stay dimmed. */
+    words: { text: string; sung: boolean }[] | null;
+    text: string;
+    lineIndex: number;
+    textIndex: number;
+    gap: boolean;
+    key: string;
+  }
+
   /** A lyric line only counts for timing/shading when it has words (not an instrumental mark). */
   function meaningful(text: string): boolean {
     const value = text.trim();
     return value !== '' && value !== '♪';
   }
 
+  const STYLE_OPTIONS: { value: 'classic' | 'bold' | 'poster'; label: string }[] = [
+    { value: 'classic', label: 'Classic' },
+    { value: 'bold', label: 'Bold' },
+    { value: 'poster', label: 'Poster' },
+  ];
+
   const posterMode = $derived(settings.s.lyricsStyle === 'poster');
+  const boldMode = $derived(settings.s.lyricsStyle === 'bold');
   /** Poster is a word-by-word lyric video: only word-synced songs can use it. */
   const posterActive = $derived(posterMode && !!lyrics?.wordSynced);
+  /** Bold shows a whole line and works for any synced lyrics (word or line times). */
+  const boldActive = $derived(boldMode && !!lyrics?.synced);
+  const styleActive = $derived(posterActive || boldActive);
   const still = $derived(reducedMotion());
 
   let viewportW = $state(typeof window === 'undefined' ? 400 : window.innerWidth);
   let viewportH = $state(typeof window === 'undefined' ? 800 : window.innerHeight);
   let fontTick = $state(0);
 
-  /** Deep and pale shades of the current accent, or a warm burgundy/cream fallback. */
-  function readAccentHex(): string | null {
-    try {
-      const raw = getComputedStyle(document.documentElement).getPropertyValue('--tint-1').trim();
-      const hex = raw.match(/^#([0-9a-f]{6})$/i);
-      if (hex) return `#${hex[1]}`;
-      const rgb = raw.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
-      if (rgb) return rgbToHex([Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]);
-    } catch {
-      // fall through to the fallback colours
-    }
-    return null;
-  }
-
-  let accentHex = $state<string | null>(
-    typeof document === 'undefined' ? null : readAccentHex(),
-  );
-  const posterHue = $derived(accentHex ? (hueOf(accentHex) ?? 8) : 8);
-
-  /** HSL in the accent's hue, used for the two muted poster tones. */
+  /** HSL in the accent's hue, used for the two muted poster/Bold tones. */
   function hslHex(h: number, s: number, l: number): string {
     const hue = ((h % 360) + 360) % 360;
     const c = (1 - Math.abs(2 * l - 1)) * s;
@@ -217,43 +224,147 @@
     return rgbToHex(rgb.map((v) => (v + m) * 255));
   }
 
-  const posterPale = $derived(hslHex(posterHue, 0.25, 0.55));
-  const posterDeep = $derived(hslHex(posterHue, 0.35, 0.28));
-  const posterLight = $derived(poster ? poster.textIndex % 2 === 1 : false);
-  const posterBg = $derived(posterLight ? posterPale : posterDeep);
-  const posterInk = $derived(posterLight ? posterDeep : posterPale);
-  const posterVars = $derived(
-    posterActive
-      ? `--lyr-bg:${posterBg};--lyr-ink:${posterInk};--lyr-muted:color-mix(in srgb, ${posterInk} 62%, transparent);`
-      : '',
-  );
+  function rgbToHsl(rgb: [number, number, number]): { h: number; s: number; l: number } {
+    const r = rgb[0] / 255;
+    const g = rgb[1] / 255;
+    const b = rgb[2] / 255;
+    const mx = Math.max(r, g, b);
+    const mn = Math.min(r, g, b);
+    const d = mx - mn;
+    const l = (mx + mn) / 2;
+    if (d === 0) return { h: 0, s: 0, l };
+    const s = d / (1 - Math.abs(2 * l - 1));
+    let h: number;
+    if (mx === r) h = ((g - b) / d) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return { h: (h * 60 + 360) % 360, s, l };
+  }
+
+  /**
+   * Read the current accent through a hidden probe whose `color` resolves `var(--tint-1)`.
+   * getComputedStyle on the custom property itself can return the raw (or mid-transition) value;
+   * the probe's `color` is always a concrete rgb/rgba() colour.
+   */
+  let accentProbe: HTMLDivElement | null = null;
+  function readAccent(): { h: number; s: number; l: number } | null {
+    try {
+      if (!accentProbe && typeof document !== 'undefined') {
+        accentProbe = document.createElement('div');
+        accentProbe.setAttribute('aria-hidden', 'true');
+        accentProbe.style.cssText =
+          'position:fixed;left:-9999px;top:0;width:1px;height:1px;visibility:hidden;pointer-events:none;color:var(--tint-1)';
+        document.body.appendChild(accentProbe);
+      }
+      if (!accentProbe) return null;
+      const raw = getComputedStyle(accentProbe).color.trim();
+      const m = raw.match(
+        /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i,
+      );
+      if (!m) return null;
+      if (m[4] !== undefined) {
+        const alpha = m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+        if (!(alpha > 0.05)) return null;
+      }
+      return rgbToHsl([Number(m[1]), Number(m[2]), Number(m[3])]);
+    } catch {
+      return null;
+    }
+  }
+
+  let accentHsl = $state<{ h: number; s: number; l: number } | null>(null);
+
+  function refreshAccent(): void {
+    const next = readAccent();
+    const prev = accentHsl;
+    if (next && prev) {
+      const close =
+        Math.abs(next.h - prev.h) < 0.5 &&
+        Math.abs(next.s - prev.s) < 0.01 &&
+        Math.abs(next.l - prev.l) < 0.01;
+      if (close) return;
+    } else if (!next && !prev) {
+      return;
+    }
+    accentHsl = next;
+  }
+
+  /**
+   * Deep and pale background tones plus their ink. Both tones keep the accent's hue and a muted
+   * share of its saturation (so grey covers stay grey), and the ink sits ~30 L points away.
+   * The burgundy/cream pair is only used when no accent can be read at all.
+   */
+  const tones = $derived.by(() => {
+    const a = accentHsl;
+    if (!a) return { light: '#f3dcae', dark: '#4a0a0a', onLight: '#4a0a0a', onDark: '#f3dcae' };
+    const s = Math.min(0.45, Math.max(0, a.s * 0.6));
+    return {
+      light: hslHex(a.h, s, 0.62),
+      dark: hslHex(a.h, s, 0.22),
+      onLight: hslHex(a.h, s, 0.32),
+      onDark: hslHex(a.h, s, 0.52),
+    };
+  });
 
   // ---------- poster layout: one precomputed word cluster per line ----------
   const BASE_SIZE = 100;
   const layoutCache = new Map<string, PosterLineLayout>();
-  const measureCache = new Map<string, number>();
+  interface Metrics {
+    /** Ink box size. */
+    w: number;
+    h: number;
+    /** Ink centre relative to the centre of the word's CSS box (line-height: 1). */
+    dx: number;
+    dy: number;
+  }
+  const measureCache = new Map<string, Metrics>();
   let measureCanvas: HTMLCanvasElement | null = null;
 
-  /** Width of a word at a given size/weight, measured once with a cached canvas context. */
-  function measure(text: string, size: number, weight: number): number {
+  /**
+   * Measure a word's real ink box in the live font: actualBoundingBoxAscent/Descent/Left/Right,
+   * plus where that ink box sits relative to the CSS box (advance width × font size).
+   */
+  function measure(text: string, size: number, weight: number): Metrics {
     const key = `${weight}:${size}:${text}`;
     const cached = measureCache.get(key);
     if (cached !== undefined) return cached;
-    let width = text.length * size * 0.43;
+    let w = text.length * size * 0.43;
+    let h = size * 0.72;
+    let dx = 0;
+    let dy = 0;
     try {
       if (!measureCanvas) measureCanvas = document.createElement('canvas');
       const ctx = measureCanvas.getContext('2d');
       if (ctx) {
         ctx.font = `${weight} ${size}px 'Roboto Condensed Variable', 'Roboto Condensed', sans-serif`;
-        const measured = ctx.measureText(text).width;
-        if (measured > 0) width = measured;
+        const m = ctx.measureText(text);
+        const advance = m.width;
+        const ascent = m.actualBoundingBoxAscent ?? size * 0.72;
+        const descent = m.actualBoundingBoxDescent ?? size * 0.2;
+        const left = m.actualBoundingBoxLeft ?? 0;
+        const right = m.actualBoundingBoxRight ?? advance;
+        const fontAscent = m.fontBoundingBoxAscent ?? size * 0.93;
+        const fontDescent = m.fontBoundingBoxDescent ?? size * 0.24;
+        const inkLeft = -left;
+        const inkRight = right;
+        const inkW = Math.max(advance * 0.4, inkRight - inkLeft);
+        const inkH = Math.max(size * 0.3, ascent + descent);
+        // With line-height: 1 and font-size = size, the baseline sits this far below the box top.
+        const baseline = (size - (fontAscent + fontDescent)) / 2 + fontAscent;
+        const inkCx = inkLeft + inkW / 2;
+        const inkCy = baseline - ascent + inkH / 2;
+        w = inkW;
+        h = inkH;
+        dx = inkCx - advance / 2;
+        dy = inkCy - size / 2;
       }
     } catch {
       // fall back to the estimate above
     }
-    measureCache.set(key, width);
+    const metrics: Metrics = { w, h, dx, dy };
+    measureCache.set(key, metrics);
     if (measureCache.size > 600) measureCache.clear();
-    return width;
+    return metrics;
   }
 
   /** Small deterministic PRNG (mulberry32), so a line lays out the same on every render/seek. */
@@ -296,8 +407,9 @@
   }
 
   function wordBox(word: PosterWordLayout): Box {
-    const w = word.rot ? word.height : word.width;
-    const h = word.rot ? word.width : word.height;
+    // Rotated words are -90°, so their ink box swaps width and height around the same centre.
+    const w = word.rot ? word.h : word.w;
+    const h = word.rot ? word.w : word.h;
     return {
       l: word.x - w / 2,
       r: word.x + w / 2,
@@ -322,10 +434,47 @@
     return { l, r, t, b };
   }
 
+  /** True when two ink boxes overlap by more than a few % of the smaller one's area. */
+  function overlaps(a: Box, b: Box): boolean {
+    const iw = Math.min(a.r, b.r) - Math.max(a.l, b.l);
+    const ih = Math.min(a.b, b.b) - Math.max(a.t, b.t);
+    if (iw <= 0 || ih <= 0) return false;
+    const area = Math.max(1, (a.r - a.l) * (a.b - a.t));
+    const other = Math.max(1, (b.r - b.l) * (b.b - b.t));
+    return (iw * ih) / Math.min(area, other) > 0.03;
+  }
+
+  interface Candidate {
+    x: number;
+    y: number;
+    rot: boolean;
+  }
+
+  function candidateBox(candidate: Candidate, metrics: Metrics): Box {
+    const w = candidate.rot ? metrics.h : metrics.w;
+    const h = candidate.rot ? metrics.w : metrics.h;
+    return {
+      l: candidate.x - w / 2,
+      r: candidate.x + w / 2,
+      t: candidate.y - h / 2,
+      b: candidate.y + h / 2,
+    };
+  }
+
+  function fits(candidate: Candidate, metrics: Metrics, placed: PosterWordLayout[]): boolean {
+    const box = candidateBox(candidate, metrics);
+    for (const word of placed) {
+      if (overlaps(box, wordBox(word))) return false;
+    }
+    return true;
+  }
+
   /**
    * Place every word of a line once: a tight cluster built around the words placed so far.
-   * Later words go right on the same baseline (most common), on a new row below/above, or
-   * rotated -90° along an edge. The whole cluster is then centred and fitted to the viewport.
+   * Later words go right of the previous word (most common), on a new row below/above, or
+   * rotated -90° along an edge. Every candidate is checked against the real ink boxes and
+   * rejected on overlap, so the dense cluster stays readable. The union box of the finished
+   * line is then centred in the viewport and scaled to fit.
    */
   function buildLayout(line: TimedLine): PosterLineLayout {
     const rng = seeded(seedFor(line.index, line.text));
@@ -357,75 +506,113 @@
       const text = line.words[i].text;
       const size = sizes[i] ?? BASE_SIZE;
       const weight = smallWord(text) ? 400 : 500;
-      const width = measure(text, size, weight);
-      const height = size * 0.76;
-      let rot = false;
-      let x = 0;
-      let y = 0;
+      const metrics = measure(text, size, weight);
+      // A tight but safe optical gap; rows are still spaced by the real ascent/descent.
+      const gap = size * 0.04;
+      let chosen: Candidate;
 
-      if (i > 0) {
+      if (i === 0) {
+        chosen = { x: 0, y: 0, rot: false };
+      } else {
         const box = clusterBox(placed);
         const last = placed[placed.length - 1];
+        const lastBox = wordBox(last);
         const lettersInWord = lettersOf(text);
         const roll = rng();
-        let mode: 'right' | 'below' | 'above' | 'side';
+        let preferred: 'right' | 'below' | 'above' | 'side';
         if (lettersInWord < 4) {
-          if (roll < 0.64) mode = 'right';
-          else if (roll < 0.84) mode = 'below';
-          else mode = 'above';
+          if (roll < 0.64) preferred = 'right';
+          else if (roll < 0.84) preferred = 'below';
+          else preferred = 'above';
         } else if (roll < 0.58) {
-          mode = 'right';
+          preferred = 'right';
         } else if (roll < 0.76) {
-          mode = 'below';
+          preferred = 'below';
         } else if (roll < 0.88) {
-          mode = 'above';
+          preferred = 'above';
         } else {
-          mode = 'side';
+          preferred = 'side';
         }
 
-        // Placing "right" of a rotated word would drop the new word onto its neighbour.
-        if (mode === 'right' && last.rot) mode = 'below';
+        // A run of words on one row would scale the whole cluster down too far: wrap it.
+        const rowLimit = Math.max(2.8 * (box.b - box.t), 3.4 * BASE_SIZE);
+        const canRight = !last.rot && (i < 2 || box.r + gap + metrics.w <= box.l + rowLimit);
+        const xSpan = Math.max(0, box.r - box.l - metrics.w);
 
-        if (mode === 'right') {
-          // Baseline-aligned to the word just placed, with a slightly negative gap.
-          const lastBox = wordBox(last);
-          x = lastBox.r - size * 0.05 + width / 2;
-          y = last.rot ? last.y : lastBox.b - height / 2;
-          // A very long row would scale the whole cluster down too far: wrap it instead.
-          const rowLimit = Math.max(2.6 * (box.b - box.t), 3.2 * BASE_SIZE);
-          if (i >= 2 && Math.max(box.r, x + width / 2) - box.l > rowLimit) mode = 'below';
-        }
-
-        if (mode === 'below') {
-          const span = Math.max(0, box.r - box.l - width);
-          x = box.l + width / 2 + rng() * span;
-          y = box.b + height / 2 - size * 0.08;
-        } else if (mode === 'above') {
-          const span = Math.max(0, box.r - box.l - width);
-          x = box.l + width / 2 + rng() * span;
-          y = box.t - height / 2 + size * 0.08;
-        } else if (mode === 'side') {
-          // Rotated -90°, standing against the cluster's left or right edge.
-          rot = true;
-          const across = height;
-          const along = width;
-          const sideRight = rng() < 0.5;
-          x = sideRight ? box.r + across / 2 - size * 0.02 : box.l - across / 2 + size * 0.02;
+        const right = (): Candidate => ({
+          x: lastBox.r + gap + metrics.w / 2,
+          y: last.y,
+          rot: false,
+        });
+        const below = (): Candidate => ({
+          x: box.l + metrics.w / 2 + rng() * xSpan,
+          y: box.b + gap + metrics.h / 2,
+          rot: false,
+        });
+        const above = (): Candidate => ({
+          x: box.l + metrics.w / 2 + rng() * xSpan,
+          y: box.t - gap - metrics.h / 2,
+          rot: false,
+        });
+        const side = (rightSide: boolean): Candidate => {
+          const along = metrics.w;
           const span = Math.max(0, box.b - box.t - along);
-          y = box.t + along / 2 + rng() * span;
+          return {
+            x: rightSide ? box.r + gap + metrics.h / 2 : box.l - gap - metrics.h / 2,
+            y: box.t + along / 2 + rng() * span,
+            rot: true,
+          };
+        };
+
+        const order: Candidate[] = [];
+        const pushRight = (): void => {
+          if (canRight) order.push(right());
+        };
+        const pushRows = (): void => {
+          order.push(below(), below(), below(), above(), above());
+        };
+        const pushSides = (): void => {
+          order.push(side(true), side(false));
+        };
+
+        if (preferred === 'right') {
+          pushRight();
+          pushRows();
+          pushSides();
+        } else if (preferred === 'above') {
+          pushRows();
+          pushRight();
+          pushSides();
+        } else if (preferred === 'side') {
+          pushSides();
+          pushRows();
+          pushRight();
+        } else {
+          pushRows();
+          pushRight();
+          pushSides();
         }
+
+        // A fresh row below the cluster is always free, so this fallback never overlaps.
+        chosen = order.find((candidate) => fits(candidate, metrics, placed)) ?? {
+          x: box.l + metrics.w / 2,
+          y: box.b + gap + metrics.h / 2,
+          rot: false,
+        };
       }
 
       placed.push({
         text,
         at: line.words[i].at,
-        x,
-        y,
-        width,
-        height,
+        x: chosen.x,
+        y: chosen.y,
+        w: metrics.w,
+        h: metrics.h,
         size,
         weight,
-        rot,
+        rot: chosen.rot,
+        dx: metrics.dx,
+        dy: metrics.dy,
       });
     }
 
@@ -434,12 +621,8 @@
     const cy = (box.t + box.b) / 2;
     const clusterW = Math.max(1, box.r - box.l);
     const clusterH = Math.max(1, box.b - box.t);
-    // Scale from the FULL line so nothing jumps as words appear; only the last 4 % is a slow zoom.
-    const scale = Math.min(
-      (viewportW * 0.8) / clusterW,
-      (viewportH * 0.8) / clusterH,
-      6,
-    );
+    // Scale from the FULL line so nothing jumps as words appear: 80 % width, 70 % height.
+    const scale = Math.min((viewportW * 0.8) / clusterW, (viewportH * 0.7) / clusterH, 6);
     const words = placed.map((word) => ({ ...word, x: word.x - cx, y: word.y - cy }));
     const layout: PosterLineLayout = { index: line.index, text: line.text, words, scale };
     layoutCache.set(`${viewportW}x${viewportH}:${fontTick}:${line.index}:${line.text}`, layout);
@@ -452,9 +635,15 @@
     return layoutCache.get(key) ?? buildLayout(line);
   }
 
+  /**
+   * Place the CSS box so its ink box is centred on the layout point. A word rotated -90° has its
+   * ink offset rotated with it, so the anchor is shifted differently.
+   */
   function wordStyle(word: PosterWordLayout, scale: number): string {
-    const x = (word.x * scale).toFixed(2);
-    const y = (word.y * scale).toFixed(2);
+    const anchorX = word.rot ? word.x - word.dy : word.x - word.dx;
+    const anchorY = word.rot ? word.y + word.dx : word.y - word.dy;
+    const x = (anchorX * scale).toFixed(2);
+    const y = (anchorY * scale).toFixed(2);
     const size = (word.size * scale).toFixed(2);
     const rotate = word.rot ? ' rotate(-90deg)' : '';
     return `left:calc(50% + ${x}px);top:calc(50% + ${y}px);font-size:${size}px;font-weight:${word.weight};transform:translate(-50%,-50%)${rotate};`;
@@ -532,6 +721,96 @@
     };
   });
 
+  // Bold: the whole current line at once, with a hard colour cut on every line.
+  const bold = $derived.by<BoldFrame | null>(() => {
+    if (!boldActive) return null;
+    const t = posMs;
+    let idx = -1;
+    for (let i = 0; i < timed.length; i += 1) {
+      if (timed[i].start <= t) idx = i;
+    }
+    if (idx < 0) {
+      return { words: null, text: '', lineIndex: -1, textIndex: 0, gap: true, key: 'bold-gap-0' };
+    }
+    let textIndex = 0;
+    for (let i = 0; i <= idx; i += 1) {
+      if (meaningful(timed[i].text)) textIndex += 1;
+    }
+    const line = timed[idx];
+    const gap = !meaningful(line.text);
+    // Real word times keep the whole line up and fill each word in as it is sung.
+    const timedWords = !gap && !!lyrics?.line[line.index]?.words?.length;
+    return {
+      words: timedWords ? line.words.map((word) => ({ text: word.text, sung: t >= word.at })) : null,
+      text: gap ? '' : line.text,
+      lineIndex: line.index,
+      textIndex,
+      gap,
+      key: gap ? `bold-gap-${line.index}` : `bold-line-${line.index}`,
+    };
+  });
+
+  function isShortLine(text: string): boolean {
+    const value = text.trim();
+    if (value.length > 14) return false;
+    return value.split(/\s+/).filter(Boolean).length <= 3;
+  }
+
+  const fitCache = new Map<string, number>();
+  let fitCanvas: HTMLCanvasElement | null = null;
+
+  /** Pixel size that fills ~85 % of the width with uppercase Anton, without wrapping. */
+  function fitShortLine(text: string, width: number, height: number): number {
+    const key = `${width}x${height}:${text}`;
+    const cached = fitCache.get(key);
+    if (cached !== undefined) return cached;
+    const fallback = Math.min(220, Math.round(width * 0.55), Math.round(height * 0.5));
+    const target = width * 0.85;
+    let size = fallback;
+    try {
+      if (!fitCanvas) fitCanvas = document.createElement('canvas');
+      const ctx = fitCanvas.getContext('2d');
+      if (ctx) {
+        const upper = text.toUpperCase();
+        ctx.font = '400 100px Anton, sans-serif';
+        const at100 = ctx.measureText(upper).width;
+        if (at100 > 0) {
+          size = Math.floor((100 * target) / at100);
+          for (let i = 0; i < 14 && size > 12; i += 1) {
+            ctx.font = `400 ${size}px Anton, sans-serif`;
+            if (ctx.measureText(upper).width <= target) break;
+            size = Math.floor(size * 0.95);
+          }
+          size = Math.max(12, Math.min(size, Math.round(width * 0.62), Math.round(height * 0.5)));
+        }
+      }
+    } catch {
+      size = fallback;
+    }
+    fitCache.set(key, size);
+    if (fitCache.size > 240) fitCache.clear();
+    return size;
+  }
+
+  const boldSize = $derived.by(() => {
+    const frame = bold;
+    void fontTick;
+    if (!boldActive || !frame || frame.gap || !frame.text) return 0;
+    if (!isShortLine(frame.text)) return 0;
+    return fitShortLine(frame.text, viewportW, viewportH);
+  });
+
+  /** Lines alternate between the accent's pale and deep background, with ink ~30 L away. */
+  const toneIndex = $derived(boldActive ? (bold?.textIndex ?? 0) : (poster?.textIndex ?? 0));
+  const toneLight = $derived(toneIndex % 2 === 1);
+  const styleBg = $derived(toneLight ? tones.light : tones.dark);
+  const styleInk = $derived(toneLight ? tones.onLight : tones.onDark);
+  const styleVars = $derived(
+    styleActive
+      ? `--lyr-bg:${styleBg};--lyr-ink:${styleInk};--lyr-muted:color-mix(in srgb, ${styleInk} 62%, transparent);`
+      : '',
+  );
+
   /** Deterministic 0..8 % jump so consecutive lines do not sit on the same baseline. */
   function lineOffset(index: number): number {
     let hash = Math.imul(index + 1, 2654435761) >>> 0;
@@ -552,6 +831,8 @@
 
   onMount(() => {
     energy.lyricsOpen();
+    // The tint is often already set before the overlay opens; read it straight away.
+    refreshAccent();
     // 20 updates a second is plenty for word timing and lets the display idle between words.
     const tick = (): void => {
       energy.lyricsTick();
@@ -591,7 +872,7 @@
     };
     window.addEventListener('resize', onResize);
 
-    // Roboto Condensed may land after the first frame; measure/relayout once it does.
+    // Roboto Condensed and Anton may land after the first frame; measure/relayout once they do.
     const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
     fonts
       ?.load("400 16px 'Roboto Condensed Variable'")
@@ -602,13 +883,20 @@
         fontTick += 1;
       })
       .catch(() => {});
+    fonts
+      ?.load('400 16px Anton')
+      .then(() => {
+        fitCache.clear();
+        fontTick += 1;
+      })
+      .catch(() => {});
 
     // The tint eases to each cover over ~600 ms; re-read it after the transition settles.
     let accentTimer: ReturnType<typeof setTimeout> | null = null;
     const observer = new MutationObserver(() => {
       if (accentTimer) clearTimeout(accentTimer);
       accentTimer = setTimeout(() => {
-        accentHex = readAccentHex();
+        refreshAccent();
         accentTimer = null;
       }, 700);
     });
@@ -621,12 +909,20 @@
       window.removeEventListener('resize', onResize);
       observer.disconnect();
       if (accentTimer) clearTimeout(accentTimer);
+      accentProbe?.remove();
+      accentProbe = null;
       if (native) void SystemBars.setStyle({ style: SystemBarsStyle.Dark }).catch(() => {});
       window.clearTimeout(raf);
       if (hideTimer) clearTimeout(hideTimer);
       if (closeTimer) clearTimeout(closeTimer);
       energy.lyricsClosed();
     };
+  });
+
+  // A new track applies a new tint (and the old one eases out): re-read the accent at once.
+  $effect(() => {
+    void player.state.current?.id;
+    refreshAccent();
   });
 
   const accent = $derived(settings.s.lyricsAccent);
@@ -645,16 +941,16 @@
   $effect(() => {
     void accent;
     void player.state.current?.id;
-    void posterActive;
-    void posterLight;
+    void styleActive;
+    void toneLight;
     if (!Capacitor.isNativePlatform()) return;
-    const light = posterActive ? posterLight : lightPage();
+    const light = styleActive ? toneLight : lightPage();
     const apply = (): void => {
       void SystemBars.setStyle({ style: light ? SystemBarsStyle.Light : SystemBarsStyle.Dark }).catch(() => {});
     };
     apply();
-    // The accent eases to a new song's colour over ~600 ms; poster shades swap per line.
-    if (posterActive) return;
+    // The accent eases to a new song's colour over ~600 ms; poster/Bold shades swap per line.
+    if (styleActive) return;
     const later = setTimeout(apply, 700);
     return () => clearTimeout(later);
   });
@@ -664,9 +960,11 @@
     void settings.patch({ lyricsAccent: !accent });
   }
 
-  function toggleStyle(): void {
+  function setStyle(style: 'classic' | 'bold' | 'poster'): void {
     if (controls) armHide();
-    void settings.patch({ lyricsStyle: posterMode ? 'classic' : 'poster' });
+    if (style === 'poster' && !lyrics?.wordSynced) return;
+    if (style === 'bold' && !lyrics?.synced) return;
+    void settings.patch({ lyricsStyle: style });
   }
 
   function reducedMotion(): boolean {
@@ -726,9 +1024,11 @@
   class="lyr-full"
   class:accent
   class:poster={posterActive}
+  class:bold={boldActive}
   class:closing
-  style={posterVars}
-  data-poster-parity={posterActive ? (posterLight ? 'light' : 'dark') : undefined}
+  style={styleVars}
+  data-poster-parity={posterActive ? (toneLight ? 'light' : 'dark') : undefined}
+  data-bold-parity={boldActive ? (toneLight ? 'light' : 'dark') : undefined}
   role="dialog"
   aria-modal="true"
   aria-label="Full-screen lyrics"
@@ -775,6 +1075,21 @@
         {/key}
       {/if}
     </div>
+  {:else if bold && boldActive}
+    <div class="lyr-bold" data-bold-line={bold.lineIndex}>
+      {#if bold.gap}
+        <span class="lyr-bold-gap" aria-label="Instrumental">♪</span>
+      {:else}
+        {#key bold.key}
+          <div
+            class="lyr-bold-line"
+            class:lyr-bold-short={isShortLine(bold.text)}
+            class:pop={!still}
+            style:font-size={boldSize > 0 ? `${boldSize}px` : undefined}
+          >{#if bold.words}{#each bold.words as word, w (w)}<span class="lyr-bold-word" class:sung={word.sung}>{word.text}</span>{#if w < bold.words.length - 1}{' '}{/if}{/each}{:else}{bold.text}{/if}</div>
+        {/key}
+      {/if}
+    </div>
   {:else if view}
     {#key paintKey}
     <div class="lyr-full-block" style:top={`${view.top}%`}>
@@ -786,22 +1101,32 @@
   {/if}
 
   <div class="lyr-full-ctl" class:show={controls}>
-    <button
-      class="lyr-full-style"
-      aria-label={!lyrics?.wordSynced
-        ? 'Poster needs word-synced lyrics'
-        : posterMode
-          ? 'Use classic lyrics'
-          : 'Use poster lyrics'}
-      aria-pressed={posterMode}
-      disabled={!lyrics?.wordSynced}
-      title={!lyrics?.wordSynced ? 'Poster needs word-synced lyrics' : undefined}
-      onclick={toggleStyle}
-    >
-      {posterMode ? 'Poster' : 'Classic'}
-    </button>
-    {#if !lyrics?.wordSynced && controls}
-      <span class="lyr-full-style-hint">Poster needs word-synced lyrics</span>
+    <div class="lyr-full-styles" role="group" aria-label="Lyrics style">
+      {#each STYLE_OPTIONS as option (option.value)}
+        <button
+          class="lyr-full-style-opt"
+          class:on={settings.s.lyricsStyle === option.value}
+          data-style={option.value}
+          aria-label={`${option.label} lyrics`}
+          aria-pressed={settings.s.lyricsStyle === option.value}
+          disabled={option.value === 'bold'
+            ? !lyrics?.synced
+            : option.value === 'poster'
+              ? !lyrics?.wordSynced
+              : false}
+          title={option.value === 'bold' && !lyrics?.synced
+            ? 'Bold needs synced lyrics'
+            : option.value === 'poster' && !lyrics?.wordSynced
+              ? 'Poster needs word-synced lyrics'
+              : undefined}
+          onclick={() => setStyle(option.value)}
+        >{option.label}</button>
+      {/each}
+    </div>
+    {#if !lyrics?.wordSynced}
+      <span class="lyr-full-style-hint">
+        {!lyrics?.synced ? 'Bold and Poster need synced lyrics' : 'Poster needs word-synced lyrics'}
+      </span>
     {/if}
     <button
       class="lyr-full-accent"
@@ -825,7 +1150,8 @@
 
 <style>
   /* Poster: a kinetic word cloud over monochrome backgrounds that hard-cut per line. */
-  .lyr-full.poster {
+  .lyr-full.poster,
+  .lyr-full.bold {
     transition: none;
   }
   .lyr-poster {
@@ -868,7 +1194,8 @@
     position: absolute;
     display: block;
     white-space: nowrap;
-    line-height: 0.9;
+    /* line-height: 1 matches the metrics used by the collision layout. */
+    line-height: 1;
     letter-spacing: -0.01em;
     opacity: 0;
     font-family: inherit;
@@ -877,7 +1204,7 @@
     position: absolute;
     display: block;
     white-space: nowrap;
-    line-height: 0.9;
+    line-height: 1;
     letter-spacing: -0.01em;
     font-family: inherit;
   }
@@ -898,8 +1225,100 @@
       animation: none;
     }
   }
-  .lyr-full-style:disabled {
-    opacity: .45;
+
+  /* Bold: one whole line, a hard colour cut per line, words fill in with real times. */
+  .lyr-bold {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 14% 7.5%;
+    text-align: center;
+    pointer-events: none;
+    color: var(--lyr-ink);
+  }
+  .lyr-bold-line {
+    max-width: 100%;
+    font-family: 'Inter Variable', var(--font, system-ui), sans-serif;
+    font-weight: 750;
+    font-size: clamp(26px, 8vw, 96px);
+    line-height: 1.02;
+    letter-spacing: -0.03em;
+    overflow-wrap: break-word;
+    text-wrap: balance;
+  }
+  .lyr-bold-short {
+    font-family: 'Anton', 'Inter Variable', var(--font, system-ui), sans-serif;
+    font-weight: 400;
+    line-height: 0.96;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    text-wrap: nowrap;
+    text-transform: uppercase;
+  }
+  .lyr-bold-gap {
+    font-family: 'Inter Variable', var(--font, system-ui), sans-serif;
+    font-size: clamp(22px, 5vw, 34px);
+    opacity: .6;
+  }
+  .lyr-bold-line.pop {
+    animation: lyr-bold-pop 120ms cubic-bezier(.2, .75, .3, 1) backwards;
+  }
+  @keyframes lyr-bold-pop {
+    from { opacity: 0; transform: scale(.94); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  .lyr-bold-word {
+    opacity: .28;
+    transition: opacity 90ms linear;
+  }
+  .lyr-bold-word.sung {
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lyr-bold-line.pop {
+      animation: none;
+    }
+  }
+
+  /* In-overlay style switch: a compact three-way segmented control. */
+  .lyr-full-styles {
+    position: absolute;
+    top: calc(var(--safe-top) + 16px);
+    left: 16px;
+    height: 34px;
+    padding: 2px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--lyr-ink) 8%, transparent);
+    pointer-events: auto;
+  }
+  .lyr-full-style-opt {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    color: var(--lyr-ink);
+    font-size: var(--fs-11);
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    opacity: .6;
+  }
+  .lyr-full-style-opt.on {
+    opacity: 1;
+    background: var(--lyr-ink);
+    color: var(--lyr-bg);
+  }
+  .lyr-full-style-opt:disabled {
+    opacity: .28;
   }
   .lyr-full-style-hint {
     position: absolute;
