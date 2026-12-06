@@ -268,6 +268,7 @@ class PlaybackService : MediaSessionService() {
             val cast = CastPlayer.Builder(this)
                 .setLocalPlayer(this.player)
                 .setRemotePlayer(remote)
+                .setTransferCallback { from, to -> transferCastState(from, to) }
                 .build()
             cast.setSessionAvailabilityListener(object : SessionAvailabilityListener {
                 override fun onCastSessionAvailable() {
@@ -283,6 +284,43 @@ class PlaybackService : MediaSessionService() {
             DiagLog.log("cast unavailable: ${DiagLog.safe(it.message)}")
         }
         bindActivePlayer()
+    }
+
+    /**
+     * Replaces Media3's default transfer, which copies the whole playlist both ways: when the TV
+     * never loaded anything, copying back wiped the phone's queue. The phone's queue is the source
+     * of truth; going back only moves to the TV's current song and position.
+     */
+    private fun transferCastState(from: Player, to: Player) {
+        if (to === player) {
+            val id = from.currentMediaItem?.mediaId
+            val index = id?.let { wanted ->
+                (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == wanted }
+            }
+            if (index != null) {
+                val position = from.currentPosition.coerceAtLeast(0L)
+                player.seekTo(index, position)
+                player.playWhenReady = from.isPlaying
+            } else {
+                player.playWhenReady = false
+            }
+            return
+        }
+        val items = localMediaItems()
+        if (items.isEmpty()) return
+        val index = player.currentMediaItemIndex.coerceIn(0, items.lastIndex)
+        to.setMediaItems(items, index, player.currentPosition.coerceAtLeast(0L))
+        to.playWhenReady = player.playWhenReady
+    }
+
+    /**
+     * The TV's queue is empty until it accepts the load; show the phone's current song meanwhile
+     * so Now playing doesn't fall back to "Silence".
+     */
+    private fun displayItem(): MediaItem? {
+        val item = mainPlayer.currentMediaItem
+        if (item != null && trackOf(item) != null) return item
+        return if (mainPlayer !== player && ::player.isInitialized) player.currentMediaItem else item
     }
 
     /** Point the tracker and the MediaSession at whatever currently produces sound. */
@@ -493,6 +531,7 @@ class PlaybackService : MediaSessionService() {
         pendingCastName = null
         emitState()
         DiagLog.log("cast session started device=${DiagLog.safe(castTargetName)}")
+        watchRelayReachable(castRelay, castTargetName ?: "The TV")
     }
 
     private fun onCastSessionUnavailable() {
@@ -502,6 +541,7 @@ class PlaybackService : MediaSessionService() {
         clearCastState()
         tracker.externalOutput = null
         bindActivePlayer()
+        if (player.mediaItemCount > 0 && player.playbackState == Player.STATE_IDLE) player.prepare()
         tracker.refreshOutput()
         setVisualizer(visualizerRequested)
         emitState()
@@ -532,6 +572,27 @@ class PlaybackService : MediaSessionService() {
             )
             throw e
         }
+    }
+
+    /**
+     * If the receiver never fetches anything from the relay, it can't reach this phone (usually a
+     * VPN such as a Tailscale exit node or Mullvad blocking the local network). Say so and end the
+     * session instead of leaving the TV spinning.
+     */
+    private fun watchRelayReachable(relay: CastRelay?, name: String) {
+        relay ?: return
+        main.postDelayed({
+            if (castRelay !== relay || !castSessionActive || relay.requestCount > 0) return@postDelayed
+            DiagLog.log("cast relay got no requests from ${DiagLog.safe(name)}")
+            EventBus.emitToast(
+                JSONObject().put(
+                    "text",
+                    "$name couldn't reach this phone. If a VPN is on (Tailscale exit node, " +
+                        "Mullvad), allow local network access."
+                )
+            )
+            stopCasting()
+        }, 15_000L)
     }
 
     private fun scheduleCastTimeout(name: String) {
@@ -1485,8 +1546,8 @@ class PlaybackService : MediaSessionService() {
     fun visualizerFrames(): Long = levelTap.analysisFrames
 
     fun stateJson(): JSONObject {
-        val count = mainPlayer.mediaItemCount
-        val item = mainPlayer.currentMediaItem
+        val item = displayItem()
+        val count = if (item != null) maxOf(1, mainPlayer.mediaItemCount) else mainPlayer.mediaItemCount
         val track = item?.let { trackOf(it) }
         val playerDuration = mainPlayer.duration
         val duration = when {
@@ -2034,7 +2095,7 @@ class PlaybackService : MediaSessionService() {
         return items.map { it.copy(context = context) }
     }
 
-    private fun currentTrack(): TrackItem? = mainPlayer.currentMediaItem?.let { trackOf(it) }
+    private fun currentTrack(): TrackItem? = displayItem()?.let { trackOf(it) }
 
     private fun trackOf(item: MediaItem): TrackItem? =
         item.mediaMetadata.extras?.getString("track")?.let { TrackItem.fromJson(it) }

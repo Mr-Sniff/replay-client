@@ -76,6 +76,7 @@ class CastService {
       index: Number.isInteger(status.index) ? status.index : 0,
       volume: Number.isFinite(status.volume) ? Math.round(status.volume) : 0,
       ...(status.ended ? { ended: true } : {}),
+      ...(status.message ? { message: String(status.message) } : {}),
     };
   }
 
@@ -171,6 +172,16 @@ class CastService {
       });
 
       await state.session.start();
+      // A receiver that never fetches from the relay can't reach this PC (usually a VPN such as
+      // a Tailscale exit node or Mullvad blocking the local network, or the firewall).
+      setTimeout(() => {
+        if (this.active !== state || (relay.requestCount || 0) > 0) return;
+        this.log(`cast relay got no requests from ${state.deviceName}`);
+        void this.stop(
+          `${state.deviceName} couldn't reach this PC. Allow local network access in your VPN ` +
+            '(Tailscale exit node, Mullvad) or open the cast relay port in the firewall.',
+        );
+      }, 15000);
       this.emit({
         active: true,
         deviceName: state.deviceName,
@@ -240,7 +251,7 @@ class CastService {
     return this.lastStatus;
   }
 
-  async stop() {
+  async stop(message) {
     const state = this.active;
     if (!state) {
       this.emit({
@@ -263,6 +274,7 @@ class CastService {
     await this.stopActive();
     this.emit({
       active: false,
+      message,
       deviceName,
       type,
       playing: false,

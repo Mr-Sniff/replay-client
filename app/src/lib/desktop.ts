@@ -120,6 +120,8 @@ export interface DesktopCastStatus {
   index: number;
   volume: number;
   ended?: boolean;
+  /** Why the session ended, shown as a toast. */
+  message?: string;
 }
 
 export type DesktopMediaKey = 'playpause' | 'next' | 'previous' | 'stop';

@@ -110,6 +110,11 @@ class CastRelay(
 
     private val token: String = randomToken()
     private val running = AtomicBoolean(false)
+
+    /** Requests served so far; 0 after a while means the receiver can't reach the phone. */
+    @Volatile
+    var requestCount = 0
+        private set
     private var serverSocket: ServerSocket? = null
     private var executor: ExecutorService? = null
     private var acceptThread: Thread? = null
@@ -191,6 +196,7 @@ class CastRelay(
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream())
             val requestLine = readLine(input) ?: return
+            requestCount++
             val headers = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
             while (true) {
                 val line = readLine(input) ?: break

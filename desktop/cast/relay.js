@@ -358,6 +358,7 @@ class CastRelay {
   }
 
   async handle(req, res) {
+    this.requestCount = (this.requestCount || 0) + 1;
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: 'GET, HEAD' });
       res.end('Method not allowed');

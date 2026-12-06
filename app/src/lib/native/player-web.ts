@@ -2314,6 +2314,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private applyCastStatus(status: DesktopCastStatus): void {
     if (!status || typeof status.active !== 'boolean') return;
     if (!status.active) {
+      if (status.message) this.notifyListeners('toast', { text: status.message });
       if (this.castActive || this.state.cast) {
         this.castActive = false;
         this.castPlaying = false;
