@@ -230,15 +230,11 @@ object SessionSync {
     }
 
     /** Word-sync requests queued on Replay, newest first. */
-    internal fun fetchWordSyncRequests(config: ReplaySyncConfig): List<JSONObject> {
+    /** The whole overview: requests plus processing/queued/failed/done groups. */
+    internal fun fetchWordSyncRequests(config: ReplaySyncConfig): JSONObject {
         val result = request(config, "GET", "/api/lyrics/requests", null, READ_TIMEOUT_MS)
         if (result.status !in 200..299) throw IOException("Word sync requests HTTP ${result.status}")
-        val array = result.json?.optJSONArray("requests")
-        val out = ArrayList<JSONObject>()
-        for (i in 0 until (array?.length() ?: 0)) {
-            array?.optJSONObject(i)?.let { out.add(it) }
-        }
-        return out
+        return result.json ?: JSONObject().put("requests", org.json.JSONArray())
     }
 
     internal fun sendCommand(config: ReplaySyncConfig, deviceId: String, command: JSONObject) {

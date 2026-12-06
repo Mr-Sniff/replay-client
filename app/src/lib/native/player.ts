@@ -295,6 +295,17 @@ export type RemoteCommand =
   | { type: 'takeover'; byDeviceId?: string; byDeviceName?: string };
 
 /** One word-sync generation request on Replay (GET /api/lyrics/requests). */
+/** Settings → Word sync: newer servers also group the requests and list every finished song. */
+export interface WordSyncOverview {
+  requests: WordSyncRequest[];
+  processing?: WordSyncRequest[];
+  /** Oldest first: the order the worker takes them. */
+  queued?: WordSyncRequest[];
+  failed?: WordSyncRequest[];
+  /** Every word-synced song, alphabetical. */
+  done?: { songId: string; title: string; artist: string; lang?: string | null; source?: string | null; generatedAt?: string | null }[];
+}
+
 export interface WordSyncRequest {
   songId: string;
   title: string;
@@ -528,7 +539,7 @@ export interface ReplayPlayerPlugin {
     album?: string;
   }): Promise<{ status: string }>;
   /** Word-sync requests on the Replay server, newest first. */
-  getWordSyncRequests(): Promise<{ requests: WordSyncRequest[] }>;
+  getWordSyncRequests(): Promise<WordSyncOverview>;
   /** Copy this device's session queue/position here, start playing, and tell it to pause. */
   takeover(opts: { deviceId: string }): Promise<void>;
   /** One-shot transport command for another device. */

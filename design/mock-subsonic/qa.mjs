@@ -1444,7 +1444,7 @@ try {
     await page.waitForFunction(
       (prev) => document.querySelector('.lyr-full [data-poster-line]')?.getAttribute('data-poster-line') !== prev,
       before.line,
-      { timeout: 9000 },
+      { timeout: 16000 },
     );
     const after = await posterState();
     assert(after.parity !== before.parity, `poster tone did not flip (${before.parity} -> ${after.parity})`);

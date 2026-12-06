@@ -46,6 +46,7 @@ import type {
   RemoteSession,
   SessionTrack,
   TrackItem,
+  WordSyncOverview,
   WordSyncRequest,
 } from './player';
 
@@ -2971,12 +2972,13 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     return { status: typeof status === 'string' ? status : 'queued' };
   }
 
-  async getWordSyncRequests(): Promise<{ requests: WordSyncRequest[] }> {
+  async getWordSyncRequests(): Promise<WordSyncOverview> {
     if (!this.replayConfig.server || !this.replayConfig.token) return { requests: [] };
     try {
       const result = await this.replayRequest('GET', '/api/lyrics/requests');
       if (result.status < 200 || result.status >= 300) return { requests: [] };
-      return { requests: (result.json as { requests?: WordSyncRequest[] } | null)?.requests ?? [] };
+      const json = (result.json ?? {}) as Partial<WordSyncOverview>;
+      return { ...json, requests: json.requests ?? [] };
     } catch {
       return { requests: [] };
     }

@@ -677,10 +677,8 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
         }
         scope.launch {
             try {
-                val requests = withContext(Dispatchers.IO) { SessionSync.fetchWordSyncRequests(config) }
-                val array = JSArray()
-                requests.forEach { array.put(JSObject.fromJSONObject(it)) }
-                call.resolve(JSObject().put("requests", array))
+                val overview = withContext(Dispatchers.IO) { SessionSync.fetchWordSyncRequests(config) }
+                call.resolve(JSObject.fromJSONObject(overview))
             } catch (e: Exception) {
                 rejectCall(call, e.message ?: "Could not load word sync requests")
             }

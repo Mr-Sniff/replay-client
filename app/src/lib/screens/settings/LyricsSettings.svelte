@@ -1,12 +1,43 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { ReplayPlayer } from '../../native/player';
-  import type { WordSyncRequest } from '../../native/player';
+  import type { WordSyncOverview, WordSyncRequest } from '../../native/player';
   import { settings } from '../../stores/settings.svelte';
   import { toast } from '../../stores/toast.svelte';
   import { friendlyError } from '../../api/subsonic';
 
-  let wordSyncRequests = $state<WordSyncRequest[]>([]);
+  let overview = $state<WordSyncOverview>({ requests: [] });
+  let showAllQueued = $state(false);
+  let showAllDone = $state(false);
+  const LIST_LIMIT = 50;
+  /** Roughly one song a minute on the server (Demucs + alignment, sometimes Whisper). */
+  const SECONDS_PER_SONG = 70;
+
+  // Older servers only send `requests`; derive the groups from it then.
+  const processing = $derived(
+    overview.processing ?? overview.requests.filter((r) => r.status === 'processing' && !r.done),
+  );
+  const queued = $derived(
+    overview.queued ??
+      overview.requests
+        .filter((r) => r.status === 'queued' && !r.done)
+        .sort((a, b) => String(a.requestedAt).localeCompare(String(b.requestedAt))),
+  );
+  const failed = $derived(overview.failed ?? overview.requests.filter((r) => r.status === 'failed' && !r.done));
+  const done = $derived(
+    overview.done ??
+      overview.requests
+        .filter((r) => r.done || r.status === 'done')
+        .map((r) => ({ songId: r.songId, title: r.title, artist: r.artist }))
+        .sort((a, b) => a.title.localeCompare(b.title)),
+  );
+  const queueEta = $derived.by(() => {
+    const seconds = (queued.length + processing.length) * SECONDS_PER_SONG;
+    if (!seconds) return '';
+    const minutes = Math.round(seconds / 60);
+    return minutes < 60 ? `about ${minutes} min left` : `about ${Math.round(minutes / 6) / 10} h left`;
+  });
+  const empty = $derived(!processing.length && !queued.length && !failed.length && !done.length);
   let wordSyncTimer: ReturnType<typeof setInterval> | null = null;
 
   const replayReady = $derived(Boolean(settings.s.replayServer && settings.s.replayToken));
@@ -36,11 +67,11 @@
 
   async function loadWordSyncRequests(): Promise<void> {
     if (!settings.s.replayServer || !settings.s.replayToken) {
-      wordSyncRequests = [];
+      overview = { requests: [] };
       return;
     }
     try {
-      wordSyncRequests = (await ReplayPlayer.getWordSyncRequests()).requests;
+      overview = await ReplayPlayer.getWordSyncRequests();
     } catch {
       // keep the last list; the next tick tries again
     }
@@ -127,33 +158,75 @@
       Ask Replay to align this song's lyrics word by word. Requests are processed on the host,
       one song at a time; finished lyrics unlock the Poster style.
     </p>
-    {#if wordSyncRequests.length === 0}
+    {#if empty}
       <p class="setting-note word-sync-empty">
-        No word-sync requests yet. Long-press a song and choose Request word sync.
+        No word-sync requests yet. Long-press a song, album, playlist or artist and choose Request
+        word sync.
       </p>
-    {:else}
-      {#each wordSyncRequests as request (request.songId)}
+    {/if}
+
+    {#if processing.length}
+      <h3 class="word-sync-head">Processing now</h3>
+      {#each processing as request (request.songId)}
         <div class="setting-row word-sync-row">
           <span class="setting-name word-sync-song">
-            {request.title || request.songId}
-            {request.artist ? ` · ${request.artist}` : ''}
+            {request.title || request.songId}{request.artist ? ` · ${request.artist}` : ''}
           </span>
-          <span
-            class="word-sync-status"
-            class:is-done={request.done || request.status === 'done'}
-            class:is-failed={request.status === 'failed'}
-            class:is-working={request.status === 'processing'}
-          >
-            {wordSyncStatus(request)}
-          </span>
-          <span class="word-sync-time">{relativeTime(request.requestedAt)}</span>
-          {#if request.status === 'failed' && !request.done}
-            <button class="text-btn accent word-sync-retry" onclick={() => retryWordSync(request)}>
-              Retry
-            </button>
-          {/if}
+          <span class="word-sync-status is-working">{wordSyncStatus(request)}</span>
+          <span class="word-sync-time">{relativeTime(request.updatedAt ?? request.requestedAt)}</span>
         </div>
       {/each}
+    {/if}
+
+    {#if queued.length}
+      <h3 class="word-sync-head">
+        Queued <span class="word-sync-count">{queued.length} · {queueEta}</span>
+      </h3>
+      {#each showAllQueued ? queued : queued.slice(0, LIST_LIMIT) as request, i (request.songId)}
+        <div class="setting-row word-sync-row compact">
+          <span class="word-sync-pos">{i + 1}</span>
+          <span class="setting-name word-sync-song">
+            {request.title || request.songId}{request.artist ? ` · ${request.artist}` : ''}
+          </span>
+        </div>
+      {/each}
+      {#if queued.length > LIST_LIMIT}
+        <button class="text-btn accent word-sync-more" onclick={() => (showAllQueued = !showAllQueued)}>
+          {showAllQueued ? 'Show less' : `Show all ${queued.length}`}
+        </button>
+      {/if}
+    {/if}
+
+    {#if failed.length}
+      <h3 class="word-sync-head">Failed <span class="word-sync-count">{failed.length}</span></h3>
+      {#each failed as request (request.songId)}
+        <div class="setting-row word-sync-row">
+          <span class="setting-name word-sync-song">
+            {request.title || request.songId}{request.artist ? ` · ${request.artist}` : ''}
+          </span>
+          <span class="word-sync-status is-failed">{wordSyncStatus(request)}</span>
+          <button class="text-btn accent word-sync-retry" onclick={() => retryWordSync(request)}>
+            Retry
+          </button>
+        </div>
+      {/each}
+    {/if}
+
+    {#if done.length}
+      <h3 class="word-sync-head">Word-synced <span class="word-sync-count">{done.length}</span></h3>
+      {#each showAllDone ? done : done.slice(0, LIST_LIMIT) as song (song.songId)}
+        <div class="setting-row word-sync-row compact">
+          <span class="setting-name word-sync-song">
+            {song.title}{song.artist ? ` · ${song.artist}` : ''}
+          </span>
+          <span class="word-sync-status is-done">Done</span>
+        </div>
+      {/each}
+      {#if done.length > LIST_LIMIT}
+        <button class="text-btn accent word-sync-more" onclick={() => (showAllDone = !showAllDone)}>
+          {showAllDone ? 'Show less' : `Show all ${done.length}`}
+        </button>
+      {/if}
     {/if}
   </section>
 {/if}
@@ -163,6 +236,31 @@
     flex-wrap: wrap;
     gap: 4px 10px;
   }
+  .word-sync-row.compact {
+    flex-wrap: nowrap;
+    min-height: 38px;
+  }
+  .word-sync-row.compact .word-sync-song { flex: 1 1 auto; }
+  .word-sync-head {
+    margin: 18px 0 4px;
+    font-size: var(--fs-13);
+    font-weight: 700;
+    letter-spacing: .02em;
+    color: var(--text-1, var(--white));
+  }
+  .word-sync-count {
+    margin-left: 6px;
+    font-weight: 500;
+    color: var(--text-2);
+  }
+  .word-sync-pos {
+    width: 2.2em;
+    flex: none;
+    color: var(--text-2);
+    font-size: var(--fs-11);
+    font-variant-numeric: tabular-nums;
+  }
+  .word-sync-more { padding: 10px 0 0; }
   .word-sync-song {
     flex: 1 1 100%;
     min-width: 0;
