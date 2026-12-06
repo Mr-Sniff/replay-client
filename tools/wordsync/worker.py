@@ -152,7 +152,9 @@ def process(path, request):
                 line = raw.rstrip("\n")
                 if not line.strip():
                     continue
-                last_line = line
+                # Progress bars (Demucs/tqdm) are not useful as an error message.
+                if "%|" not in line and "it/s]" not in line and "seconds/s]" not in line:
+                    last_line = line
                 mapped = stage_for(line)
                 if mapped and mapped != stage:
                     stage = mapped
@@ -176,9 +178,23 @@ def process(path, request):
         log(f"{song_id}: done")
         update(path, request, status="done", stage=None, error=None)
         return
+    # Killed by a signal: the service was stopped (requeue), or the kernel ran out of memory
+    # (requeue a couple of times; a song that keeps doing it is marked failed).
+    if code is not None and code < 0:
+        kills = int(request.get("kills") or 0) + (0 if STOPPING else 1)
+        if STOPPING or kills < 3:
+            log(f"{song_id}: interrupted (signal {-code}), back in the queue")
+            update(path, request, status="queued", stage=None, error=None, kills=kills)
+            return
+        update(path, request, status="failed", stage=None, kills=kills,
+               error="The server ran out of memory on this song three times.")
+        return
     message = short_error(last_line) if last_line else f"align.py exited with code {code}"
     log(f"{song_id}: failed: {message}")
     update(path, request, status="failed", stage=None, error=message)
+
+
+STOPPING = False
 
 
 def main():
@@ -189,8 +205,10 @@ def main():
     stopping = False
 
     def stop(signum, _frame):
+        global STOPPING
         nonlocal stopping
         stopping = True
+        STOPPING = True
         log(f"signal {signum}: stopping after the current song")
 
     signal.signal(signal.SIGTERM, stop)
