@@ -2940,6 +2940,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     }
   }
 
+  async getWordLyrics(opts: { songId: string }): Promise<{ lyrics: unknown | null }> {
+    if (!this.replayConfig.server || !this.replayConfig.token || !opts.songId) return { lyrics: null };
+    try {
+      const result = await this.replayRequest('GET', `/api/lyrics/${encodeURIComponent(opts.songId)}`);
+      return { lyrics: result.status === 200 ? result.json : null };
+    } catch {
+      return { lyrics: null };
+    }
+  }
+
   async getSessions(): Promise<{ sessions: RemoteSession[] }> {
     if (!this.replayConfig.server || !this.replayConfig.token) return { sessions: [] };
     const result = await this.replayRequest('GET', '/api/sessions');

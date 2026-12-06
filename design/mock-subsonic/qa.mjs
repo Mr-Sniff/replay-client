@@ -1391,6 +1391,31 @@ try {
   });
 
   /* ---------------- handoff / remote control ---------------- */
+  await check('word-synced lyrics from Replay show the badge and word highlight', async () => {
+    // Replay is configured by now; the mock serves word timings for every song.
+    await page.click('button[aria-label="Back"]');
+    await page.click(tab('Library'));
+    await page.click(segment('Tracks'));
+    await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.track-hit').first().click();
+    await settle(900);
+    await page.click('.mini-open');
+    await page.locator('.now-panel').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('.np-handle').catch(() => {});
+    await page.click('.np-tab:has-text("Lyrics")');
+    await page.locator('.lyr-sync').waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('.lyr-sync')?.textContent?.includes('Word sync'), null, { timeout: 10000 });
+    await page.locator('.lyr').nth(1).click();
+    await page.locator('.lyr.on .lyr-word').first().waitFor({ state: 'attached', timeout: 6000 });
+    await page.click('button[aria-label="Close now playing"]');
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+    // Back to Settings, where the next check starts.
+    await page.click(tab('Home'));
+    await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Settings"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
   await check('devices sheet lists another session', async () => {
     const track = (id, title, artist, album, albumId, durationMs) => ({
       id,

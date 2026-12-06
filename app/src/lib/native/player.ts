@@ -502,6 +502,8 @@ export interface ReplayPlayerPlugin {
   /* ---------- handoff / remote control ---------- */
   /** Other devices' sessions from the last 12 h, newest first. */
   getSessions(): Promise<{ sessions: RemoteSession[] }>;
+  /** Word-synced lyrics generated on the Replay server (null when there are none). */
+  getWordLyrics(opts: { songId: string }): Promise<{ lyrics: unknown | null }>;
   /** Copy this device's session queue/position here, start playing, and tell it to pause. */
   takeover(opts: { deviceId: string }): Promise<void>;
   /** One-shot transport command for another device. */

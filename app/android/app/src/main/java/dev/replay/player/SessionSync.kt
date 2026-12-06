@@ -204,6 +204,13 @@ object SessionSync {
         return out
     }
 
+    /** Word-synced lyrics from Replay's /api/lyrics, or null when the server has none. */
+    internal fun fetchWordLyrics(config: ReplaySyncConfig, songId: String): JSONObject? {
+        val path = "/api/lyrics/${URLEncoder.encode(songId, "UTF-8")}"
+        val result = request(config, "GET", path, null, READ_TIMEOUT_MS)
+        return if (result.status == 200) result.json else null
+    }
+
     internal fun sendCommand(config: ReplaySyncConfig, deviceId: String, command: JSONObject) {
         val path = "/api/sessions/${URLEncoder.encode(deviceId, "UTF-8")}/commands"
         val result = request(config, "POST", path, command, READ_TIMEOUT_MS)

@@ -518,6 +518,28 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname.startsWith('/api/lyrics/')) {
+    // Replay word-sync lyrics: every mock song gets the same lines with evenly spread word times.
+    if ((req.headers.authorization || '') !== `Bearer ${REPLAY_TOKEN}`) {
+      json(res, { error: 'unauthorized' }, 401);
+      return;
+    }
+    const id = decodeURIComponent(url.pathname.slice('/api/lyrics/'.length));
+    const [first] = lyricsFor(id);
+    const lines = (first?.line ?? []).map((line) => {
+      const words = line.value.split(/\s+/).filter(Boolean);
+      const step = 3200 / Math.max(1, words.length);
+      return {
+        start: line.start,
+        end: line.start + 4000,
+        text: line.value,
+        words: words.map((text, i) => ({ text, start: Math.round(line.start + i * step), end: Math.round(line.start + (i + 1) * step) })),
+      };
+    });
+    json(res, { v: 1, songId: id, source: 'mock', lines });
+    return;
+  }
+
   if (url.pathname.startsWith('/api/sessions')) {
     const auth = req.headers.authorization || '';
     if (auth !== `Bearer ${REPLAY_TOKEN}`) {

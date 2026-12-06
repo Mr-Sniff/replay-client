@@ -625,6 +625,22 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     }
 
     @PluginMethod
+    fun getWordLyrics(call: PluginCall) {
+        val songId = call.getString("songId")
+        val config = ReplaySyncStore.load(context)
+        if (songId.isNullOrBlank() || !config.configured) {
+            call.resolve(JSObject().put("lyrics", JSONObject.NULL))
+            return
+        }
+        scope.launch {
+            val doc = runCatching {
+                withContext(Dispatchers.IO) { SessionSync.fetchWordLyrics(config, songId) }
+            }.onFailure { DiagLog.log("word lyrics failed: ${DiagLog.safe(it.message)}") }.getOrNull()
+            call.resolve(JSObject().put("lyrics", doc?.let { JSObject.fromJSONObject(it) } ?: JSONObject.NULL))
+        }
+    }
+
+    @PluginMethod
     fun takeover(call: PluginCall) {
         logCall("takeover", "deviceId=${DiagLog.safe(call.getString("deviceId"))}")
         val deviceId = call.getString("deviceId")

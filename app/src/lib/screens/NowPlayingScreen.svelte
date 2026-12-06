@@ -490,15 +490,10 @@
 
   /** Word-synced lyrics generated on the Replay server (tools/wordsync), when there are any. */
   async function loadWordLyrics(trackId: string): Promise<StructuredLyrics | null> {
-    const server = settings.s.replayServer.trim().replace(/\/+$/, '');
-    const token = settings.s.replayToken;
-    if (!server || !token) return null;
     try {
-      const res = await fetch(`${server}/api/lyrics/${encodeURIComponent(trackId)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return null;
-      const doc = (await res.json()) as {
+      const { lyrics: raw } = await ReplayPlayer.getWordLyrics({ songId: trackId });
+      if (!raw) return null;
+      const doc = raw as {
         lines?: { start: number; text: string; words?: { text: string; start: number; end?: number }[] }[];
       };
       const lines = (doc.lines ?? []).filter((line) => line.text);
