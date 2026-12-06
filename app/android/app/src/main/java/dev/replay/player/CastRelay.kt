@@ -147,13 +147,14 @@ class CastRelay(
                 } catch (_: Exception) {
                     break
                 }
+                DiagLog.log("cast relay connection from ${client.inetAddress?.hostAddress}")
                 runCatching { pool.execute { runCatching { serve(client) } } }
             }
         }, "replay-cast-relay")
         thread.isDaemon = true
         acceptThread = thread
         thread.start()
-        DiagLog.log("cast relay started port=${socket.localPort}")
+        DiagLog.log("cast relay started at ${ip.hostAddress}:${socket.localPort}")
         return baseUrl ?: ""
     }
 
