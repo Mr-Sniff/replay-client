@@ -923,21 +923,20 @@
         </button>
         <span class="now-eyebrow">Now playing</span>
         {#if current}
-          {#if !isDesktop}
-            <button
-              class="iconbtn soft"
-              aria-label="Devices"
-              title="Devices"
-              onclick={() => devicesSheet.show()}
-            >
-              <Icon name="devices" size={20} />
-            </button>
-          {/if}
+          <button
+            class="iconbtn soft"
+            aria-label="Devices"
+            title="Devices"
+            onclick={() => devicesSheet.show()}
+          >
+            <Icon name="devices" size={20} />
+          </button>
           {#if player.state.castAvailable !== false}
             <button
               class="iconbtn soft"
+              class:on={cast?.active}
               aria-label="Play on"
-              title="Play on"
+              title={cast?.active ? `Playing on ${cast.deviceName}` : 'Play on'}
               onclick={() => castSheet.show()}
             >
               <Icon name="cast" size={20} />
@@ -1106,17 +1105,6 @@
                   oninput={setVolume}
                 />
               </span>
-              {#if player.state.castAvailable !== false}
-                <button
-                  class="iconbtn soft"
-                  class:on={cast?.active}
-                  aria-label="Play on"
-                  title={cast?.active ? `Playing on ${cast.deviceName}` : 'Play on'}
-                  onclick={() => castSheet.show()}
-                >
-                  <Icon name="cast" size={18} />
-                </button>
-              {/if}
               {#if sleepActive}{@render npSleepPill()}{/if}
             </div>
           {/if}
