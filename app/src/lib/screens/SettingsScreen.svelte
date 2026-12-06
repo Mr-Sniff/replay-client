@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { ReplayPlayer } from '../native/player';
-  import type { SyncStatus } from '../native/player';
+  import type { SyncStatus, WordSyncRequest } from '../native/player';
   import type { TranscodeFormat } from '../api/subsonic';
   import { TRANSCODE_OPTIONS } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
@@ -22,10 +22,13 @@
   let replayToken = $state(settings.s.replayToken);
   let sync = $state<SyncStatus | null>(null);
   let syncing = $state(false);
+  let wordSyncRequests = $state<WordSyncRequest[]>([]);
+  let wordSyncTimer: ReturnType<typeof setInterval> | null = null;
   let desktopInfo = $state<DesktopPlatformInfo | null>(null);
   let removeSyncListener: (() => void) | undefined;
 
   const session = $derived(auth.session);
+  const replayReady = $derived(Boolean(settings.s.replayServer && settings.s.replayToken));
   const dataPath = $derived(
     !desktopInfo
       ? 'the app data folder'
@@ -40,6 +43,7 @@
     void loadPending();
     void downloads.refresh();
     void loadSync();
+    startWordSync();
     if (isDesktop && desktopApi) {
       void desktopApi
         .platformInfo()
@@ -57,7 +61,68 @@
 
   onDestroy(() => {
     removeSyncListener?.();
+    stopWordSync();
   });
+
+  function startWordSync(): void {
+    if (wordSyncTimer) return;
+    void loadWordSyncRequests();
+    wordSyncTimer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadWordSyncRequests();
+    }, 5000);
+  }
+
+  function stopWordSync(): void {
+    if (!wordSyncTimer) return;
+    clearInterval(wordSyncTimer);
+    wordSyncTimer = null;
+  }
+
+  async function loadWordSyncRequests(): Promise<void> {
+    if (!settings.s.replayServer || !settings.s.replayToken) {
+      wordSyncRequests = [];
+      return;
+    }
+    try {
+      wordSyncRequests = (await ReplayPlayer.getWordSyncRequests()).requests;
+    } catch {
+      // keep the last list; the next tick tries again
+    }
+  }
+
+  async function retryWordSync(request: WordSyncRequest): Promise<void> {
+    try {
+      await ReplayPlayer.requestWordSync({
+        songId: request.songId,
+        title: request.title,
+        artist: request.artist,
+        album: request.album,
+      });
+      toast.show('Word sync requested');
+      await loadWordSyncRequests();
+    } catch (err) {
+      toast.error(friendlyError(err));
+    }
+  }
+
+  function wordSyncStatus(request: WordSyncRequest): string {
+    if (request.done || request.status === 'done') return 'Done';
+    if (request.status === 'processing') return request.stage ? `Working: ${request.stage}` : 'Working';
+    if (request.status === 'failed') return `Failed: ${request.error || 'unknown error'}`;
+    return 'Queued';
+  }
+
+  function relativeTime(value?: string | null): string {
+    const at = value ? Date.parse(value) : NaN;
+    if (!Number.isFinite(at)) return '';
+    const minutes = Math.round((Date.now() - at) / 60000);
+    if (minutes < 1) return 'just now';
+    if (minutes < 60) return `${minutes} min ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours} h ago`;
+    return `${Math.round(hours / 24)} d ago`;
+  }
 
   async function loadSync(): Promise<void> {
     try {
@@ -378,8 +443,9 @@
     </div>
     <p class="setting-note">
       Classic shows the current line word by word. Poster shows one whole line at a time, larger,
-      with the background and text colours flipping on each line. Plain (unsynced) lyrics always
-      use Classic.
+      with the background and text colours flipping on each line. Poster only works on word-synced
+      songs; plain (unsynced) and line-synced lyrics use Classic. Request word sync for a song
+      from its long-press menu.
     </p>
   </section>
 
@@ -595,6 +661,44 @@
     </button>
   </section>
 
+  {#if replayReady}
+    <section class="settings-card word-sync-card">
+      <h2 class="h2">Word sync</h2>
+      <p class="setting-note">
+        Ask Replay to align this song's lyrics word by word. Requests are processed on the host,
+        one song at a time; finished lyrics unlock the Poster style.
+      </p>
+      {#if wordSyncRequests.length === 0}
+        <p class="setting-note word-sync-empty">
+          No word-sync requests yet. Long-press a song and choose Request word sync.
+        </p>
+      {:else}
+        {#each wordSyncRequests as request (request.songId)}
+          <div class="setting-row word-sync-row">
+            <span class="setting-name word-sync-song">
+              {request.title || request.songId}
+              {request.artist ? ` · ${request.artist}` : ''}
+            </span>
+            <span
+              class="word-sync-status"
+              class:is-done={request.done || request.status === 'done'}
+              class:is-failed={request.status === 'failed'}
+              class:is-working={request.status === 'processing'}
+            >
+              {wordSyncStatus(request)}
+            </span>
+            <span class="word-sync-time">{relativeTime(request.requestedAt)}</span>
+            {#if request.status === 'failed' && !request.done}
+              <button class="text-btn accent word-sync-retry" onclick={() => retryWordSync(request)}>
+                Retry
+              </button>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </section>
+  {/if}
+
   <section class="settings-card">
     <h2 class="h2">App updates</h2>
     <div class="setting-row">
@@ -699,3 +803,41 @@
     </p>
   </section>
 </main>
+
+<style>
+  .word-sync-row {
+    flex-wrap: wrap;
+    gap: 4px 10px;
+  }
+  .word-sync-song {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .word-sync-status {
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    color: var(--text-2);
+    font-size: var(--fs-11);
+    font-weight: 600;
+    letter-spacing: .01em;
+  }
+  .word-sync-status.is-working { color: var(--tint-ink); }
+  .word-sync-status.is-done {
+    background: color-mix(in srgb, var(--tint-1) 16%, transparent);
+    color: var(--tint-ink);
+  }
+  .word-sync-status.is-failed { color: #ff8f86; }
+  .word-sync-time {
+    color: var(--text-2);
+    font-size: var(--fs-11);
+    font-variant-numeric: tabular-nums;
+  }
+  .word-sync-retry {
+    padding: 0;
+    margin-left: auto;
+  }
+</style>

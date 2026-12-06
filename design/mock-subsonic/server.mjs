@@ -185,6 +185,8 @@ const MOCK_DEVICE = { id: 'mock-self', name: 'QA Browser', kind: 'browser' };
 const mockSessions = new Map();
 const mockCommands = new Map();
 const mockWaiters = new Map();
+/** Word-sync requests made from the song menu (GET/POST /api/lyrics/requests). */
+const wordSyncRequests = new Map();
 const COMMAND_TTL_MS = 60_000;
 const COMMAND_LIMIT = 20;
 
@@ -524,6 +526,80 @@ const server = createServer(async (req, res) => {
       json(res, { error: 'unauthorized' }, 401);
       return;
     }
+
+    if (url.pathname === '/api/lyrics/requests') {
+      if (req.method === 'POST') {
+        let body;
+        try {
+          body = await readJsonAsync(req);
+        } catch (error) {
+          json(res, { error: error instanceof Error ? error.message : 'bad request' }, 400);
+          return;
+        }
+        const songId = String(body.songId ?? '').trim();
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(songId)) {
+          json(res, { error: 'bad song id' }, 400);
+          return;
+        }
+        const existing = wordSyncRequests.get(songId);
+        if (existing && (existing.status === 'queued' || existing.status === 'processing')) {
+          json(res, existing);
+          return;
+        }
+        if (existing && existing.status === 'done') {
+          json(res, { status: 'done' });
+          return;
+        }
+        const now = new Date().toISOString();
+        const request = {
+          songId,
+          title: String(body.title ?? '').slice(0, 200),
+          artist: String(body.artist ?? '').slice(0, 200),
+          album: String(body.album ?? '').slice(0, 200),
+          status: 'queued',
+          stage: null,
+          error: null,
+          requestedAt: now,
+          updatedAt: now,
+          requestedBy: MOCK_DEVICE.name,
+        };
+        wordSyncRequests.set(songId, request);
+        // queued → processing → done, so the QA can watch the card move.
+        setTimeout(() => {
+          const current = wordSyncRequests.get(songId);
+          if (!current || current.status !== 'queued') return;
+          wordSyncRequests.set(songId, {
+            ...current,
+            status: 'processing',
+            stage: 'aligning lyrics',
+            updatedAt: new Date().toISOString(),
+          });
+        }, 1200);
+        setTimeout(() => {
+          const current = wordSyncRequests.get(songId);
+          if (!current || current.status !== 'processing') return;
+          wordSyncRequests.set(songId, {
+            ...current,
+            status: 'done',
+            stage: null,
+            error: null,
+            updatedAt: new Date().toISOString(),
+          });
+        }, 3000);
+        json(res, request);
+        return;
+      }
+      if (req.method !== 'GET') {
+        json(res, { error: 'method not allowed' }, 405);
+        return;
+      }
+      const requests = [...wordSyncRequests.values()]
+        .sort((a, b) => String(b.requestedAt).localeCompare(String(a.requestedAt)))
+        .slice(0, 100);
+      json(res, { requests });
+      return;
+    }
+
     const id = decodeURIComponent(url.pathname.slice('/api/lyrics/'.length));
     const [first] = lyricsFor(id);
     const lines = (first?.line ?? []).map((line) => {

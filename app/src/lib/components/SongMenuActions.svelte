@@ -19,10 +19,12 @@
   } from '../play';
   import { ReplayPlayer } from '../native/player';
   import { player } from '../stores/player.svelte';
+  import { settings } from '../stores/settings.svelte';
 
   let { song, variant = 'sheet' }: { song: Song; variant?: 'sheet' | 'popover' } = $props();
 
   const popover = $derived(variant === 'popover');
+  const replayReady = $derived(Boolean(settings.s.replayServer && settings.s.replayToken));
   const starred = $derived(library.isStarred(song.id, Boolean(song.starred)));
   const downloaded = $derived(Boolean(downloads.byId(song.id)));
   const downloadState = $derived(downloads.statusOf(song.id));
@@ -68,6 +70,18 @@
       downloaded ? removeDownloads([song.id]) : downloadTrack(song),
     );
   }
+
+  function requestWordSync(): Promise<void> {
+    return run(async () => {
+      const result = await ReplayPlayer.requestWordSync({
+        songId: song.id,
+        title: song.title,
+        artist: song.artist ?? '',
+        album: song.album,
+      });
+      toast.show(result.status === 'done' ? 'Already word-synced' : 'Word sync requested');
+    });
+  }
 </script>
 
 {#if !popover}
@@ -98,6 +112,11 @@
     <Icon name={downloaded ? 'trash' : 'download'} />
     {downloaded ? 'Remove download' : downloading ? 'Downloading…' : 'Download'}
   </button>
+  {#if replayReady}
+    <button role={popover ? 'menuitem' : undefined} onclick={requestWordSync}>
+      <Icon name="sparkle" /> Request word sync
+    </button>
+  {/if}
 </div>
 
 <div class="rating-row" class:rating-compact={popover} role={popover ? 'none' : undefined}>

@@ -8,6 +8,7 @@
    - line-synced lyrics: each line's words are force-aligned inside that line's window;
    - plain lyrics: the whole text is force-aligned against the whole song;
    - no lyrics: faster-whisper transcribes the vocals (lines + words).
+   Without --lang, Whisper auto-detects the language and the result is stored in the JSON `lang`.
    Alignment uses torchaudio's MMS_FA model (multilingual, romanised text).
 4. A cross-check: Whisper's own word timestamps on the vocals are compared with the aligned words
    (share of words Whisper heard within 0.5 s), so results can be judged without listening.
@@ -22,7 +23,7 @@ import torchaudio
 
 import subsonic
 
-WORK = Path(os.environ.get("WORDSYNC_WORK", "/tmp/claude-1000/-mnt-main-dev-replay-player/666b2324-9fde-4842-8bdf-d3b303572077/scratchpad/wordsync"))
+WORK = Path(os.environ.get("WORDSYNC_WORK", str(Path.home() / ".cache" / "wordsync")))
 SR = 16000
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -141,7 +142,7 @@ def whisper_words(audio_16k, lang):
             lines.append({"start": seg.start, "end": seg.end, "text": seg.text.strip(), "words": words})
     log(f"whisper: {len(lines)} lines, language {info.language} ({info.language_probability:.2f})")
     del model
-    return lines
+    return lines, info.language
 
 
 def ms(s):
@@ -222,8 +223,9 @@ def main():
         torch.cuda.empty_cache()
 
     check = None
+    detected_lang = None
     if not result_lines or not args.no_check:
-        heard = whisper_words(wav[0].numpy(), args.lang)
+        heard, detected_lang = whisper_words(wav[0].numpy(), args.lang)
         if not result_lines:
             source = "whisper"
             # Whisper invents lines over instrumentals ("thanks for watching"); keep only lines where
@@ -270,7 +272,7 @@ def main():
     confs = [w["conf"] for l in result_lines for w in l["words"]]
     doc = {
         "v": 1, "songId": args.song_id, "title": song.get("title"), "artist": song.get("artist"),
-        "source": source, "lang": args.lang, "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "source": source, "lang": args.lang or detected_lang, "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "model": "htdemucs + torchaudio MMS_FA" + (" + faster-whisper large-v3-turbo" if source == "whisper" or check else ""),
         "check": check, "meanConf": round(sum(confs) / len(confs), 3) if confs else None,
         "lines": result_lines,

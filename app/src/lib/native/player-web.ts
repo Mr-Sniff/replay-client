@@ -46,6 +46,7 @@ import type {
   RemoteSession,
   SessionTrack,
   TrackItem,
+  WordSyncRequest,
 } from './player';
 
 const STORE_KEY = 'rp.web.plays.v1';
@@ -2947,6 +2948,37 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       return { lyrics: result.status === 200 ? result.json : null };
     } catch {
       return { lyrics: null };
+    }
+  }
+
+  async requestWordSync(opts: {
+    songId: string;
+    title: string;
+    artist: string;
+    album?: string;
+  }): Promise<{ status: string }> {
+    if (!this.replayConfig.server || !this.replayConfig.token) throw new Error('Replay is not configured');
+    const result = await this.replayRequest('POST', '/api/lyrics/requests', {
+      songId: opts.songId,
+      title: opts.title,
+      artist: opts.artist,
+      album: opts.album,
+    });
+    if (result.status < 200 || result.status >= 300) {
+      throw new Error(`Could not request word sync (HTTP ${result.status})`);
+    }
+    const status = (result.json as { status?: unknown } | null)?.status;
+    return { status: typeof status === 'string' ? status : 'queued' };
+  }
+
+  async getWordSyncRequests(): Promise<{ requests: WordSyncRequest[] }> {
+    if (!this.replayConfig.server || !this.replayConfig.token) return { requests: [] };
+    try {
+      const result = await this.replayRequest('GET', '/api/lyrics/requests');
+      if (result.status < 200 || result.status >= 300) return { requests: [] };
+      return { requests: (result.json as { requests?: WordSyncRequest[] } | null)?.requests ?? [] };
+    } catch {
+      return { requests: [] };
     }
   }
 

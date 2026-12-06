@@ -211,6 +211,36 @@ object SessionSync {
         return if (result.status == 200) result.json else null
     }
 
+    /** Queue word-sync generation on Replay; the answer carries the request status. */
+    internal fun requestWordSync(
+        config: ReplaySyncConfig,
+        songId: String,
+        title: String,
+        artist: String,
+        album: String?,
+    ): JSONObject? {
+        val body = JSONObject()
+            .put("songId", songId)
+            .put("title", title)
+            .put("artist", artist)
+        if (!album.isNullOrBlank()) body.put("album", album)
+        val result = request(config, "POST", "/api/lyrics/requests", body, READ_TIMEOUT_MS)
+        if (result.status !in 200..299) throw IOException("Word sync HTTP ${result.status}")
+        return result.json
+    }
+
+    /** Word-sync requests queued on Replay, newest first. */
+    internal fun fetchWordSyncRequests(config: ReplaySyncConfig): List<JSONObject> {
+        val result = request(config, "GET", "/api/lyrics/requests", null, READ_TIMEOUT_MS)
+        if (result.status !in 200..299) throw IOException("Word sync requests HTTP ${result.status}")
+        val array = result.json?.optJSONArray("requests")
+        val out = ArrayList<JSONObject>()
+        for (i in 0 until (array?.length() ?: 0)) {
+            array?.optJSONObject(i)?.let { out.add(it) }
+        }
+        return out
+    }
+
     internal fun sendCommand(config: ReplaySyncConfig, deviceId: String, command: JSONObject) {
         val path = "/api/sessions/${URLEncoder.encode(deviceId, "UTF-8")}/commands"
         val result = request(config, "POST", path, command, READ_TIMEOUT_MS)

@@ -617,73 +617,17 @@ try {
     assert(value < max * 0.5, `lyric seek left position at ${value}/${max}`);
   });
 
-  await check('fullscreen lyrics poster style', async () => {
+  await check('fullscreen lyrics: Poster is off for lyrics without word timing', async () => {
     await page.click('.np-tab:has-text("Lyrics")');
     await settle(400);
-    const lines = page.locator('.lyr');
-    if ((await lines.count()) === 0) return; // current track may have no synced lyrics
     const fullscreen = page.locator('button[aria-label="Full-screen lyrics"]');
     if ((await fullscreen.count()) === 0) return;
-    // Seek to the first line so more lines arrive while the overlay is open.
-    await lines.first().click();
-    await settle(500);
     await fullscreen.click();
     await page.locator('.lyr-full').waitFor({ state: 'visible', timeout: 5000 });
-    await settle(250);
-
-    const snap = async () =>
-      page.locator('.lyr-full').evaluate((el) => ({
-        poster: el.classList.contains('poster'),
-        parity: el.getAttribute('data-poster-parity'),
-        line: el.querySelector('.lyr-poster')?.getAttribute('data-poster-line') ?? null,
-        text: (el.querySelector('.lyr-poster-line')?.textContent ?? '').trim(),
-        background: getComputedStyle(el).backgroundColor,
-      }));
-
-    // Show the top controls, keep playing, then switch the view to Poster.
     await page.locator('.lyr-full-tap').click();
     await settle(200);
-    const play = page.locator('.lyr-full-play');
-    if ((await play.getAttribute('aria-label')) === 'Play') await play.click();
-    await page.locator('.lyr-full-style').click();
-    await settle(350);
-    assert((await page.locator('.lyr-full.poster').count()) === 1, 'poster class was not applied');
-
-    const first = await snap();
-    assert(first.poster, 'poster class disappeared after switching');
-    assert(first.text.length > 0, 'poster did not show a line');
-    assert(first.parity === 'light' || first.parity === 'dark', `bad poster parity ${first.parity}`);
-    const lyricTexts = (await lines.allTextContents()).map((t) => t.trim().toUpperCase());
-    assert(
-      lyricTexts.includes(first.text.toUpperCase()),
-      `poster text "${first.text}" is not a whole lyric line`,
-    );
-
-    // The next timed line must hard-cut to the other background/text pair.
-    await page.waitForFunction(
-      (previous) => {
-        const el = document.querySelector('.lyr-full');
-        if (!el || !el.classList.contains('poster')) return false;
-        return el.querySelector('.lyr-poster')?.getAttribute('data-poster-line') !== previous;
-      },
-      first.line,
-      { timeout: 9000 },
-    );
-    const next = await snap();
-    assert(next.parity === 'light' || next.parity === 'dark', `bad poster parity ${next.parity}`);
-    assert(next.parity !== first.parity, `poster colours did not flip (${first.parity} -> ${next.parity})`);
-    assert(next.background !== first.background, `poster background stayed ${first.background}`);
-    assert(next.text.toUpperCase() !== first.text.toUpperCase(), 'poster kept the previous line text');
-
-    // Back to Classic: the word-by-word block returns and the overlay still closes.
-    if (!(await page.locator('.lyr-full-ctl').evaluate((el) => el.classList.contains('show')))) {
-      await page.locator('.lyr-full-tap').click();
-      await settle(200);
-    }
-    await page.locator('.lyr-full-style').click();
-    await settle(300);
-    assert((await page.locator('.lyr-full.poster').count()) === 0, 'poster style stayed on after switching back');
-    assert((await page.locator('.lyr-full-block').count()) === 1, 'classic lyrics block is missing after switching back');
+    assert(await page.locator('.lyr-full-style').isDisabled(), 'Poster toggle is enabled without word timing');
+    assert((await page.locator('.lyr-full.poster').count()) === 0, 'poster rendered without word timing');
     await page.keyboard.press('Escape');
     await settle(400);
     assert((await page.locator('.lyr-full').count()) === 0, 'full-screen lyrics did not close');
@@ -1377,8 +1321,9 @@ try {
     // Escape closes the sheet (and the now-playing overlay behind it).
     await page.keyboard.press('Escape');
     await sheet.waitFor({ state: 'detached', timeout: 5000 });
+    await settle(700); // Now playing may be animating closed behind the sheet
     const closeNow = page.locator('button[aria-label="Close now playing"]');
-    if (await closeNow.count()) {
+    if (await closeNow.isVisible().catch(() => false)) {
       await closeNow.click();
       await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
     }
@@ -1407,6 +1352,37 @@ try {
     await page.waitForFunction(() => document.querySelector('.lyr-sync')?.textContent?.includes('Word sync'), null, { timeout: 10000 });
     await page.locator('.lyr').nth(1).click();
     await page.locator('.lyr.on .lyr-word').first().waitFor({ state: 'attached', timeout: 6000 });
+
+    // Poster (word cloud) works on word-synced lyrics: words fill in and the tone flips per line.
+    await page.click('button[aria-label="Full-screen lyrics"]');
+    await page.locator('.lyr-full').waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('.lyr-full-tap').click();
+    await settle(200);
+    const play = page.locator('.lyr-full-play');
+    if ((await play.getAttribute('aria-label')) === 'Play') await play.click();
+    await page.locator('.lyr-full-style').click();
+    await page.locator('.lyr-full.poster').waitFor({ state: 'attached', timeout: 3000 });
+    await page.locator('.lyr-poster-word.sung').first().waitFor({ state: 'attached', timeout: 6000 });
+    const posterState = () =>
+      page.locator('.lyr-full').evaluate((el) => ({
+        parity: el.getAttribute('data-poster-parity'),
+        line: el.querySelector('[data-poster-line]')?.getAttribute('data-poster-line') ?? null,
+      }));
+    const before = await posterState();
+    await page.waitForFunction(
+      (prev) => document.querySelector('.lyr-full [data-poster-line]')?.getAttribute('data-poster-line') !== prev,
+      before.line,
+      { timeout: 9000 },
+    );
+    const after = await posterState();
+    assert(after.parity !== before.parity, `poster tone did not flip (${before.parity} -> ${after.parity})`);
+    if (!(await page.locator('.lyr-full-ctl').evaluate((el) => el.classList.contains('show')))) {
+      await page.locator('.lyr-full-tap').click();
+      await settle(200);
+    }
+    await page.locator('.lyr-full-style').click();
+    await page.keyboard.press('Escape');
+    await settle(400);
     await page.click('button[aria-label="Close now playing"]');
     await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
     // Back to Settings, where the next check starts.
@@ -1414,6 +1390,43 @@ try {
     await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
     await page.click('button[aria-label="Settings"]');
     await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
+  await check('request word sync from the song menu reaches Done in Settings', async () => {
+    // Replay is configured and the previous check left us on Settings.
+    await page.click('button[aria-label="Back"]');
+    await page.click(tab('Library'));
+    await page.click(segment('Tracks'));
+    await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 10000 });
+    const title = ((await page.locator('.track-hit .track-title').first().textContent()) ?? '').trim();
+    assert(title, 'the first track has no title');
+
+    await longPress(page.locator('.track-hit').first());
+    const panel = page.locator('.sheet-wrap.open .sheet-panel');
+    await panel.waitFor({ state: 'visible', timeout: 10000 });
+    await panel.locator('.menu-actions button:has-text("Request word sync")').click();
+    await panel.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
+
+    // The request lives in Settings → Word sync, which refreshes every 5 s.
+    await page.click(tab('Home'));
+    await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Settings"]');
+    const card = page.locator('.word-sync-card');
+    await card.waitFor({ state: 'visible', timeout: 10000 });
+    await page
+      .locator('.word-sync-card .word-sync-row', { hasText: title })
+      .first()
+      .waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForFunction(
+      (songTitle) => {
+        const rows = Array.from(document.querySelectorAll('.word-sync-card .word-sync-row'));
+        const row = rows.find((el) => (el.textContent ?? '').includes(songTitle));
+        return Boolean(row && /Done/.test(row.textContent ?? ''));
+      },
+      title,
+      { timeout: 20000 },
+    );
+    // Stay on Settings: the next check starts here.
   });
 
   await check('devices sheet lists another session', async () => {

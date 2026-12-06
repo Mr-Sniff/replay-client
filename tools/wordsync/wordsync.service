@@ -1,0 +1,18 @@
+[Unit]
+Description=Replay word-sync worker
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/main/dev/replay-player/tools/wordsync
+ExecStart=%h/opt/wordsync/bin/python worker.py
+Environment=PYTHONUNBUFFERED=1
+Environment=WORDSYNC_WORK=%h/.cache/wordsync
+MemoryMax=2800M
+MemorySwapMax=0
+Nice=10
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

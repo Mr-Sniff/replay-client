@@ -641,6 +641,53 @@ class ReplayPlayerPlugin : Plugin(), EventBus.Listener {
     }
 
     @PluginMethod
+    fun requestWordSync(call: PluginCall) {
+        val songId = call.getString("songId")
+        val config = ReplaySyncStore.load(context)
+        if (songId.isNullOrBlank()) {
+            rejectCall(call, "songId missing")
+            return
+        }
+        if (!config.configured) {
+            rejectCall(call, "Replay is not configured")
+            return
+        }
+        val title = call.getString("title") ?: ""
+        val artist = call.getString("artist") ?: ""
+        val album = call.getString("album")
+        scope.launch {
+            try {
+                val request = withContext(Dispatchers.IO) {
+                    SessionSync.requestWordSync(config, songId, title, artist, album)
+                }
+                val status = request?.optString("status").orEmpty().ifBlank { "queued" }
+                call.resolve(JSObject().put("status", status))
+            } catch (e: Exception) {
+                rejectCall(call, e.message ?: "Could not request word sync")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun getWordSyncRequests(call: PluginCall) {
+        val config = ReplaySyncStore.load(context)
+        if (!config.configured) {
+            call.resolve(JSObject().put("requests", JSArray()))
+            return
+        }
+        scope.launch {
+            try {
+                val requests = withContext(Dispatchers.IO) { SessionSync.fetchWordSyncRequests(config) }
+                val array = JSArray()
+                requests.forEach { array.put(JSObject.fromJSONObject(it)) }
+                call.resolve(JSObject().put("requests", array))
+            } catch (e: Exception) {
+                rejectCall(call, e.message ?: "Could not load word sync requests")
+            }
+        }
+    }
+
+    @PluginMethod
     fun takeover(call: PluginCall) {
         logCall("takeover", "deviceId=${DiagLog.safe(call.getString("deviceId"))}")
         val deviceId = call.getString("deviceId")

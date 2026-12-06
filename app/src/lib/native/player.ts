@@ -294,6 +294,22 @@ export type RemoteCommand =
   | { type: 'seek'; positionMs: number }
   | { type: 'takeover'; byDeviceId?: string; byDeviceName?: string };
 
+/** One word-sync generation request on Replay (GET /api/lyrics/requests). */
+export interface WordSyncRequest {
+  songId: string;
+  title: string;
+  artist: string;
+  album?: string;
+  status: 'queued' | 'processing' | 'done' | 'failed';
+  stage?: string | null;
+  error?: string | null;
+  requestedAt?: string;
+  updatedAt?: string;
+  requestedBy?: string;
+  /** Server-side merge: word-synced lyrics already exist for this song. */
+  done?: boolean;
+}
+
 export interface PlayerConfig {
   server: string;             // e.g. "https://music.example.com" (no trailing slash)
   user: string;
@@ -504,6 +520,15 @@ export interface ReplayPlayerPlugin {
   getSessions(): Promise<{ sessions: RemoteSession[] }>;
   /** Word-synced lyrics generated on the Replay server (null when there are none). */
   getWordLyrics(opts: { songId: string }): Promise<{ lyrics: unknown | null }>;
+  /** Ask Replay to generate word-synced lyrics for this song; status is queued/processing/done. */
+  requestWordSync(opts: {
+    songId: string;
+    title: string;
+    artist: string;
+    album?: string;
+  }): Promise<{ status: string }>;
+  /** Word-sync requests on the Replay server, newest first. */
+  getWordSyncRequests(): Promise<{ requests: WordSyncRequest[] }>;
   /** Copy this device's session queue/position here, start playing, and tell it to pause. */
   takeover(opts: { deviceId: string }): Promise<void>;
   /** One-shot transport command for another device. */
@@ -607,6 +632,7 @@ const LOGGED_METHODS = new Set<string>([
   'setLyricsVisible', 'noteRating', 'setReplayConfig', 'syncNow', 'getSyncStatus', 'retryRejected',
   'startCastDiscovery', 'stopCastDiscovery', 'castTo', 'stopCasting', 'setCastVolume',
   'getSessions', 'takeover', 'sendCommand', 'deleteSession',
+  'requestWordSync', 'getWordSyncRequests',
   'checkForUpdate', 'downloadUpdate', 'installUpdate',
   'download',
   'getDownloads', 'deleteDownloads', 'deleteAllDownloads', 'setDownloadSettings',
