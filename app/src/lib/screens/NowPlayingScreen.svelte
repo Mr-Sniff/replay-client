@@ -440,15 +440,23 @@
 
   $effect(() => {
     const line = activeLine;
-    if (!sheetOpen || tab !== 'lyrics' || line < 0 || line === lastScrolled) return;
+    if (!sheetOpen || tab !== 'lyrics' || line === lastScrolled) return;
+    const first = lastScrolled === -1;
     lastScrolled = line;
+    if (line < 0) return;
     void tick().then(() => {
       const box = npBody;
       if (!box) return;
       const el = box.querySelector<HTMLElement>(`[data-line="${line}"]`);
       if (!el) return;
-      const top = el.offsetTop - box.clientHeight / 2 + el.clientHeight / 2;
-      box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      // Measure against the scroll box itself: offsetTop is relative to the nearest positioned
+      // ancestor (the whole sheet), which overshot toward the bottom on the phone.
+      const top =
+        box.scrollTop +
+        (el.getBoundingClientRect().top - box.getBoundingClientRect().top) -
+        box.clientHeight / 2 +
+        el.clientHeight / 2;
+      box.scrollTo({ top: Math.max(0, top), behavior: first ? 'auto' : 'smooth' });
     });
   });
 
@@ -701,7 +709,11 @@
   function setNowTab(next: NowTab): void {
     tab = next;
     if (next === 'queue') queueRefresh();
-    if (next === 'lyrics') lastScrolled = -1;
+    if (next === 'lyrics') {
+      lastScrolled = -1;
+      // Tabs share one scroll box; start lyrics at the top, not where the queue left it.
+      if (npBody) npBody.scrollTop = 0;
+    }
   }
 
   async function startSleep(minutes: number): Promise<void> {
