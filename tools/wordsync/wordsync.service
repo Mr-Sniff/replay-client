@@ -11,6 +11,7 @@ Environment=WORDSYNC_WORK=%h/.cache/wordsync
 MemoryMax=2800M
 MemorySwapMax=0
 Nice=10
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=10
 

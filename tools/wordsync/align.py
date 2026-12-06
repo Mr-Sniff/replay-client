@@ -48,14 +48,59 @@ def words_of(text: str):
     return out
 
 
+# Demucs keeps the whole song (all stems, float32) in RAM; past ~5 min that alone outgrows the
+# worker's 2.8 GB cap and the OOM killer ends the run. Long songs are separated in chunks.
+CHUNK_S = 150
+
+
+def duration_s(src: Path) -> float:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(src)],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    try:
+        return float(out)
+    except ValueError:
+        return 0.0
+
+
+def demucs(src: Path, out_dir: Path) -> Path:
+    subprocess.run(
+        [sys.executable, "-m", "demucs", "-n", "htdemucs", "--two-stems", "vocals", "-d", DEVICE,
+         "--segment", "7", "-j", "1", "-o", str(out_dir), str(src)],
+        check=True,
+    )
+    return out_dir / "htdemucs" / src.stem / "vocals.wav"
+
+
 def separate(src: Path, dst_dir: Path) -> Path:
     vocals = dst_dir / "htdemucs" / src.stem / "vocals.wav"
     if vocals.exists():
         return vocals
-    log("demucs: separating vocals on", DEVICE)
+    length = duration_s(src)
+    if length <= CHUNK_S * 1.6:
+        log("demucs: separating vocals on", DEVICE)
+        return demucs(src, dst_dir)
+
+    chunk_dir = dst_dir / "chunks"
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    parts = []
+    count = int(length // CHUNK_S) + (1 if length % CHUNK_S > 1 else 0)
+    for i in range(count):
+        part = chunk_dir / f"part{i:02d}.flac"
+        log(f"demucs: separating vocals on {DEVICE}, part {i + 1}/{count}")
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-ss", str(i * CHUNK_S), "-t", str(CHUNK_S), "-i", str(src),
+             "-c:a", "flac", str(part)],
+            check=True,
+        )
+        parts.append(demucs(part, chunk_dir))
+    listing = chunk_dir / "parts.txt"
+    listing.write_text("".join(f"file '{p}'\n" for p in parts))
+    vocals.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [sys.executable, "-m", "demucs", "-n", "htdemucs", "--two-stems", "vocals", "-d", DEVICE,
-         "--segment", "7", "-j", "1", "-o", str(dst_dir), str(src)],
+        ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy",
+         str(vocals)],
         check=True,
     )
     return vocals
