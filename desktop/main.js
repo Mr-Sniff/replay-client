@@ -34,6 +34,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { Readable } = require('node:stream');
+const { allowFirewallPort, manualFirewallCommand, normalizeCidr } = require('./cast/firewall');
 
 /* ------------------------------------------------------------------ */
 /* Constants                                                          */
@@ -174,6 +175,9 @@ let indexFile = '';
 
 let closeToTray = false;
 let windowSaveTimer = null;
+
+/** Cast relay ports the user already allowed through the Linux firewall (persisted below). */
+const allowedCastPorts = new Set();
 
 let tmpCounter = 0;
 
@@ -1636,6 +1640,7 @@ function registerIpc() {
   handle('cast:discover-stop', () => getCastService().discoverStop());
   handle('cast:start', (options) => getCastService().start(asCastStartOptions(options)));
   handle('cast:control', (options) => getCastService().control(asCastControlOptions(options)));
+  handle('cast:allow-firewall', (options) => allowCastFirewall(options));
 }
 
 /** Lazily create the cast service once the app (and the download index) is ready. */
@@ -1646,6 +1651,7 @@ function getCastService() {
       send: sendToRenderer,
       libraryDir: () => libraryDir,
       getDownload: (id) => downloadIndex.get(id),
+      isFirewallPortAllowed: (port) => allowedCastPorts.has(port),
       log: (...args) => console.log('[cast]', ...args),
     });
   }
@@ -1721,6 +1727,12 @@ function loadSettings() {
     const raw = fs.readFileSync(settingsFile, 'utf8');
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed.closeToTray === 'boolean') closeToTray = parsed.closeToTray;
+    if (parsed && Array.isArray(parsed.allowedCastPorts)) {
+      for (const value of parsed.allowedCastPorts) {
+        const port = Number(value);
+        if (Number.isInteger(port) && port >= 1024 && port <= 65535) allowedCastPorts.add(port);
+      }
+    }
   } catch {
     /* first run */
   }
@@ -1728,7 +1740,13 @@ function loadSettings() {
 
 function saveSettings() {
   try {
-    writeFileAtomicSync(settingsFile, JSON.stringify({ closeToTray }));
+    writeFileAtomicSync(
+      settingsFile,
+      JSON.stringify({
+        closeToTray,
+        allowedCastPorts: [...allowedCastPorts].sort((a, b) => a - b),
+      }),
+    );
   } catch (error) {
     console.error('[settings] could not save:', error.message);
   }
@@ -1820,6 +1838,37 @@ function asCastControlOptions(raw) {
     return { action, value: clampInt(value, 0, 0, max) };
   }
   return { action };
+}
+
+/**
+ * Allow the cast relay port through the Linux firewall with pkexec. On success the port is
+ * remembered in desktop-settings.json so the next cast does not ask again. The error text carries
+ * the equivalent terminal command for when pkexec is cancelled or fails.
+ */
+async function allowCastFirewall(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Firewall options missing.' };
+  }
+  const tool = raw.tool === 'ufw' || raw.tool === 'firewalld' ? raw.tool : '';
+  if (!tool) return { ok: false, error: 'Unknown firewall.' };
+  const port = Number(raw.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    return { ok: false, error: 'Invalid cast relay port.' };
+  }
+  const subnet = normalizeCidr(raw.subnet);
+  if (!subnet) return { ok: false, error: 'Invalid network.' };
+
+  const result = await allowFirewallPort({ tool, port, subnet });
+  if (!result.ok) {
+    const command = manualFirewallCommand(tool, port, subnet);
+    return {
+      ok: false,
+      error: `${result.error || 'Could not update the firewall.'} Run this in a terminal: ${command}`,
+    };
+  }
+  allowedCastPorts.add(port);
+  saveSettings();
+  return { ok: true };
 }
 
 function asId(value) {

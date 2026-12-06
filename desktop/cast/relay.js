@@ -56,6 +56,9 @@ const SUFFIX_BY_MIME = {
 
 const IMAGE_RE = /^image\//i;
 
+/** Used when the user has not pinned a port; a fixed port is much easier to allow in a firewall. */
+const DEFAULT_PORT = 45000;
+
 /**
  * Sent to Chromecast/Google TV as-is: MP3 only. TVs with Cast built in often can't decode FLAC
  * (hi-res especially) or ALAC, so everything else is transcoded to MP3 320 by the server.
@@ -153,6 +156,21 @@ function isLinkLocal(address) {
   return address.startsWith('169.254.') || address.startsWith('127.') || address === '0.0.0.0';
 }
 
+/** Prefix length of a dotted IPv4 netmask, or -1 when it is not a contiguous mask. */
+function netmaskToPrefix(mask) {
+  const parts = String(mask || '').split('.').map(Number);
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return -1;
+  }
+  const value = (((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0);
+  let prefix = 0;
+  for (let bit = 31; bit >= 0; bit--) {
+    if ((value & (1 << bit)) === 0) break;
+    prefix++;
+  }
+  return prefix;
+}
+
 const VIRTUAL_IFACE_RE =
   /^(lo|docker|br-|veth|virbr|vmnet|vboxnet|tap|tun|utun|wg|tailscale|zt|ham|podman|cni|cali|flannel|kube|dummy|ifb|bond|bridge)/i;
 const PHYSICAL_IFACE_RE = /^(en|eth|wlan|wl|eno|enp|ens|wlp|wlo)/i;
@@ -175,7 +193,13 @@ function pickLanAddress() {
       if (entry.address.startsWith('192.168.')) score += 3;
       else if (entry.address.startsWith('10.')) score += 2;
       else if (/^172\.(1[6-9]|2\d|3[01])\./.test(entry.address)) score += 1;
-      candidates.push({ name, address: entry.address, score });
+      const prefix = netmaskToPrefix(entry.netmask);
+      candidates.push({
+        name,
+        address: entry.address,
+        cidr: entry.cidr || (prefix >= 0 ? `${entry.address}/${prefix}` : ''),
+        score,
+      });
     }
   }
   candidates.sort((a, b) => b.score - a.score);
@@ -268,58 +292,79 @@ class CastRelay {
     return null;
   }
 
-  /** Start the server on the LAN interface. port 0 picks a random port. */
+  /** Start the server on the LAN interface. port 0 uses the fixed default (45000) with a random
+   *  fallback when it is taken; any other port is used as-is. */
   async start(port = 0) {
     this.stop();
     const lan = pickLanAddress();
     if (!lan) throw new Error('Not on a LAN: no Wi-Fi or Ethernet IPv4 address found');
     const requested = Number.isInteger(port) && port >= 0 && port <= 65535 ? port : 0;
 
-    const server = http.createServer((req, res) => {
-      this.handle(req, res).catch((error) => {
-        console.error('[cast relay] request failed:', error && error.message ? error.message : error);
-        if (!res.headersSent) {
-          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end('Relay error');
-        } else {
-          res.destroy();
-        }
+    const listen = (listenPort) =>
+      new Promise((resolve, reject) => {
+        const server = http.createServer((req, res) => {
+          this.handle(req, res).catch((error) => {
+            console.error('[cast relay] request failed:', error && error.message ? error.message : error);
+            if (!res.headersSent) {
+              res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+              res.end('Relay error');
+            } else {
+              res.destroy();
+            }
+          });
+        });
+        server.requestTimeout = 0;
+        server.headersTimeout = 60_000;
+        server.keepAliveTimeout = 5_000;
+        server.on('connection', (socket) => {
+          this.sockets.add(socket);
+          socket.on('close', () => this.sockets.delete(socket));
+        });
+
+        const onError = (error) => {
+          server.off('listening', onListening);
+          try {
+            server.close();
+          } catch {
+            // never listened
+          }
+          reject(
+            error && error.code === 'EADDRINUSE'
+              ? new Error(`Cast relay port ${listenPort} is already in use`)
+              : error,
+          );
+        };
+        const onListening = () => {
+          server.off('error', onError);
+          const bound = server.address();
+          resolve({
+            server,
+            port: typeof bound === 'object' && bound ? bound.port : listenPort,
+          });
+        };
+        server.once('error', onError);
+        server.once('listening', onListening);
+        server.listen(listenPort, lan.address);
       });
-    });
-    server.requestTimeout = 0;
-    server.headersTimeout = 60_000;
-    server.keepAliveTimeout = 5_000;
-    server.on('connection', (socket) => {
-      this.sockets.add(socket);
-      socket.on('close', () => this.sockets.delete(socket));
-    });
 
-    await new Promise((resolve, reject) => {
-      const onError = (error) => {
-        server.off('listening', onListening);
-        reject(
-          error && error.code === 'EADDRINUSE'
-            ? new Error(`Cast relay port ${requested} is already in use`)
-            : error,
+    let listening;
+    if (requested === 0) {
+      try {
+        listening = await listen(DEFAULT_PORT);
+      } catch (error) {
+        console.warn(
+          `[cast relay] port ${DEFAULT_PORT} unavailable (${error && error.message ? error.message : error}), using a random port`,
         );
-      };
-      const onListening = () => {
-        server.off('error', onError);
-        resolve();
-      };
-      server.once('error', onError);
-      server.once('listening', onListening);
-      server.listen(requested, lan.address);
-    });
-
-    const bound = server.address();
-    this.server = server;
-    this.address = lan;
-    this.port = typeof bound === 'object' && bound ? bound.port : requested;
-    this.baseUrl = `http://${lan.address}:${this.port}/${this.token}`;
-    if (this.port !== requested && requested !== 0) {
-      console.warn(`[cast relay] port ${requested} unavailable, using ${this.port}`);
+        listening = await listen(0);
+      }
+    } else {
+      listening = await listen(requested);
     }
+
+    this.server = listening.server;
+    this.address = lan;
+    this.port = listening.port;
+    this.baseUrl = `http://${lan.address}:${this.port}/${this.token}`;
     console.log(`[cast relay] http://${lan.address}:${this.port}/… on ${lan.name}`);
     return this.baseUrl;
   }

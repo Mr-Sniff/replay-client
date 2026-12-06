@@ -42,6 +42,7 @@
   import PlaylistMembershipSheet from './lib/components/PlaylistMembershipSheet.svelte';
   import DevicesSheet from './lib/components/DevicesSheet.svelte';
   import CastSheet from './lib/components/CastSheet.svelte';
+  import FirewallSheet from './lib/components/FirewallSheet.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import AppUpdateBanner from './lib/components/AppUpdateBanner.svelte';
 
@@ -297,6 +298,7 @@
     <PlaylistMembershipSheet />
     <DevicesSheet />
     <CastSheet />
+    <FirewallSheet />
   </div>
   <Toasts />
   <AppUpdateBanner />

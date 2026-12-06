@@ -90,7 +90,7 @@ export interface DesktopCastStartOptions {
   index: number;
   positionMs: number;
   repeat?: 'off' | 'all' | 'one';
-  /** 0 = random relay port; otherwise a fixed port from 1–65535. */
+  /** 0 = the default relay port (45000), falling back to a random free port. */
   relayPort?: number;
 }
 
@@ -122,6 +122,21 @@ export interface DesktopCastStatus {
   ended?: boolean;
   /** Why the session ended, shown as a toast. */
   message?: string;
+  /** Linux: the active firewall likely blocked the TV; offer the one-click pkexec flow. */
+  firewall?: DesktopCastFirewall;
+}
+
+export interface DesktopCastFirewall {
+  tool: 'ufw' | 'firewalld';
+  port: number;
+  /** Network CIDR of the interface the relay is bound to, e.g. "192.168.3.0/24". */
+  subnet: string;
+  deviceId?: string;
+}
+
+export interface DesktopCastFirewallResult {
+  ok: boolean;
+  error?: string;
 }
 
 export type DesktopMediaKey = 'playpause' | 'next' | 'previous' | 'stop';
@@ -179,6 +194,12 @@ export interface ReplayDesktopApi {
   castDiscoverStop(): Promise<boolean>;
   castStart(options: DesktopCastStartOptions): Promise<DesktopCastStatus>;
   castControl(options: DesktopCastControlOptions): Promise<DesktopCastStatus>;
+  /** Desktop (Linux): allow the relay port through the firewall with pkexec. */
+  castAllowFirewall(options: {
+    tool: 'ufw' | 'firewalld';
+    port: number;
+    subnet: string;
+  }): Promise<DesktopCastFirewallResult>;
   onCastDevices(
     callback: (event: { devices: DesktopCastDevice[]; scanning: boolean }) => void,
   ): () => void;

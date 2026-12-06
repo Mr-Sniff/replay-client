@@ -191,6 +191,16 @@ export interface CastDevice {
   model?: string;
 }
 
+/** Desktop (Linux): the firewall is blocking the cast relay port. */
+export interface CastFirewallNotice {
+  tool: 'ufw' | 'firewalld';
+  port: number;
+  /** Network CIDR of the relay interface, e.g. "192.168.3.0/24". */
+  subnet: string;
+  deviceId?: string;
+  deviceName?: string;
+}
+
 /** Active cast target. The phone relays the audio so the renderer never reaches Navidrome. */
 export interface CastState {
   active: boolean;
@@ -285,7 +295,7 @@ export interface PlayerConfig {
   replayGainPreampDb: number; // default 0
   playbackSpeed: number;      // 0.5–2.0, pitch preserved (default 1)
   volume?: number;            // desktop shell: HTML audio volume 0..1 (default 1)
-  castRelayPort?: number;     // desktop shell: cast relay port, 0 = random (default 0)
+  castRelayPort?: number;     // desktop shell: cast relay port, 0 = default 45000 (random if busy)
   crossfadeSeconds: number;   // 0 = off/gapless, up to 12
   crossfadeSkipAlbums: boolean; // don't crossfade between consecutive tracks of one album
 }
@@ -437,6 +447,17 @@ export interface ReplayPlayerPlugin {
   stopCasting(): Promise<void>;
   /** 0..100 volume on the active renderer. */
   setCastVolume(opts: { volume: number }): Promise<void>;
+  /**
+   * Desktop (Linux): allow the relay port through the firewall. pkexec asks for the system
+   * password; the port and subnet come from the 'castFirewall' event, never from the user.
+   */
+  castAllowFirewall(opts: {
+    tool: 'ufw' | 'firewalld';
+    port: number;
+    subnet: string;
+  }): Promise<{ ok: boolean; error?: string }>;
+  /** Desktop: retry the cast the firewall blocked; port pins the relay to the allowed port. */
+  retryCast(port?: number): Promise<void>;
 
   /** Plays, newest first. Includes the in-progress play (end === null) at the top if any. */
   getPlays(opts: { limit: number; beforeStart?: string; sinceStart?: string }): Promise<{ plays: PlayEvent[] }>;
@@ -531,6 +552,11 @@ export interface ReplayPlayerPlugin {
   addListener(
     event: 'castDevices',
     fn: (d: { devices: CastDevice[]; scanning: boolean }) => void,
+  ): Promise<PluginListenerHandle>;
+  /** 'castFirewall': the last cast stopped because the Linux firewall blocks the relay port. */
+  addListener(
+    event: 'castFirewall',
+    fn: (f: CastFirewallNotice) => void,
   ): Promise<PluginListenerHandle>;
 
   /** Native diagnostics ring buffer (last 300 lines, newest last). */

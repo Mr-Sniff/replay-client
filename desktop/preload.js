@@ -31,6 +31,7 @@
  * @typedef {{ status: number, json: unknown }} PostEventsResult
  *
  * @typedef {{ id: string, name: string, type: 'chromecast'|'dlna', model?: string }} CastDevice
+ * @typedef {{ tool: 'ufw'|'firewalld', port: number, subnet: string, deviceId?: string }} CastFirewall
  * @typedef {{ id: string, title: string, artist: string, album: string, durationMs: number,
  *             streamUrl: string, transcodeUrl?: string, coverUrl?: string,
  *             contentType?: string, suffix?: string }} CastItem
@@ -40,7 +41,7 @@
  *             value?: number|'off'|'all'|'one' }} CastControlOptions
  * @typedef {{ active: boolean, deviceName: string, type: 'chromecast'|'dlna', playing: boolean,
  *             positionMs: number, durationMs: number, index: number, volume: number,
- *             ended?: boolean }} CastStatus
+ *             ended?: boolean, message?: string, firewall?: CastFirewall }} CastStatus
  */
 
 const { contextBridge, ipcRenderer } = require('electron');
@@ -182,6 +183,14 @@ const api = {
    * @returns {Promise<CastStatus>}
    */
   castControl: (options) => invoke('cast:control', options),
+
+  /**
+   * Desktop (Linux): allow the cast relay port through the active firewall. pkexec shows the
+   * desktop's password dialog; the renderer never chooses the command.
+   * @param {{ tool: 'ufw'|'firewalld', port: number, subnet: string }} options
+   * @returns {Promise<{ ok: boolean, error?: string }>}
+   */
+  castAllowFirewall: (options) => invoke('cast:allow-firewall', options),
 
   /**
    * The current device list while the sheet is open.

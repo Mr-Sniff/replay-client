@@ -45,7 +45,7 @@ export interface Settings {
   replayAllowRemoteControl: boolean;
   /** Desktop: close the window to the tray instead of quitting. */
   closeToTray: boolean;
-  /** Desktop: port for the casting relay on the LAN, 0 = pick a random free port. */
+  /** Desktop: port for the casting relay on the LAN, 0 = default 45000 (random if it is busy). */
   castRelayPort: number;
   /** Desktop: HTML audio volume, 0..1 (also applied on the web build). */
   volume: number;

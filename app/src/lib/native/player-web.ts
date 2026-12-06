@@ -13,6 +13,7 @@ import { clearDiagLines, diagLines, diagLog, stripQuery } from '../diag';
 import { desktopApi, isDesktop } from '../desktop';
 import type {
   DesktopCastItem,
+  DesktopCastStartOptions,
   DesktopCastStatus,
   DesktopDownloadedTrack,
   DesktopPlatformInfo,
@@ -331,6 +332,8 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private castPendingStart: ReasonStart = 'trackdone';
   private castPendingEnd: ReasonEnd = 'trackdone';
   private castRelayPort = 0;
+  /** Last cast request, so a firewall fix can retry the exact same queue and position. */
+  private lastCastOptions: DesktopCastStartOptions | null = null;
 
   /* Browser energy meter: what the native side would attribute, minus anything OS-level. */
   private readonly energyStartedAt = Date.now();
@@ -1779,14 +1782,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       this.emitQueue();
       this.emitState();
       this.saveSession();
-      await d.castStart({
+      const options: DesktopCastStartOptions = {
         deviceId: this.castDeviceId,
         items: this.castItems(),
         index,
         positionMs,
         repeat: this.repeat,
         relayPort: this.castRelayPort,
-      });
+      };
+      this.lastCastOptions = options;
+      await d.castStart(options);
       return;
     }
 
@@ -2180,23 +2185,60 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       ? Math.round((this.audio.currentTime || 0) * 1000)
       : Math.max(0, this.state.positionMs);
 
-    this.castDeviceId = opts.id;
-    this.castPendingStart = 'clickrow';
-    this.castPendingEnd = 'fwdbtn';
-    this.castForceAdopt = false;
-    this.castLastPositionMs = positionMs;
-
-    const status = await d.castStart({
+    const options: DesktopCastStartOptions = {
       deviceId: opts.id,
       items: this.castItems(),
       index,
       positionMs,
       repeat: this.repeat,
       relayPort: this.castRelayPort,
-    });
+    };
+    this.lastCastOptions = options;
+    this.castDeviceId = opts.id;
+    this.castPendingStart = 'clickrow';
+    this.castPendingEnd = 'fwdbtn';
+    this.castForceAdopt = false;
+    this.castLastPositionMs = positionMs;
 
-    // The 'cast-status' event usually lands first; apply the reply as a fallback so the UI still
-    // switches if the event was missed.
+    const status = await d.castStart(options);
+    this.applyCastReply(options, status);
+  }
+
+  /**
+   * Retry the cast the firewall blocked, with the exact queue and position from last time. The
+   * allowed port can be pinned so the relay binds to the port the new rule covers.
+   */
+  async retryCast(port?: number): Promise<void> {
+    const d = this.desktop;
+    const last = this.lastCastOptions;
+    if (!d || !last) throw new Error('Nothing to cast');
+    const options: DesktopCastStartOptions =
+      Number.isInteger(port) && port >= 1024 && port <= 65535
+        ? { ...last, relayPort: port }
+        : last;
+    this.lastCastOptions = options;
+    const status = await d.castStart(options);
+    this.applyCastReply(options, status);
+  }
+
+  /** Desktop (Linux): grant the relay port through the firewall; the caller retries the cast. */
+  async castAllowFirewall(opts: {
+    tool: 'ufw' | 'firewalld';
+    port: number;
+    subnet: string;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const d = this.desktop;
+    if (!d) throw new Error('Casting is not available in this browser');
+    return d.castAllowFirewall(opts);
+  }
+
+  /** Apply a castStart reply. The 'cast-status' event usually lands first; this is the fallback. */
+  private applyCastReply(options: DesktopCastStartOptions, status: DesktopCastStatus): void {
+    const index = options.index;
+    const item = this.queue[index];
+    if (!item) return;
+    const positionMs = options.positionMs;
+    this.castDeviceId = options.deviceId;
     this.castActive = true;
     this.castDeviceName = status.deviceName || this.castDeviceName || 'Cast device';
     this.castType = status.type === 'chromecast' ? 'chromecast' : 'dlna';
@@ -2314,7 +2356,16 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private applyCastStatus(status: DesktopCastStatus): void {
     if (!status || typeof status.active !== 'boolean') return;
     if (!status.active) {
-      if (status.message) this.notifyListeners('toast', { text: status.message });
+      if (status.firewall) {
+        // The dialog explains the firewall and retries the cast; a toast would double the message.
+        this.notifyListeners('castFirewall', {
+          ...status.firewall,
+          deviceId: status.firewall.deviceId || this.castDeviceId || undefined,
+          deviceName: status.deviceName || this.castDeviceName || undefined,
+        });
+      } else if (status.message) {
+        this.notifyListeners('toast', { text: status.message });
+      }
       if (this.castActive || this.state.cast) {
         this.castActive = false;
         this.castPlaying = false;

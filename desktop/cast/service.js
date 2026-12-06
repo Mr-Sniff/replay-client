@@ -10,16 +10,19 @@ const { CastRelay, castTarget, dlnaTarget } = require('./relay');
 const { CastDiscovery } = require('./discovery');
 const { ChromecastSession } = require('./chromecast');
 const { DlnaSession } = require('./dlna');
+const { detectFirewall, normalizeCidr } = require('./firewall');
 
 class CastService {
   /**
    * @param {{ send: (channel: string, payload: any) => void, libraryDir: () => string,
-   *           getDownload: (id: string) => any, log?: Function }} options
+   *           getDownload: (id: string) => any, isFirewallPortAllowed?: (port: number) => boolean,
+   *           log?: Function }} options
    */
   constructor(options) {
     this.send = options.send;
     this.libraryDir = options.libraryDir;
     this.getDownload = options.getDownload;
+    this.isFirewallPortAllowed = options.isFirewallPortAllowed || (() => false);
     this.log = options.log || ((...args) => console.log('[cast]', ...args));
     this.discovery = null;
     this.active = null;
@@ -77,6 +80,9 @@ class CastService {
       volume: Number.isFinite(status.volume) ? Math.round(status.volume) : 0,
       ...(status.ended ? { ended: true } : {}),
       ...(status.message ? { message: String(status.message) } : {}),
+      ...(status.firewall && typeof status.firewall === 'object'
+        ? { firewall: status.firewall }
+        : {}),
     };
   }
 
@@ -177,10 +183,7 @@ class CastService {
       setTimeout(() => {
         if (this.active !== state || (relay.requestCount || 0) > 0) return;
         this.log(`cast relay got no requests from ${state.deviceName}`);
-        void this.stop(
-          `${state.deviceName} couldn't reach this PC. Allow local network access in your VPN ` +
-            '(Tailscale exit node, Mullvad) or open the cast relay port in the firewall.',
-        );
+        void this.reportUnreachable(state);
       }, 15000);
       this.emit({
         active: true,
@@ -198,6 +201,41 @@ class CastService {
       await this.stopActive();
       throw error;
     }
+  }
+
+  /**
+   * The watchdog found no request from the TV. On Linux, tell the renderer when the firewall is
+   * the likely cause so it can offer the one-click pkexec flow; otherwise keep the plain hint.
+   */
+  async reportUnreachable(state) {
+    if (this.active !== state) return;
+    const firewall = await this.firewallForFailure(state);
+    if (this.active !== state) return;
+    if (firewall) {
+      await this.stop(
+        `Your firewall blocks the TV. ${state.deviceName} can't reach this PC.`,
+        { firewall },
+      );
+      return;
+    }
+    await this.stop(
+      `${state.deviceName} couldn't reach this PC. Allow local network access in your VPN ` +
+        '(Tailscale exit node, Mullvad) or open the cast relay port in the firewall.',
+    );
+  }
+
+  /** Firewall details for the relay port, or null when there is nothing to offer. */
+  async firewallForFailure(state) {
+    if (process.platform !== 'linux' || !state.relay) return null;
+    const port = state.relay.port;
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+    if (this.isFirewallPortAllowed(port)) return null;
+    const tool = await detectFirewall();
+    if (!tool) return null;
+    const subnet = normalizeCidr(state.relay.address && state.relay.address.cidr);
+    if (!subnet) return null;
+    const deviceId = state.device && state.device.id ? String(state.device.id) : '';
+    return { tool, port, subnet, ...(deviceId ? { deviceId } : {}) };
   }
 
   async control(options) {
@@ -251,7 +289,7 @@ class CastService {
     return this.lastStatus;
   }
 
-  async stop(message) {
+  async stop(message, extra) {
     const state = this.active;
     if (!state) {
       this.emit({
@@ -263,6 +301,7 @@ class CastService {
         durationMs: 0,
         index: 0,
         volume: 0,
+        ...(extra && extra.firewall ? { firewall: extra.firewall } : {}),
       });
       return;
     }
@@ -282,6 +321,7 @@ class CastService {
       durationMs,
       index,
       volume: 0,
+      ...(extra && extra.firewall ? { firewall: extra.firewall } : {}),
     });
   }
 

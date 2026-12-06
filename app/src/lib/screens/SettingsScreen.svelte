@@ -280,8 +280,9 @@
         />
       </div>
       <p class="setting-note">
-        0 picks a random free port each time you cast. Set a fixed port when a firewall only allows
-        one; Windows asks to allow the app on private networks the first time.
+        Leave empty or 0 to use port 45000, the default your firewall can allow once. If that port
+        is taken, a random free port is used instead. Set a fixed port when your firewall only
+        allows one; Windows asks to allow the app on private networks the first time.
       </p>
       {#if desktopInfo}
         <div class="setting-row">
