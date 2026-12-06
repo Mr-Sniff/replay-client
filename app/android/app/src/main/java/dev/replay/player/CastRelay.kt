@@ -560,18 +560,23 @@ class CastRelay(
         val candidates = ArrayList<android.net.Network>()
         manager.activeNetwork?.let { candidates.add(it) }
         runCatching { candidates.addAll(manager.allNetworks.toList()) }
-        val wifi = candidates.firstOrNull { network ->
-            val caps = manager.getNetworkCapabilities(network) ?: return@firstOrNull false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        } ?: throw IllegalStateException("Not on Wi-Fi")
-        val properties = manager.getLinkProperties(wifi)
-            ?: throw IllegalStateException("Not on Wi-Fi")
-        return properties.linkAddresses
-            .map { it.address }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
-            ?: throw IllegalStateException("Not on Wi-Fi")
+        // A VPN (Tailscale) reports its underlying transport too, so it also "has" Wi-Fi: skip
+        // VPNs, and only accept a private LAN address (never Tailscale's 100.64/10).
+        val lanNetworks = candidates.distinct().filter { network ->
+            val caps = manager.getNetworkCapabilities(network) ?: return@filter false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+        }
+        for (network in lanNetworks) {
+            val properties = manager.getLinkProperties(network) ?: continue
+            val address = properties.linkAddresses
+                .map { it.address }
+                .filterIsInstance<Inet4Address>()
+                .firstOrNull { it.isSiteLocalAddress && !it.isLoopbackAddress }
+            if (address != null) return address
+        }
+        throw IllegalStateException("Not on Wi-Fi")
     }
 
     private fun acquireLocks() {
