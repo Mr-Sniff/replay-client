@@ -25,6 +25,8 @@ export interface Settings {
   deviceName: string;
   /** Full-screen lyrics on the current accent colour instead of off-white. */
   lyricsAccent: boolean;
+  /** Full-screen lyrics look: the original word-by-word view or the one-line poster view. */
+  lyricsStyle: 'classic' | 'poster';
   /** Playback rate 0.5–2.0, pitch preserved (default 1). */
   playbackSpeed: number;
   /** Crossfade length in seconds, 0 = off (gapless), up to 12. */
@@ -71,6 +73,7 @@ export function defaultSettings(): Settings {
     deleteDownloadsOnUnfollow: false,
     deviceName: 'my phone',
     lyricsAccent: false,
+    lyricsStyle: 'classic',
     playbackSpeed: 1,
     crossfadeSeconds: 0,
     crossfadeSkipAlbums: true,

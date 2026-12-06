@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  // Inter for the full-screen lyrics (bundled, works offline; only this view loads it).
+  // Inter for the full-screen lyrics and Anton for the poster style (bundled, work offline).
   import '@fontsource-variable/inter/wght.css';
+  import '@fontsource/anton/400.css';
   import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
   import type { StructuredLyrics } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
@@ -11,6 +12,7 @@
   import { registerBack } from '../stores/back.svelte';
   import { toast } from '../stores/toast.svelte';
   import { energy } from '../energy';
+  import { atLightness, mix, rgbToHex } from '../color';
   import Icon from './Icon.svelte';
 
   let {
@@ -114,6 +116,132 @@
     };
   });
 
+  interface PosterFrame {
+    text: string;
+    lineIndex: number;
+    textIndex: number;
+    gap: boolean;
+    key: string;
+  }
+
+  /** A lyric line only counts for timing/shading when it has words (not an instrumental mark). */
+  function meaningful(text: string): boolean {
+    const value = text.trim();
+    return value !== '' && value !== '♪';
+  }
+
+  function isShortLine(text: string): boolean {
+    const value = text.trim();
+    if (value.length > 14) return false;
+    return value.split(/\s+/).filter(Boolean).length <= 3;
+  }
+
+  const posterMode = $derived(settings.s.lyricsStyle === 'poster');
+  /** Poster needs timed lines; plain lyrics keep the Classic rendering. */
+  const posterActive = $derived(posterMode && !!lyrics?.synced);
+  const still = $derived(reducedMotion());
+
+  // Poster shows the whole current line, switching on the same starts `timed` already uses.
+  const poster = $derived.by<PosterFrame | null>(() => {
+    if (!posterActive) return null;
+    const t = posMs;
+    let idx = -1;
+    for (let i = 0; i < timed.length; i += 1) {
+      if (timed[i].start <= t) idx = i;
+    }
+    if (idx < 0) return { text: '', lineIndex: -1, textIndex: 0, gap: true, key: 'gap-0' };
+    let textIndex = 0;
+    for (let i = 0; i <= idx; i += 1) {
+      if (meaningful(timed[i].text)) textIndex += 1;
+    }
+    const line = timed[idx];
+    const gap = !meaningful(line.text);
+    return {
+      text: gap ? '' : line.text,
+      lineIndex: line.index,
+      textIndex,
+      gap,
+      key: gap ? `gap-${line.index}` : `line-${line.index}`,
+    };
+  });
+
+  /** Deep and pale shades of the current accent, or the burgundy/cream fallback. */
+  function readAccentHex(): string | null {
+    try {
+      const raw = getComputedStyle(document.documentElement).getPropertyValue('--tint-1').trim();
+      const hex = raw.match(/^#([0-9a-f]{6})$/i);
+      if (hex) return `#${hex[1]}`;
+      const rgb = raw.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+      if (rgb) return rgbToHex([Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]);
+    } catch {
+      // fall through to the fallback colours
+    }
+    return null;
+  }
+
+  let accentHex = $state<string | null>(
+    typeof document === 'undefined' ? null : readAccentHex(),
+  );
+  const posterDeep = $derived(accentHex ? atLightness(accentHex, 0.18, 0.4) : '#4a0a0a');
+  const posterPale = $derived(
+    accentHex ? mix(atLightness(accentHex, 0.9, 0.3), '#f3dcae', 0.35) : '#f3dcae',
+  );
+  const posterLight = $derived(poster ? poster.textIndex % 2 === 1 : false);
+  const posterBg = $derived(posterLight ? posterPale : posterDeep);
+  const posterInk = $derived(posterLight ? posterDeep : posterPale);
+  const posterVars = $derived(
+    posterActive
+      ? `--lyr-bg:${posterBg};--lyr-ink:${posterInk};--lyr-muted:color-mix(in srgb, ${posterInk} 62%, transparent);`
+      : '',
+  );
+
+  let viewportW = $state(typeof window === 'undefined' ? 400 : window.innerWidth);
+  let viewportH = $state(typeof window === 'undefined' ? 800 : window.innerHeight);
+  let fontTick = $state(0);
+  const fitCache = new Map<string, number>();
+  let fitCanvas: HTMLCanvasElement | null = null;
+
+  /** Pixel size that fills ~85 % of the width with uppercase Anton, without wrapping. */
+  function fitShortLine(text: string, width: number, height: number): number {
+    const key = `${width}x${height}:${text}`;
+    const cached = fitCache.get(key);
+    if (cached !== undefined) return cached;
+    const fallback = Math.min(220, Math.round(width * 0.55), Math.round(height * 0.5));
+    const target = width * 0.85;
+    let size = fallback;
+    try {
+      if (!fitCanvas) fitCanvas = document.createElement('canvas');
+      const ctx = fitCanvas.getContext('2d');
+      if (ctx) {
+        const upper = text.toUpperCase();
+        ctx.font = '400 100px Anton, sans-serif';
+        const at100 = ctx.measureText(upper).width;
+        if (at100 > 0) {
+          size = Math.floor((100 * target) / at100);
+          for (let i = 0; i < 14 && size > 12; i += 1) {
+            ctx.font = `400 ${size}px Anton, sans-serif`;
+            if (ctx.measureText(upper).width <= target) break;
+            size = Math.floor(size * 0.95);
+          }
+          size = Math.max(12, Math.min(size, Math.round(width * 0.62), Math.round(height * 0.5)));
+        }
+      }
+    } catch {
+      size = fallback;
+    }
+    fitCache.set(key, size);
+    if (fitCache.size > 240) fitCache.clear();
+    return size;
+  }
+
+  const posterSize = $derived.by(() => {
+    const frame = poster;
+    void fontTick;
+    if (!posterActive || !frame || frame.gap || !frame.text) return 0;
+    if (!isShortLine(frame.text)) return 0;
+    return fitShortLine(frame.text, viewportW, viewportH);
+  });
+
   /** Deterministic 0..8 % jump so consecutive lines do not sit on the same baseline. */
   function lineOffset(index: number): number {
     let hash = Math.imul(index + 1, 2654435761) >>> 0;
@@ -166,10 +294,41 @@
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
+
+    const onResize = (): void => {
+      viewportW = window.innerWidth;
+      viewportH = window.innerHeight;
+    };
+    window.addEventListener('resize', onResize);
+
+    // Anton may land after the first frame; re-fit the short poster line once it does.
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    fonts
+      ?.load('400 16px Anton')
+      .then(() => {
+        fitCache.clear();
+        fontTick += 1;
+      })
+      .catch(() => {});
+
+    // The tint eases to each cover over ~600 ms; re-read it after the transition settles.
+    let accentTimer: ReturnType<typeof setTimeout> | null = null;
+    const observer = new MutationObserver(() => {
+      if (accentTimer) clearTimeout(accentTimer);
+      accentTimer = setTimeout(() => {
+        accentHex = readAccentHex();
+        accentTimer = null;
+      }, 700);
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+
     const native = Capacitor.isNativePlatform();
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
+      window.removeEventListener('resize', onResize);
+      observer.disconnect();
+      if (accentTimer) clearTimeout(accentTimer);
       if (native) void SystemBars.setStyle({ style: SystemBarsStyle.Dark }).catch(() => {});
       window.clearTimeout(raf);
       if (hideTimer) clearTimeout(hideTimer);
@@ -194,12 +353,16 @@
   $effect(() => {
     void accent;
     void player.state.current?.id;
+    void posterActive;
+    void posterLight;
     if (!Capacitor.isNativePlatform()) return;
+    const light = posterActive ? posterLight : lightPage();
     const apply = (): void => {
-      void SystemBars.setStyle({ style: lightPage() ? SystemBarsStyle.Light : SystemBarsStyle.Dark }).catch(() => {});
+      void SystemBars.setStyle({ style: light ? SystemBarsStyle.Light : SystemBarsStyle.Dark }).catch(() => {});
     };
     apply();
-    // The accent eases to a new song's colour over ~600 ms.
+    // The accent eases to a new song's colour over ~600 ms; poster shades swap per line.
+    if (posterActive) return;
     const later = setTimeout(apply, 700);
     return () => clearTimeout(later);
   });
@@ -207,6 +370,11 @@
   function toggleAccent(): void {
     if (controls) armHide();
     void settings.patch({ lyricsAccent: !accent });
+  }
+
+  function toggleStyle(): void {
+    if (controls) armHide();
+    void settings.patch({ lyricsStyle: posterMode ? 'classic' : 'poster' });
   }
 
   function reducedMotion(): boolean {
@@ -262,11 +430,38 @@
 
 <svelte:window onkeydown={escape} />
 
-<div class="lyr-full" class:accent class:closing role="dialog" aria-modal="true" aria-label="Full-screen lyrics">
+<div
+  class="lyr-full"
+  class:accent
+  class:poster={posterActive}
+  class:closing
+  style={posterVars}
+  data-poster-parity={posterActive ? (posterLight ? 'light' : 'dark') : undefined}
+  role="dialog"
+  aria-modal="true"
+  aria-label="Full-screen lyrics"
+>
   <button class="lyr-full-tap" aria-label="Toggle lyrics controls" onclick={toggleControls}></button>
 
   {#if !lyrics?.synced}
     {#if !loading}<p class="lyr-full-empty">No synced lyrics</p>{/if}
+  {:else if posterActive}
+    {#if poster}
+      <div class="lyr-poster" data-poster-line={poster.lineIndex}>
+        {#if poster.gap}
+          <span class="lyr-poster-gap" aria-label="Instrumental">♪</span>
+        {:else}
+          {#key poster.key}
+            <div
+              class="lyr-poster-line"
+              class:lyr-poster-short={isShortLine(poster.text)}
+              class:pop={!still}
+              style:font-size={posterSize > 0 ? `${posterSize}px` : undefined}
+            >{poster.text}</div>
+          {/key}
+        {/if}
+      </div>
+    {/if}
   {:else if view}
     {#key paintKey}
     <div class="lyr-full-block" style:top={`${view.top}%`}>
@@ -278,6 +473,14 @@
   {/if}
 
   <div class="lyr-full-ctl" class:show={controls}>
+    <button
+      class="lyr-full-style"
+      aria-label={posterMode ? 'Use classic lyrics' : 'Use poster lyrics'}
+      aria-pressed={posterMode}
+      onclick={toggleStyle}
+    >
+      {posterMode ? 'Poster' : 'Classic'}
+    </button>
     <button
       class="lyr-full-accent"
       aria-label={accent ? 'Use plain colours' : 'Use the accent colour'}

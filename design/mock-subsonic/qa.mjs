@@ -617,6 +617,78 @@ try {
     assert(value < max * 0.5, `lyric seek left position at ${value}/${max}`);
   });
 
+  await check('fullscreen lyrics poster style', async () => {
+    await page.click('.np-tab:has-text("Lyrics")');
+    await settle(400);
+    const lines = page.locator('.lyr');
+    if ((await lines.count()) === 0) return; // current track may have no synced lyrics
+    const fullscreen = page.locator('button[aria-label="Full-screen lyrics"]');
+    if ((await fullscreen.count()) === 0) return;
+    // Seek to the first line so more lines arrive while the overlay is open.
+    await lines.first().click();
+    await settle(500);
+    await fullscreen.click();
+    await page.locator('.lyr-full').waitFor({ state: 'visible', timeout: 5000 });
+    await settle(250);
+
+    const snap = async () =>
+      page.locator('.lyr-full').evaluate((el) => ({
+        poster: el.classList.contains('poster'),
+        parity: el.getAttribute('data-poster-parity'),
+        line: el.querySelector('.lyr-poster')?.getAttribute('data-poster-line') ?? null,
+        text: (el.querySelector('.lyr-poster-line')?.textContent ?? '').trim(),
+        background: getComputedStyle(el).backgroundColor,
+      }));
+
+    // Show the top controls, keep playing, then switch the view to Poster.
+    await page.locator('.lyr-full-tap').click();
+    await settle(200);
+    const play = page.locator('.lyr-full-play');
+    if ((await play.getAttribute('aria-label')) === 'Play') await play.click();
+    await page.locator('.lyr-full-style').click();
+    await settle(350);
+    assert((await page.locator('.lyr-full.poster').count()) === 1, 'poster class was not applied');
+
+    const first = await snap();
+    assert(first.poster, 'poster class disappeared after switching');
+    assert(first.text.length > 0, 'poster did not show a line');
+    assert(first.parity === 'light' || first.parity === 'dark', `bad poster parity ${first.parity}`);
+    const lyricTexts = (await lines.allTextContents()).map((t) => t.trim().toUpperCase());
+    assert(
+      lyricTexts.includes(first.text.toUpperCase()),
+      `poster text "${first.text}" is not a whole lyric line`,
+    );
+
+    // The next timed line must hard-cut to the other background/text pair.
+    await page.waitForFunction(
+      (previous) => {
+        const el = document.querySelector('.lyr-full');
+        if (!el || !el.classList.contains('poster')) return false;
+        return el.querySelector('.lyr-poster')?.getAttribute('data-poster-line') !== previous;
+      },
+      first.line,
+      { timeout: 9000 },
+    );
+    const next = await snap();
+    assert(next.parity === 'light' || next.parity === 'dark', `bad poster parity ${next.parity}`);
+    assert(next.parity !== first.parity, `poster colours did not flip (${first.parity} -> ${next.parity})`);
+    assert(next.background !== first.background, `poster background stayed ${first.background}`);
+    assert(next.text.toUpperCase() !== first.text.toUpperCase(), 'poster kept the previous line text');
+
+    // Back to Classic: the word-by-word block returns and the overlay still closes.
+    if (!(await page.locator('.lyr-full-ctl').evaluate((el) => el.classList.contains('show')))) {
+      await page.locator('.lyr-full-tap').click();
+      await settle(200);
+    }
+    await page.locator('.lyr-full-style').click();
+    await settle(300);
+    assert((await page.locator('.lyr-full.poster').count()) === 0, 'poster style stayed on after switching back');
+    assert((await page.locator('.lyr-full-block').count()) === 1, 'classic lyrics block is missing after switching back');
+    await page.keyboard.press('Escape');
+    await settle(400);
+    assert((await page.locator('.lyr-full').count()) === 0, 'full-screen lyrics did not close');
+  });
+
   await check('playback tab shows the sleep timer with a live countdown', async () => {
     await page.click('.np-tab:has-text("Playback")');
     await page.locator('.pb').waitFor({ state: 'visible' });

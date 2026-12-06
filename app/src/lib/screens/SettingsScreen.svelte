@@ -360,6 +360,30 @@
   </section>
 
   <section class="settings-card">
+    <h2 class="h2">Lyrics</h2>
+    <div class="setting-row">
+      <label class="setting-name" for="lyrics-style">Full-screen style</label>
+      <select
+        id="lyrics-style"
+        class="select"
+        value={settings.s.lyricsStyle}
+        onchange={(e) =>
+          void settings.patch({
+            lyricsStyle: e.currentTarget.value as 'classic' | 'poster',
+          })}
+      >
+        <option value="classic">Classic</option>
+        <option value="poster">Poster</option>
+      </select>
+    </div>
+    <p class="setting-note">
+      Classic shows the current line word by word. Poster shows one whole line at a time, larger,
+      with the background and text colours flipping on each line. Plain (unsynced) lyrics always
+      use Classic.
+    </p>
+  </section>
+
+  <section class="settings-card">
     <h2 class="h2">Background</h2>
     <div class="setting-row">
       <label class="setting-name" for="bg-motion">Animation</label>

@@ -2940,9 +2940,29 @@ code { font-family: var(--mono); }
   top: 0;
   z-index: 2;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
   padding-bottom: 4px;
 }
+/* Temporary badge: which timing the lyrics have (word / line / none). */
+.lyr-sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.lyr-sync.word { color: var(--tint-1); border-color: var(--tint-1); background: var(--tint-1-soft); }
+.lyr .lyr-word { opacity: .45; transition: opacity 120ms linear; }
+.lyr .lyr-word.sung { opacity: 1; }
 
 /* ---------- full-screen lyrics ---------- */
 .lyr-full {
@@ -2997,6 +3017,52 @@ code { font-family: var(--mono); }
 }
 .lyr-full-word { visibility: hidden; }
 .lyr-full-word.on { visibility: visible; }
+
+/* ---------- poster lyrics: one whole line, hard colour cut per line ---------- */
+.lyr-full.poster { transition: none; }
+.lyr-poster {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14% 7.5%;
+  text-align: center;
+  pointer-events: none;
+}
+.lyr-poster-line {
+  max-width: 100%;
+  font-family: 'Inter Variable', var(--font, system-ui), sans-serif;
+  font-weight: 750;
+  font-size: clamp(26px, 8vw, 96px);
+  line-height: 1.02;
+  letter-spacing: -0.03em;
+  overflow-wrap: break-word;
+  text-wrap: balance;
+}
+.lyr-poster-short {
+  font-family: 'Anton', 'Inter Variable', var(--font, system-ui), sans-serif;
+  font-weight: 400;
+  line-height: 0.96;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-wrap: nowrap;
+  text-transform: uppercase;
+}
+.lyr-poster-gap {
+  font-family: 'Inter Variable', var(--font, system-ui), sans-serif;
+  font-size: clamp(22px, 5vw, 34px);
+  opacity: 0.6;
+}
+.lyr-poster-line.pop { animation: lyr-poster-pop 120ms cubic-bezier(.2, .75, .3, 1) backwards; }
+@keyframes lyr-poster-pop {
+  from { opacity: 0; transform: scale(.94); }
+  to { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lyr-poster-line.pop { animation: none; }
+}
 .lyr-full-empty {
   position: absolute;
   left: 20px;
@@ -3033,6 +3099,24 @@ code { font-family: var(--mono); }
   justify-content: center;
   background: color-mix(in srgb, var(--lyr-ink) 8%, transparent);
   color: var(--lyr-ink);
+  pointer-events: auto;
+}
+.lyr-full-style {
+  position: absolute;
+  top: calc(var(--safe-top) + 16px);
+  left: 16px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--lyr-ink) 8%, transparent);
+  color: var(--lyr-ink);
+  font-size: var(--fs-11);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   pointer-events: auto;
 }
 .lyr-full-accent {

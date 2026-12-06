@@ -123,6 +123,25 @@ function hslToHex(h: number, s: number, l: number): string {
   return rgbToHex(rgb.map((v) => (v + m) * 255));
 }
 
+/** Re-light a hex in HSL, keeping its hue (and at least `minSat` saturation). */
+export function atLightness(hex: string, light: number, minSat = 0): string {
+  const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+  const mx = Math.max(r, g, b);
+  const mn = Math.min(r, g, b);
+  const d = mx - mn;
+  const l = (mx + mn) / 2;
+  let h = 0;
+  let s = 0;
+  if (d > 0) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    if (mx === r) h = ((g - b) / d) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h *= 60;
+  }
+  return hslToHex(h, Math.max(s, minSat), light);
+}
+
 export function seedOf(str: string): number {
   let h = 2166136261;
   for (let i = 0; i < str.length; i++) {

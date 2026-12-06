@@ -488,13 +488,43 @@
     }
   }
 
+  /** Word-synced lyrics generated on the Replay server (tools/wordsync), when there are any. */
+  async function loadWordLyrics(trackId: string): Promise<StructuredLyrics | null> {
+    const server = settings.s.replayServer.trim().replace(/\/+$/, '');
+    const token = settings.s.replayToken;
+    if (!server || !token) return null;
+    try {
+      const res = await fetch(`${server}/api/lyrics/${encodeURIComponent(trackId)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return null;
+      const doc = (await res.json()) as {
+        lines?: { start: number; text: string; words?: { text: string; start: number; end?: number }[] }[];
+      };
+      const lines = (doc.lines ?? []).filter((line) => line.text);
+      if (!lines.length) return null;
+      return {
+        synced: true,
+        wordSynced: lines.every((line) => line.words?.length),
+        line: lines.map((line) => ({ start: line.start, value: line.text, words: line.words })),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async function loadLyrics(trackId: string): Promise<void> {
     lyricsLoading = true;
     lyrics = [];
     lastScrolled = -1;
     try {
       const client = auth.client;
-      lyrics = client ? await client.getLyricsBySongId(trackId) : [];
+      const [fromServer, words] = await Promise.all([
+        client ? client.getLyricsBySongId(trackId).catch(() => []) : Promise.resolve([]),
+        loadWordLyrics(trackId),
+      ]);
+      if (current?.id !== trackId) return;
+      lyrics = words ? [words, ...fromServer] : fromServer;
     } catch {
       lyrics = [];
     } finally {
@@ -1324,8 +1354,21 @@
               {:else if lyricsLoading}
                 <div class="loading-row"><span class="spinner"></span> Looking for lyrics…</div>
               {:else if activeLyrics}
-                {#if activeLyrics.synced}
-                  <div class="lyr-toolbar">
+                <div class="lyr-toolbar">
+                  <!-- Temporary: which timing these lyrics have, while word sync is being tested. -->
+                  <span
+                    class="lyr-sync"
+                    class:word={activeLyrics.wordSynced}
+                    title={activeLyrics.wordSynced
+                      ? 'Word-synced (Replay word sync)'
+                      : activeLyrics.synced
+                        ? 'Line-synced (from Navidrome)'
+                        : 'Not synced'}
+                  >
+                    <Icon name="lyrics" size={12} />
+                    {activeLyrics.wordSynced ? 'Word sync' : activeLyrics.synced ? 'Line sync' : 'Unsynced'}
+                  </span>
+                  {#if activeLyrics.synced}
                     <button
                       class="iconbtn soft"
                       aria-label="Full-screen lyrics"
@@ -1333,8 +1376,8 @@
                     >
                       <Icon name="expand" size={18} />
                     </button>
-                  </div>
-                {/if}
+                  {/if}
+                </div>
                 <div class="lyrics">
                   {#each activeLyrics.line as line, i (i)}
                     <button
@@ -1345,7 +1388,11 @@
                         if (line.start !== undefined) void act(() => ReplayPlayer.seekTo({ positionMs: Math.max(0, Math.round(line.start ?? 0)) }));
                       }}
                     >
-                      {line.value || '·'}
+                      {#if i === activeLine && line.words?.length}
+                        {#each line.words as word, w (w)}<span class="lyr-word" class:sung={position >= word.start}>{word.text}</span>{' '}{/each}
+                      {:else}
+                        {line.value || '·'}
+                      {/if}
                     </button>
                   {/each}
                 </div>

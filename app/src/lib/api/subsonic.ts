@@ -98,9 +98,17 @@ export interface Playlist {
   entry?: Song[];
 }
 
+export interface LyricsWord {
+  text: string;
+  start: number;
+  end?: number;
+}
+
 export interface LyricsLine {
   start?: number;
   value: string;
+  /** Word timings (ms) from Replay's word-sync tool; absent for Navidrome lyrics. */
+  words?: LyricsWord[];
 }
 
 export interface StructuredLyrics {
@@ -108,6 +116,8 @@ export interface StructuredLyrics {
   displayTitle?: string;
   lang?: string;
   synced: boolean;
+  /** True when every line carries word timings (Replay word-sync). */
+  wordSynced?: boolean;
   line: LyricsLine[];
   offset?: number;
 }
