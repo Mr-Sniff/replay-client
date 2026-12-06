@@ -208,6 +208,33 @@
   let viewportH = $state(typeof window === 'undefined' ? 800 : window.innerHeight);
   let fontTick = $state(0);
 
+  /**
+   * Android scales WebView text with the system font size (textZoom), but canvas measurements are
+   * not scaled, so the poster layout came out with words larger than measured (overlaps, off
+   * centre). Measure the real ratio once per font load and divide rendered font sizes by it.
+   */
+  let textZoom = $state(1);
+  function measureTextZoom(): void {
+    try {
+      const probe = document.createElement('span');
+      probe.textContent = 'Hamburgefonstiv';
+      probe.style.cssText =
+        "position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;line-height:1;letter-spacing:0;font:500 100px 'Roboto Condensed Variable','Roboto Condensed',sans-serif";
+      document.body.appendChild(probe);
+      const dom = probe.getBoundingClientRect().width;
+      probe.remove();
+      if (!measureCanvas) measureCanvas = document.createElement('canvas');
+      const ctx = measureCanvas.getContext('2d');
+      if (!ctx || !dom) return;
+      ctx.font = "500 100px 'Roboto Condensed Variable', 'Roboto Condensed', sans-serif";
+      const canvas = ctx.measureText('Hamburgefonstiv').width;
+      const ratio = canvas ? dom / canvas : 1;
+      textZoom = ratio > 0.5 && ratio < 3 && Math.abs(ratio - 1) > 0.02 ? ratio : 1;
+    } catch {
+      textZoom = 1;
+    }
+  }
+
   /** HSL in the accent's hue, used for the two muted poster/Bold tones. */
   function hslHex(h: number, s: number, l: number): string {
     const hue = ((h % 360) + 360) % 360;
@@ -434,14 +461,16 @@
     return { l, r, t, b };
   }
 
-  /** True when two ink boxes overlap by more than a few % of the smaller one's area. */
+  /** True when two ink boxes overlap or come closer than a small clearance. */
   function overlaps(a: Box, b: Box): boolean {
-    const iw = Math.min(a.r, b.r) - Math.max(a.l, b.l);
-    const ih = Math.min(a.b, b.b) - Math.max(a.t, b.t);
+    // A small clearance (6% of the smaller word's ink height) so letters never touch.
+    const pad = Math.min(a.b - a.t, b.b - b.t) * 0.06;
+    const iw = Math.min(a.r, b.r) - Math.max(a.l, b.l) + pad;
+    const ih = Math.min(a.b, b.b) - Math.max(a.t, b.t) + pad;
     if (iw <= 0 || ih <= 0) return false;
     const area = Math.max(1, (a.r - a.l) * (a.b - a.t));
     const other = Math.max(1, (b.r - b.l) * (b.b - b.t));
-    return (iw * ih) / Math.min(area, other) > 0.03;
+    return (iw * ih) / Math.min(area, other) > 0;
   }
 
   interface Candidate {
@@ -508,7 +537,7 @@
       const weight = smallWord(text) ? 400 : 500;
       const metrics = measure(text, size, weight);
       // A tight but safe optical gap; rows are still spaced by the real ascent/descent.
-      const gap = size * 0.04;
+      const gap = size * 0.09;
       let chosen: Candidate;
 
       if (i === 0) {
@@ -644,7 +673,7 @@
     const anchorY = word.rot ? word.y + word.dx : word.y - word.dy;
     const x = (anchorX * scale).toFixed(2);
     const y = (anchorY * scale).toFixed(2);
-    const size = (word.size * scale).toFixed(2);
+    const size = ((word.size * scale) / textZoom).toFixed(2);
     const rotate = word.rot ? ' rotate(-90deg)' : '';
     return `left:calc(50% + ${x}px);top:calc(50% + ${y}px);font-size:${size}px;font-weight:${word.weight};transform:translate(-50%,-50%)${rotate};`;
   }
@@ -872,6 +901,7 @@
     };
     window.addEventListener('resize', onResize);
 
+    measureTextZoom();
     // Roboto Condensed and Anton may land after the first frame; measure/relayout once they do.
     const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
     fonts
@@ -880,6 +910,7 @@
       .then(() => {
         measureCache.clear();
         layoutCache.clear();
+        measureTextZoom();
         fontTick += 1;
       })
       .catch(() => {});
@@ -1085,7 +1116,7 @@
             class="lyr-bold-line"
             class:lyr-bold-short={isShortLine(bold.text)}
             class:pop={!still}
-            style:font-size={boldSize > 0 ? `${boldSize}px` : undefined}
+            style:font-size={boldSize > 0 ? `${boldSize / textZoom}px` : undefined}
           >{#if bold.words}{#each bold.words as word, w (w)}<span class="lyr-bold-word" class:sung={word.sung}>{word.text}</span>{#if w < bold.words.length - 1}{' '}{/if}{/each}{:else}{bold.text}{/if}</div>
         {/key}
       {/if}

@@ -1452,6 +1452,29 @@ try {
     // Stay on Settings: the next check starts here.
   });
 
+  await check('album menu requests word sync for the whole album', async () => {
+    await page.click('button[aria-label="Back"]');
+    await page.click(tab('Library'));
+    await page.click(segment('Albums'));
+    await page.locator('button.gcard[aria-label^="Halftone by"]').click();
+    await page.locator('.album-title').waitFor({ state: 'visible', timeout: 10000 });
+    await noToasts();
+    await page.click('button[aria-label="Album actions"]');
+    await page.click('.sheet-wrap.open .menu-actions button:has-text("Request word sync")');
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.toast')].some((el) => /Word sync:/.test(el.textContent ?? '')),
+      null,
+      { timeout: 10000 },
+    );
+    // Halftone has two songs: Halftone (synced in the mock) and Raster (requested earlier).
+    const text = (await toastTexts()).find((t) => t.includes('Word sync:')) ?? '';
+    assertIncludes(text, 'already synced');
+    await page.click(tab('Home'));
+    await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
+    await page.click('button[aria-label="Settings"]');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
   await check('devices sheet lists another session', async () => {
     const track = (id, title, artist, album, albumId, durationMs) => ({
       id,

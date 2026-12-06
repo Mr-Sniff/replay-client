@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { settings } from '../stores/settings.svelte';
   import type { Album, Artist, Song } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
@@ -11,7 +12,7 @@
   import { humanDuration, plural } from '../format';
   import { knownArtistNames, normName, playArtists } from '../stats/compute';
   import type { PlayEvent } from '../native/player';
-  import { addToQueue, downloadAlbum, playNext, playSongs, shuffleSongs, songFromTrack } from '../play';
+  import { addToQueue, downloadAlbum, playNext, playSongs, shuffleSongs, songFromTrack, requestWordSyncFor } from '../play';
   import Sheet from '../components/Sheet.svelte';
   import HalftoneHeader from '../components/HalftoneHeader.svelte';
   import Cover from '../components/Cover.svelte';
@@ -200,6 +201,7 @@
     });
 
   let actionsOpen = $state(false);
+  const wordSyncReady = $derived(Boolean(settings.s.replayServer && settings.s.replayToken));
 
   /** Run an action from the ⋯ sheet, closing the sheet first. */
   function act(action: () => unknown): void {
@@ -326,5 +328,10 @@
       <span class="grow">Auto-download</span>
       <span class="count">{following ? 'On' : 'Off'}</span>
     </button>
+    {#if wordSyncReady}
+      <button onclick={() => act(() => withSongs((songs) => requestWordSyncFor(songs)))} disabled={starting || !albums.length}>
+        <Icon name="sparkle" /> Request word sync
+      </button>
+    {/if}
   </div>
 </Sheet>

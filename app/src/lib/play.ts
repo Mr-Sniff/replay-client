@@ -123,6 +123,37 @@ export async function addSongToPlaylist(playlistId: string, songId: string): Pro
   await auth.require().updatePlaylist({ playlistId, addSongIds: [songId] });
 }
 
+/**
+ * Ask Replay to word-sync every song (album/playlist/artist menus). The server skips songs that
+ * are already synced or queued, so sending the whole list is safe.
+ */
+export async function requestWordSyncFor(songs: Song[]): Promise<void> {
+  if (!songs.length) return;
+  let queued = 0;
+  let already = 0;
+  let failed = 0;
+  toast.show(`Requesting word sync for ${songs.length} ${songs.length === 1 ? 'song' : 'songs'}…`);
+  for (const song of songs) {
+    try {
+      const { status } = await ReplayPlayer.requestWordSync({
+        songId: song.id,
+        title: song.title,
+        artist: song.artist ?? '',
+        album: song.album,
+      });
+      if (status === 'done') already += 1;
+      else queued += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  const parts = [`${queued} queued`];
+  if (already) parts.push(`${already} already synced`);
+  if (failed) parts.push(`${failed} failed`);
+  if (failed && !queued && !already) toast.error('Could not reach Replay for word sync.');
+  else toast.show(`Word sync: ${parts.join(' · ')}`);
+}
+
 export async function downloadSongs(songs: Song[], group: DownloadGroup): Promise<void> {
   if (!songs.length) return;
   try {

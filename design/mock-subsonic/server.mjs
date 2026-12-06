@@ -541,6 +541,11 @@ const server = createServer(async (req, res) => {
           json(res, { error: 'bad song id' }, 400);
           return;
         }
+        // Like the real site: songs that already have word lyrics (all but "Raster") are done.
+        if (songs.find((song) => song.id === songId)?.title !== 'Raster') {
+          json(res, { status: 'done' });
+          return;
+        }
         const existing = wordSyncRequests.get(songId);
         if (existing && (existing.status === 'queued' || existing.status === 'processing')) {
           json(res, existing);

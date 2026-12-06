@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { settings } from '../stores/settings.svelte';
   import type { Playlist, Song } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { viewUrl } from '../api/art';
@@ -10,7 +11,7 @@
   import { untrack } from 'svelte';
   import { playlistCoverUrls } from '../api/art';
   import { humanDuration, plural } from '../format';
-  import { addToQueue, downloadPlaylist, playNext, playSongs, shuffleSongs } from '../play';
+  import { addToQueue, downloadPlaylist, playNext, playSongs, shuffleSongs, requestWordSyncFor } from '../play';
   import type { PlayContext } from '../native/player';
   import Sheet from '../components/Sheet.svelte';
   import Cover from '../components/Cover.svelte';
@@ -26,6 +27,7 @@
   let nameDraft = $state('');
   let busy = $state(false);
   let actionsOpen = $state(false);
+  const wordSyncReady = $derived(Boolean(settings.s.replayServer && settings.s.replayToken));
 
   /** Run a playlist action from the sheet, closing the sheet first. */
   function act(action: () => unknown): void {
@@ -263,5 +265,10 @@
     <button class="danger" onclick={() => act(removePlaylist)}>
       <Icon name="trash" /> Delete playlist
     </button>
+    {#if wordSyncReady}
+      <button onclick={() => act(() => requestWordSyncFor(songs))} disabled={!songs.length}>
+        <Icon name="sparkle" /> Request word sync
+      </button>
+    {/if}
   </div>
 </Sheet>
