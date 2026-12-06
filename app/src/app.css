@@ -3803,8 +3803,8 @@ code { font-family: var(--mono); }
 .desktop.sidebar-collapsed .side-label,
 .desktop.sidebar-collapsed .side-playlists,
 .desktop.sidebar-collapsed .side-sub,
-.desktop.sidebar-collapsed .side-foot,
-.desktop.sidebar-collapsed .side-collapse { display: none; }
+.desktop.sidebar-collapsed .side-foot { display: none; }
+.desktop.sidebar-collapsed .side-head { flex-direction: column; gap: 6px; }
 .desktop.sidebar-collapsed .side-logo { padding: 8px; }
 .desktop.sidebar-collapsed .side-item { justify-content: center; padding: 0; }
 
