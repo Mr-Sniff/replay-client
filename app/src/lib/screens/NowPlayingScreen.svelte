@@ -280,7 +280,7 @@
           else levels.release();
         },
       });
-      matrix.setPlaying(player.state.playing);
+      matrix.setPlaying(player.state.playing && !player.state.cast?.active);
     }
     void loadInfo();
     void ReplayPlayer.getQueue()
@@ -379,7 +379,7 @@
   });
 
   $effect(() => {
-    matrix?.setPlaying(player.state.playing);
+    matrix?.setPlaying(player.state.playing && !player.state.cast?.active);
   });
 
   $effect(() => {
@@ -910,6 +910,30 @@
   </span>
 {/snippet}
 
+{#snippet castBar()}
+  {#if cast?.active}
+            <div class="np-cast">
+              <button class="np-cast-target" onclick={() => castSheet.show()}>
+                <Icon name="cast" size={13} />
+                <span>Playing on {cast?.deviceName}</span>
+              </button>
+              <span class="np-cast-volume">
+                <Icon name="volume" size={15} />
+                <input
+                  class="range"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value={cast?.volume ?? 100}
+                  aria-label="Cast volume"
+                  oninput={setCastVolume}
+                />
+              </span>
+            </div>
+  {/if}
+{/snippet}
+
 <div class="now-wrap open">
   <div class="now" role="dialog" aria-modal="true" aria-label="Now playing">
     <canvas class="now-dots" bind:this={canvas} aria-hidden="true"></canvas>
@@ -982,6 +1006,9 @@
             </div>
           {/each}
         </div>
+        {#if !isDesktop && cast?.active}
+          <div class="np-cast-bubble" class:hidden={sheetOpen}>{@render castBar()}</div>
+        {/if}
         <div class="now-panel" class:sheet-open={sheetOpen} bind:this={panel}>
           <button
             class="np-handle"
@@ -1027,27 +1054,7 @@
             {/each}
           </div>
 
-          {#if cast?.active}
-            <div class="np-cast">
-              <button class="np-cast-target" onclick={() => castSheet.show()}>
-                <Icon name="cast" size={13} />
-                <span>Playing on {cast?.deviceName}</span>
-              </button>
-              <span class="np-cast-volume">
-                <Icon name="volume" size={15} />
-                <input
-                  class="range"
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value={cast?.volume ?? 100}
-                  aria-label="Cast volume"
-                  oninput={setCastVolume}
-                />
-              </span>
-            </div>
-          {/if}
+          {#if isDesktop}{@render castBar()}{/if}
 
           <div class="np-progress">
             <div

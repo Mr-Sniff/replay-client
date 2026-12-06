@@ -2615,6 +2615,22 @@ code { font-family: var(--mono); }
   color: var(--text-2);
 }
 .np-cast-volume .range { flex: 1; min-width: 0; }
+/* Phone: casting gets its own small bubble above the collapsed panel, so the controls keep their room. */
+.np-cast-bubble {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(312px + 10px);
+  z-index: 3;
+  padding: 6px 14px 6px 6px;
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  pointer-events: auto;
+  transition: opacity 220ms ease;
+}
+.np-cast-bubble.hidden { opacity: 0; pointer-events: none; }
+.np-cast-bubble .np-cast { margin-top: 0; }
 .seek {
   border-radius: 12px;
   display: flex;

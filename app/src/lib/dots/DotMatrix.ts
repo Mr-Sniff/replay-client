@@ -218,6 +218,8 @@ export class DotMatrix {
   private systemReduced = false;
 
   private playing = false;
+  /** The settled still frame is on screen; the loop is parked until syncLoop() wakes it. */
+  private parkedFrameDrawn = false;
   private amp = 0;
   private rms = 0;
   private bands = [...ZERO_BANDS];
@@ -627,6 +629,8 @@ export class DotMatrix {
 
   private syncLoop(): void {
     if (this.destroyed) return;
+    // Any change (play state, cover, size, visibility) redraws at least once before parking.
+    this.parkedFrameDrawn = false;
     const shouldRun = this.visible && this.docVisible && !this.suspended && this.hasContent();
     if (!shouldRun || this.reduced) {
       cancelAnimationFrame(this.raf);
@@ -646,11 +650,19 @@ export class DotMatrix {
     // frames halve the CPU. Once paused and settled only the very slow idle swell moves, so
     // ~10 fps looks the same.
     const settled = !this.playing && this.amp === 0 && this.blend >= 1 && this.rings.length === 0;
+    // Paused and settled: draw one still frame, then stop the loop until something changes.
+    // The slow idle swell isn't worth a CPU wake-up every frame (battery report: most CPU went to
+    // the open-but-idle app).
+    if (settled && this.parkedFrameDrawn) return;
     const since = ts - this.lastFrame;
-    if (since >= (settled ? 100 : 30)) {
-      const delta = this.lastFrame ? since : 33;
+    if (since >= 30) {
+      const delta = this.lastFrame ? Math.min(since, 100) : 33;
       this.lastFrame = since > 100 ? ts : this.lastFrame + 33.33 * Math.max(1, Math.floor(since / 33.33));
       this.draw(ts, delta);
+      if (settled) {
+        this.parkedFrameDrawn = true;
+        return;
+      }
     }
     this.raf = requestAnimationFrame(this.frame);
   };
