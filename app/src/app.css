@@ -1567,6 +1567,8 @@ code { font-family: var(--mono); }
   overflow-wrap: break-word;
 }
 .fields code { font-family: var(--mono); font-size: var(--fs-11); }
+.fields .field-wide { grid-column: 1 / -1; }
+.fields .field-note { display: block; margin-top: 2px; color: var(--text-2); opacity: .8; font-size: var(--fs-11); }
 .raw {
   margin-top: 12px;
   padding: 12px;
@@ -3768,8 +3770,13 @@ code { font-family: var(--mono); }
 .desktop .search-row .artist-tile .cover { width: 100%; }
 .desktop .topcard .cover { width: 132px; flex-basis: 132px; }
 .desktop .topcard-main:hover .cover { filter: brightness(1.08); }
-.desktop .settings-card { max-width: 900px; }
-.desktop .shead, .desktop .lib-head { max-width: 900px; }
+/* Desktop: the artist photo sits beside the name (it collided with the back button on top). */
+.desktop .artist-crisp { top: auto; bottom: 24px; left: 24px; width: 168px; }
+.desktop .artist-head .album-head-info { left: 216px; bottom: 24px; }
+.desktop .album-head .album-meta,
+.desktop .album-head .eyebrow,
+.desktop .album-actions .mini-note { text-shadow: 0 1px 10px rgba(0, 0, 0, .85); }
+.desktop .album-head .album-meta, .desktop .album-actions .mini-note { color: rgba(255, 255, 255, .86); }
 .desktop .track { min-height: 46px; padding-right: 8px; border-radius: 10px; }
 .desktop .track:hover { background: var(--panel-2); }
 .desktop .track-hit { min-height: 46px; padding-left: 12px; }

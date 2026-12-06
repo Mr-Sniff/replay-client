@@ -40,6 +40,9 @@ export interface Song {
   suffix?: string;
   duration?: number;
   bitRate?: number;
+  /** OpenSubsonic audio details. */
+  samplingRate?: number;
+  bitDepth?: number;
   path?: string;
   discNumber?: number;
   created?: string;
@@ -549,9 +552,13 @@ export class Subsonic {
       starred: Boolean(song.starred),
     };
     if (song.track !== undefined) item.trackNumber = song.track;
+    if (song.samplingRate) item.sampleRate = song.samplingRate;
+    if (song.bitDepth) item.bitDepth = song.bitDepth;
     if (params.maxBitRate) {
       item.bitrateKbps = params.maxBitRate;
       item.transcoded = true;
+      if (song.suffix) item.originalSuffix = song.suffix;
+      if (song.bitRate) item.originalBitrateKbps = song.bitRate;
     } else {
       if (song.bitRate) item.bitrateKbps = song.bitRate;
       item.transcoded = false;

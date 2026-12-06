@@ -161,6 +161,11 @@ data class TrackItem(
     val suffix: String? = null,
     val bitrateKbps: Int? = null,
     val transcoded: Boolean? = null,
+    /** The file's own format/quality when [transcoded] (Info tab "Quality"). */
+    val originalSuffix: String? = null,
+    val originalBitrateKbps: Int? = null,
+    val sampleRate: Int? = null,
+    val bitDepth: Int? = null,
     val replayGainTrack: Double? = null,
     val replayGainAlbum: Double? = null,
     val starred: Boolean? = null,
@@ -183,6 +188,10 @@ data class TrackItem(
         if (suffix != null) put("suffix", suffix)
         if (bitrateKbps != null) put("bitrateKbps", bitrateKbps)
         if (transcoded != null) put("transcoded", transcoded)
+        if (originalSuffix != null) put("originalSuffix", originalSuffix)
+        if (originalBitrateKbps != null) put("originalBitrateKbps", originalBitrateKbps)
+        if (sampleRate != null) put("sampleRate", sampleRate)
+        if (bitDepth != null) put("bitDepth", bitDepth)
         if (replayGainTrack != null) put("replayGainTrack", replayGainTrack)
         if (replayGainAlbum != null) put("replayGainAlbum", replayGainAlbum)
         if (starred != null) put("starred", starred)
@@ -225,6 +234,10 @@ data class TrackItem(
                 suffix = obj.optString("suffix", "").takeIf { it.isNotBlank() },
                 bitrateKbps = bitrate,
                 transcoded = transcoded,
+                originalSuffix = obj.optString("originalSuffix", "").takeIf { it.isNotBlank() },
+                originalBitrateKbps = obj.optInt("originalBitrateKbps", 0).takeIf { it > 0 },
+                sampleRate = obj.optInt("sampleRate", 0).takeIf { it > 0 },
+                bitDepth = obj.optInt("bitDepth", 0).takeIf { it > 0 },
                 replayGainTrack = gainTrack,
                 replayGainAlbum = gainAlbum,
                 starred = starred,

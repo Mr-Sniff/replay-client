@@ -171,6 +171,10 @@ export interface TrackItem {
   suffix?: string;            // original file extension, e.g. "flac"
   bitrateKbps?: number;       // original bit rate, or the requested transcode bit rate
   transcoded?: boolean;       // this stream URL asks Navidrome for a transcode
+  originalSuffix?: string;    // the file's own format when transcoded
+  originalBitrateKbps?: number;
+  sampleRate?: number;        // Hz, OpenSubsonic samplingRate
+  bitDepth?: number;          // OpenSubsonic bitDepth
   replayGainTrack?: number;   // dB, from OpenSubsonic replayGain.trackGain
   replayGainAlbum?: number;   // dB, from OpenSubsonic replayGain.albumGain
   starred?: boolean;

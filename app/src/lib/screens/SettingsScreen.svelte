@@ -275,7 +275,8 @@
           min="0"
           max="65535"
           step="1"
-          value={settings.s.castRelayPort}
+          value={settings.s.castRelayPort || ''}
+          placeholder="45000"
           onchange={(e) => setCastRelayPort(e.currentTarget.value)}
         />
       </div>

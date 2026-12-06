@@ -140,6 +140,41 @@
   const current = $derived(player.state.current);
   const openPlay = $derived(player.currentPlay && player.currentPlay.end === null ? player.currentPlay : null);
   const duration = $derived(player.state.durationMs || current?.durationMs || 0);
+
+  /** "FLAC · 24-bit / 96 kHz · 2,304 kbps", plus where it is converted or played from. */
+  const quality = $derived.by((): { main: string; note: string } => {
+    const track = current;
+    if (!track) return { main: '—', note: '' };
+    const fromFile = player.state.fromDownload;
+    const transcoded = Boolean(track.transcoded) && !fromFile;
+    const fileSuffix = (track.transcoded ? track.originalSuffix : track.suffix) ?? track.suffix;
+    const fileKbps = track.transcoded ? track.originalBitrateKbps : track.bitrateKbps;
+    const describe = (suffix?: string, kbps?: number, detail = true): string => {
+      const parts: string[] = [];
+      if (suffix) parts.push(suffix.toUpperCase());
+      if (detail && track.bitDepth && track.sampleRate) {
+        parts.push(`${track.bitDepth}-bit / ${+(track.sampleRate / 1000).toFixed(1)} kHz`);
+      } else if (detail && track.sampleRate) {
+        parts.push(`${+(track.sampleRate / 1000).toFixed(1)} kHz`);
+      }
+      if (kbps) parts.push(`${kbps.toLocaleString()} kbps`);
+      return parts.join(' · ') || 'Unknown';
+    };
+    const cast = player.state.cast;
+    if (cast?.active && cast.type === 'chromecast' && (fileSuffix ?? '').toLowerCase() !== 'mp3') {
+      return { main: 'MP3 · 320 kbps', note: `Converted for ${cast.deviceName}` };
+    }
+    if (transcoded) {
+      return {
+        main: describe(track.suffix, track.bitrateKbps, false),
+        note: `Converted by the server from ${describe(fileSuffix, fileKbps)}`,
+      };
+    }
+    return {
+      main: describe(fileSuffix, fileKbps),
+      note: fromFile ? 'Downloaded file' : cast?.active ? `Original file on ${cast.deviceName}` : 'Original file, streaming',
+    };
+  });
   const position = $derived(player.state.positionMs);
   const sleep = $derived(
     player.state.sleep ?? { endsAtMs: null, finishSong: false, waitingForSongEnd: false },
@@ -1137,7 +1172,11 @@
                 <dl class="fields">
                   <div><dt>Album</dt><dd>{current.album || '—'}</dd></div>
                   <div><dt>Year</dt><dd>{album?.year ?? '—'}</dd></div>
-                  <div><dt>Format</dt><dd>{current.suffix ? current.suffix.toUpperCase() : '—'} · {clock(duration)}</dd></div>
+                  <div class="field-wide">
+                    <dt>Quality</dt>
+                    <dd>{quality.main}{#if quality.note}<span class="field-note">{quality.note}</span>{/if}</dd>
+                  </div>
+                  <div><dt>Length</dt><dd>{clock(duration)}</dd></div>
                   <div>
                     <dt>Your plays</dt>
                     <dd>{albumPlays.length} album {albumPlays.length === 1 ? 'play' : 'plays'} · {trackPlays.length} on this track</dd>
