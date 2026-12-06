@@ -12,6 +12,7 @@
 import { fallbackPalette, type Palette } from '../color';
 import { loadCover } from '../images';
 import { energy } from '../energy';
+import { isDesktop } from '../desktop';
 
 /** How the dots treat the OS reduced-motion preference. */
 export type DotMotion = 'system' | 'always' | 'off';
@@ -653,13 +654,14 @@ export class DotMatrix {
     // Paused and settled: draw one still frame, then stop the loop until something changes.
     // The slow idle swell isn't worth a CPU wake-up every frame (battery report: most CPU went to
     // the open-but-idle app).
-    if (settled && this.parkedFrameDrawn) return;
+    // The desktop is plugged in: it keeps the slow idle swell at ~10 fps instead of parking.
+    if (settled && this.parkedFrameDrawn && !isDesktop) return;
     const since = ts - this.lastFrame;
-    if (since >= 30) {
+    if (since >= (settled && isDesktop ? 100 : 30)) {
       const delta = this.lastFrame ? Math.min(since, 100) : 33;
       this.lastFrame = since > 100 ? ts : this.lastFrame + 33.33 * Math.max(1, Math.floor(since / 33.33));
       this.draw(ts, delta);
-      if (settled) {
+      if (settled && !isDesktop) {
         this.parkedFrameDrawn = true;
         return;
       }

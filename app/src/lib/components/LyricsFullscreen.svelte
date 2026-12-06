@@ -30,6 +30,8 @@
   interface TimedWord {
     text: string;
     at: number;
+    /** When the word stops being sung (Replay word sync); absent for estimated timings. */
+    end?: number;
   }
   interface TimedLine {
     index: number;
@@ -87,7 +89,11 @@
           index,
           start,
           text,
-          words: line.words.map((word) => ({ text: word.text, at: word.start + offset })),
+          words: line.words.map((word) => ({
+            text: word.text,
+            at: word.start + offset,
+            end: word.end === undefined ? undefined : word.end + offset,
+          })),
         });
         return;
       }
@@ -779,6 +785,80 @@
     };
   });
 
+  /** Moment a line's last word is done; lines without real word times hold for ~3 s. */
+  function lineEnd(line: TimedLine): number {
+    if (!lyrics?.line[line.index]?.words?.length) return line.start + 3000;
+    const last = line.words[line.words.length - 1];
+    if (!last) return line.start + 3000;
+    return last.end ?? last.at + 350;
+  }
+
+  interface InterludeFrame {
+    /** 0..1 through the whole wait, drives the dot fill. */
+    progress: number;
+    /** False in the last 0.35 s before the next line, so it can pop in cleanly. */
+    visible: boolean;
+    /** The final swell/fade just before the next line starts. */
+    ending: boolean;
+  }
+
+  /** Dot `index` is fully lit once `progress` passes (index + 1) / 3. */
+  function dotFill(progress: number, index: number): number {
+    return Math.min(1, Math.max(0, progress * 3 - index));
+  }
+
+  /**
+   * A wait with nothing to sing: the intro before the first line, a blank/instrumental line, or
+   * the tail of a sung line. Only waits of at least 4 s qualify, so short gaps keep their line.
+   * The frame lives until the next line actually starts; the dots hide slightly earlier.
+   */
+  const interlude = $derived.by<InterludeFrame | null>(() => {
+    if (!styleActive || timed.length === 0) return null;
+    const t = posMs;
+    let idx = -1;
+    for (let i = 0; i < timed.length; i += 1) {
+      if (timed[i].start <= t) idx = i;
+    }
+    // Blank/instrumental marks do not end the wait: look for the next line with words.
+    let nextStart = Infinity;
+    for (let i = idx + 1; i < timed.length; i += 1) {
+      if (meaningful(timed[i].text)) {
+        nextStart = timed[i].start;
+        break;
+      }
+    }
+
+    const current = idx >= 0 ? timed[idx] : null;
+    let pauseStart: number;
+    let showFrom: number;
+    if (!current) {
+      // Intro: count down from the top of the track to the first sung line.
+      pauseStart = 0;
+      showFrom = 0;
+    } else if (!meaningful(current.text)) {
+      // Blank line: the wait began when the last sung line finished, so a run of blank marks
+      // keeps one continuous countdown instead of restarting on every line.
+      let previous = idx - 1;
+      while (previous >= 0 && !meaningful(timed[previous].text)) previous -= 1;
+      pauseStart = previous >= 0 ? lineEnd(timed[previous]) : 0;
+      showFrom = current.start;
+    } else {
+      // Sung line: let its last word finish, then a short beat before the dots take over.
+      pauseStart = lineEnd(current);
+      showFrom = pauseStart + 1500;
+    }
+
+    const length = nextStart === Infinity ? 12000 : nextStart - pauseStart;
+    if (length < 4000 || t < showFrom) return null;
+    if (nextStart !== Infinity && t >= nextStart) return null;
+
+    return {
+      progress: Math.min(1, Math.max(0, (t - pauseStart) / length)),
+      visible: nextStart === Infinity || nextStart - t >= 350,
+      ending: nextStart !== Infinity && nextStart - t <= 600,
+    };
+  });
+
   function isShortLine(text: string): boolean {
     const value = text.trim();
     if (value.length > 14) return false;
@@ -1069,7 +1149,7 @@
   {#if !lyrics?.synced}
     {#if !loading}<p class="lyr-full-empty">No synced lyrics</p>{/if}
   {:else if poster}
-    <div class="lyr-poster" data-poster-line={poster.lineIndex}>
+    <div class="lyr-poster" class:faded={!!interlude} data-poster-line={poster.lineIndex}>
       {#if poster.ghost}
         {#key poster.ghost.key}
           <div
@@ -1107,9 +1187,9 @@
       {/if}
     </div>
   {:else if bold && boldActive}
-    <div class="lyr-bold" data-bold-line={bold.lineIndex}>
+    <div class="lyr-bold" class:faded={!!interlude} data-bold-line={bold.lineIndex}>
       {#if bold.gap}
-        <span class="lyr-bold-gap" aria-label="Instrumental">♪</span>
+        <span class="lyr-bold-gap" aria-label="Instrumental" aria-hidden={!!interlude}>♪</span>
       {:else}
         {#key bold.key}
           <div
@@ -1129,6 +1209,33 @@
       {/each}
     </div>
     {/key}
+  {/if}
+
+  {#if interlude && interlude.visible}
+    {@const frame = interlude}
+    <div
+      class="lyr-interlude"
+      class:still
+      class:ending={frame.ending}
+      data-interlude
+      role="img"
+      aria-label="Instrumental"
+    >
+      {#each [0, 1, 2] as dot (dot)}
+        {@const fill = dotFill(frame.progress, dot)}
+        <span
+          class="lyr-interlude-dot"
+          style:animation-delay={`${dot * -0.45}s`}
+          style:animation-duration={`${2.4 + dot * 0.12}s`}
+        >
+          <span
+            class="lyr-interlude-core"
+            style:opacity={(0.22 + fill * 0.78).toFixed(3)}
+            style:transform={`scale(${(0.68 + fill * 0.32).toFixed(3)})`}
+          ></span>
+        </span>
+      {/each}
+    </div>
   {/if}
 
   <div class="lyr-full-ctl" class:show={controls}>
@@ -1311,6 +1418,74 @@
   @media (prefers-reduced-motion: reduce) {
     .lyr-bold-line.pop {
       animation: none;
+    }
+  }
+
+  /* Interlude: three breathing dots count down long instrumental waits in Poster and Bold. */
+  .lyr-poster.faded,
+  .lyr-bold.faded {
+    opacity: 0;
+    transition: opacity 400ms ease;
+  }
+  .lyr-interlude {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1.6vmin;
+    pointer-events: none;
+    color: var(--lyr-ink);
+  }
+  .lyr-interlude-dot {
+    display: block;
+    width: 2.2vmin;
+    height: 2.2vmin;
+    animation: lyr-interlude-breathe 2.4s ease-in-out infinite;
+    will-change: opacity, transform;
+  }
+  .lyr-interlude-core {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: currentColor;
+    transform-origin: center;
+    transition: opacity 220ms linear, transform 220ms ease;
+  }
+  @keyframes lyr-interlude-breathe {
+    0%, 100% { opacity: .72; transform: scale(.92); }
+    50% { opacity: 1; transform: scale(1.06); }
+  }
+  .lyr-interlude.ending {
+    animation: lyr-interlude-out 600ms ease-out forwards;
+  }
+  @keyframes lyr-interlude-out {
+    from { opacity: 1; transform: scale(1); }
+    to { opacity: 0; transform: scale(1.14); }
+  }
+  /* Reduced motion: only the progress fill, no pulse or swell. */
+  .lyr-interlude.still .lyr-interlude-dot {
+    animation: none;
+  }
+  .lyr-interlude.still.ending {
+    animation: lyr-interlude-out-still 600ms ease-out forwards;
+  }
+  @keyframes lyr-interlude-out-still {
+    from { opacity: 1; }
+    to { opacity: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lyr-poster.faded,
+    .lyr-bold.faded {
+      transition: none;
+    }
+    .lyr-interlude-dot {
+      animation: none;
+    }
+    .lyr-interlude.ending {
+      animation: lyr-interlude-out-still 600ms ease-out forwards;
     }
   }
 
