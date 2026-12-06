@@ -56,8 +56,11 @@ const SUFFIX_BY_MIME = {
 
 const IMAGE_RE = /^image\//i;
 
-/** Suffixes every Chromecast default receiver can decode. */
-const CAST_SUFFIXES = new Set(['mp3', 'flac', 'ogg', 'oga', 'opus', 'm4a', 'mp4', 'aac', 'alac', 'wav', 'wave']);
+/**
+ * Sent to Chromecast/Google TV as-is: MP3 only. TVs with Cast built in often can't decode FLAC
+ * (hi-res especially) or ALAC, so everything else is transcoded to MP3 320 by the server.
+ */
+const CAST_SUFFIXES = new Set(['mp3']);
 
 function castTarget() {
   return {

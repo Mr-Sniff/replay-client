@@ -59,12 +59,16 @@ data class RelayTarget(
     }
 
     companion object {
-        /** The default media receiver's codec set. */
+        /**
+         * Chromecast/Google TV: MP3 only. Real Chromecasts decode FLAC/Opus/AAC, but TVs with Cast
+         * built in often don't (hi-res FLAC and ALAC fail with a black screen), so everything else
+         * is transcoded to MP3 320 by the server.
+         */
         val CAST = RelayTarget(
-            supportsFlac = true,
-            supportsOgg = true,
-            supportsMp4 = true,
-            supportsWav = true,
+            supportsFlac = false,
+            supportsOgg = false,
+            supportsMp4 = false,
+            supportsWav = false,
             supportsMp3 = true,
         )
 
