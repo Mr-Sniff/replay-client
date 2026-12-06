@@ -3,6 +3,7 @@
   import { friendlyError } from '../api/subsonic';
   import { firewallPrompt } from '../stores/firewall-prompt.svelte';
   import { toast } from '../stores/toast.svelte';
+  import { ui } from '../stores/ui.svelte';
   import Sheet from './Sheet.svelte';
 
   let busy = $state(false);
@@ -49,6 +50,12 @@
   function dismiss(): void {
     if (!busy) firewallPrompt.close();
   }
+
+  function openRelaySettings(): void {
+    if (busy) return;
+    firewallPrompt.close();
+    ui.openSettings('desktop');
+  }
 </script>
 
 <Sheet open={Boolean(notice)} title="Allow casting?" onclose={dismiss}>
@@ -63,6 +70,9 @@
       Allow adds one rule for this port and computer only. Your system will ask for your password.
     </p>
     <div class="actions">
+      <button class="text-btn firewall-settings" onclick={openRelaySettings} disabled={busy}>
+        Relay port
+      </button>
       <button class="btn ghost" onclick={dismiss} disabled={busy}>Not now</button>
       <button class="btn" onclick={() => void allow()} disabled={busy}>
         {#if busy}<span class="spinner small"></span>{/if}
@@ -98,8 +108,12 @@
   .actions {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: 8px;
     margin-top: 8px;
+  }
+  .firewall-settings {
+    margin-right: auto;
   }
   .spinner.small {
     width: 16px;

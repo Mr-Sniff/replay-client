@@ -84,6 +84,61 @@ page.on('dialog', (dialog) => void dialog.accept());
 
 const tab = (name) => `nav.tabbar .tab:has-text("${name}")`;
 const segment = (name) => `.seg .segbtn:has-text("${name}")`;
+
+const SETTINGS_SECTIONS = [
+  'Account',
+  'Playback',
+  'Desktop',
+  'Lyrics',
+  'Downloads',
+  'Replay & tracking',
+  'App updates',
+];
+
+/** Back out of a Settings sub-page to the main menu (the dock comes back there). */
+async function settingsBackToMenu() {
+  await settle(300); // let the screen transition finish so only one screen is mounted
+  if (await page.locator('.settings-menu').first().isVisible().catch(() => false)) return;
+  await page.click('main.screen.active button[aria-label="Back"]');
+  await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
+  await settle(250);
+}
+
+/** Open the main Settings page, then the named section row. */
+async function openSettingsSection(name) {
+  await settle(300); // let the screen transition finish so only one screen is mounted
+  const menu = page.locator('.settings-menu').first();
+  if (!(await menu.isVisible().catch(() => false))) {
+    const title = ((await page
+      .locator('main.screen.active .nav-title')
+      .first()
+      .textContent()
+      .catch(() => '')) ?? '').trim();
+    if (SETTINGS_SECTIONS.includes(title)) {
+      await page.click('main.screen.active button[aria-label="Back"]');
+      await settle(300);
+    }
+  }
+  if (!(await menu.isVisible().catch(() => false))) {
+    if (await page.locator('nav.desktop-sidebar').isVisible().catch(() => false)) {
+      await page.click('nav.desktop-sidebar .side-item:has-text("Settings")');
+    } else {
+      // Leave any detail page until the tab bar is reachable, then use Home's gear.
+      for (let i = 0; i < 4 && !(await page.locator('nav.tabbar').isVisible().catch(() => false)); i++) {
+        await page.keyboard.press('Escape').catch(() => undefined);
+        await page.click('main.screen.active button[aria-label="Back"]').catch(() => undefined);
+        await settle(300);
+      }
+      await page.click(tab('Home'));
+      await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
+      await page.click('button[aria-label="Settings"]');
+    }
+    await menu.waitFor({ state: 'visible', timeout: 10000 });
+  }
+  await page.locator('.settings-menu button', { hasText: name }).first().click();
+  await page.locator('main.screen.active .settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  await settle(250);
+}
 // The current title layer: during a track change the leaving title is still in the DOM first.
 const npTitle = async () => {
   const current = page.locator('.np-meta-current .np-title');
@@ -1183,11 +1238,14 @@ try {
   /* ---------------- settings ---------------- */
   await check('settings opens from the gear', async () => {
     await page.click('button[aria-label="Settings"]');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
+    await settle(400); // the previous screen may still be leaving
+    assertIncludes(await page.locator('.settings-menu').first().locator('xpath=ancestor::main[1]').locator('.h1').first().textContent(), 'Tune it');
   });
 
   /* ---------------- Replay upload ---------------- */
   await check('replay receives a v2 record after a skip', async () => {
+    await openSettingsSection('Replay & tracking');
     // Configure the Replay server and device token.
     await page.fill('#replay-server', SERVER);
     await page.locator('#replay-server').blur();
@@ -1196,7 +1254,8 @@ try {
     await settle(500);
 
     // Play a track, then skip to close its record.
-    await page.click('button[aria-label="Back"]');
+    await settingsBackToMenu();
+    await page.click('main.screen.active button[aria-label="Back"]');
     await settle(300);
     await page.click(tab('Library'));
     await page.click(segment('Tracks'));
@@ -1213,7 +1272,8 @@ try {
     // Back in Settings, sync and wait until nothing is left waiting.
     await page.click(tab('Home'));
     await page.click('button[aria-label="Settings"]');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
+    await openSettingsSection('Replay & tracking');
     await page.waitForFunction(
       () => {
         const button = document.querySelector('button.replay-sync');
@@ -1255,7 +1315,8 @@ try {
     await settle(400);
 
     // Make one more closed record while the token is wrong.
-    await page.click('button[aria-label="Back"]');
+    await settingsBackToMenu();
+    await page.click('main.screen.active button[aria-label="Back"]');
     await settle(300);
     await page.click(tab('Library'));
     await page.click(segment('Tracks'));
@@ -1271,7 +1332,8 @@ try {
 
     await page.click(tab('Home'));
     await page.click('button[aria-label="Settings"]');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
+    await openSettingsSection('Replay & tracking');
     await page.waitForFunction(
       () => {
         const button = document.querySelector('button.replay-sync');
@@ -1306,6 +1368,7 @@ try {
       null,
       { timeout: 15000 },
     );
+    await settingsBackToMenu();
   });
 
   /* ---------------- casting ---------------- */
@@ -1341,7 +1404,7 @@ try {
     await page.click(tab('Home'));
     await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
     await page.click('button[aria-label="Settings"]');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
   });
 
   /* ---------------- handoff / remote control ---------------- */
@@ -1398,7 +1461,7 @@ try {
     await page.click(tab('Home'));
     await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
     await page.click('button[aria-label="Settings"]');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
   });
 
   await check('request word sync from the song menu reaches Done in Settings', async () => {
@@ -1430,10 +1493,11 @@ try {
     await panel.locator('.menu-actions button:has-text("Request word sync")').click();
     await panel.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
 
-    // The request lives in Settings → Word sync, which refreshes every 5 s.
+    // The request lives in Settings → Lyrics → Word sync, which refreshes every 5 s.
     await page.click(tab('Home'));
     await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
     await page.click('button[aria-label="Settings"]');
+    await openSettingsSection('Lyrics');
     const card = page.locator('.word-sync-card');
     await card.waitFor({ state: 'visible', timeout: 10000 });
     await page
@@ -1450,6 +1514,7 @@ try {
       { timeout: 20000 },
     );
     // Stay on Settings: the next check starts here.
+    await settingsBackToMenu();
   });
 
   await check('album menu requests word sync for the whole album', async () => {
@@ -1472,7 +1537,7 @@ try {
     await page.click(tab('Home'));
     await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
     await page.click('button[aria-label="Settings"]');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
   });
 
   await check('devices sheet lists another session', async () => {
@@ -1583,7 +1648,7 @@ try {
     await page.click(tab('Home'));
     await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
     await page.click('button[aria-label="Settings"]');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
   });
 
   /* ---------------- stats ---------------- */
@@ -1666,7 +1731,8 @@ try {
   // Back to Settings for the download-manager checks below.
   await page.click(tab('Home'));
   await page.click('button[aria-label="Settings"]');
-  await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
+  await openSettingsSection('Downloads');
 
   /* ---------------- download manager ---------------- */
   await check('download manager opens with a storage summary', async () => {
@@ -1679,6 +1745,7 @@ try {
     assertIncludes(count, 'song', `song count label: "${count}"`);
     await page.click('button[aria-label="Back"]');
     await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await settingsBackToMenu();
   });
 
   await check('downloading an album lists it with a size', async () => {
@@ -1700,7 +1767,7 @@ try {
     await page.click(tab('Home'));
     await settle(300);
     await page.click('button[aria-label="Settings"]');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await openSettingsSection('Downloads');
     await page.click('button[aria-label="Manage downloads"]');
     await page.locator('.dl-summary').waitFor({ state: 'visible', timeout: 10000 });
     await page.click(segment('Albums'));
@@ -1785,9 +1852,11 @@ try {
     });
     await page.click('button[aria-label="Back"]');
     await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await settingsBackToMenu();
   });
 
   await check('settings toggles and selects', async () => {
+    await openSettingsSection('Replay & tracking');
     const scrobble = page.locator('button[aria-label="Send Navidrome scrobbles"]');
     const before = await scrobble.getAttribute('aria-checked');
     await scrobble.click();
@@ -1795,29 +1864,33 @@ try {
     assert((await scrobble.getAttribute('aria-checked')) !== before, 'scrobble switch did not change');
     await scrobble.click();
 
+    await page.fill('#scrobble-percent', '42');
+    await page.locator('#scrobble-percent').blur();
+    await page.fill('#scrobble-max', '180');
+    await page.locator('#scrobble-max').blur();
+
+    await openSettingsSection('Downloads');
     const wifi = page.locator('button[aria-label="Download on Wi-Fi only"]');
     const wifiBefore = await wifi.getAttribute('aria-checked');
     await wifi.click();
     await settle(250);
     assert((await wifi.getAttribute('aria-checked')) !== wifiBefore, 'wifi switch did not change');
     await wifi.click();
+    await page.selectOption('#storage-limit', String(1024 ** 3));
 
+    await openSettingsSection('Playback');
     await page.selectOption('#rg', 'album');
     await settle(300);
     await page.selectOption('#wifi-format', 'mp3-192');
     await page.selectOption('#mobile-format', 'opus-96');
-    await page.selectOption('#storage-limit', String(1024 ** 3));
     await page.fill('#preamp', '-3');
     await page.locator('#preamp').blur();
-    await page.fill('#scrobble-percent', '42');
-    await page.locator('#scrobble-percent').blur();
-    await page.fill('#scrobble-max', '180');
-    await page.locator('#scrobble-max').blur();
     await settle(400);
   });
 
   await check('app updates card shows version and checks', async () => {
     // The web fallback never offers an update, but the card and the Check button must work.
+    await openSettingsSection('App updates');
     const card = page.locator('.settings-card').filter({ hasText: 'App updates' }).first();
     await card.waitFor({ state: 'visible', timeout: 10000 });
     const version = ((await card.locator('.app-update-version').textContent()) ?? '').trim();
@@ -1830,6 +1903,7 @@ try {
   });
 
   await check('device name saves', async () => {
+    await openSettingsSection('Account');
     await page.fill('#device-name', 'QA phone');
     await page.locator('#device-name').blur();
     await settle(400);
@@ -1837,12 +1911,14 @@ try {
   });
 
   await check('pending scrobbles check', async () => {
+    await openSettingsSection('Replay & tracking');
     await page.getByRole('button', { name: 'Check', exact: true }).click();
     await settle(400);
   });
 
   await check('diagnostics screen shows captured events', async () => {
-    await page.click('button:has-text("Open diagnostics")');
+    await settingsBackToMenu();
+    await page.click('button[aria-label="Open diagnostics"]');
     await page.locator('.diag-list, .empty').first().waitFor({ state: 'visible', timeout: 10000 });
     await page.click('button[aria-label="Refresh diagnostics"]');
     await settle(600);
@@ -1884,8 +1960,10 @@ try {
 
   await page.click('button[aria-label="Back"]');
   await settle(300);
+  await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
 
   await check('logout', async () => {
+    await openSettingsSection('Account');
     await page.click('button:has-text("Log out")');
     await page.locator('.login-form').waitFor({ state: 'visible', timeout: 10000 });
   });
@@ -1896,10 +1974,10 @@ try {
     await page.fill('input[autocomplete="current-password"]', 'hunter2');
     await page.click('button[type="submit"]');
     await page.locator('.settings-card, .home-hero').first().waitFor({ state: 'visible', timeout: 15000 });
-    // Logout keeps the route it was on; getting back to Home must still work.
+    // Logout keeps the route it was on (Settings → Account); getting back to Home must still work.
+    await settingsBackToMenu();
     await page.click('button[aria-label="Back"]');
     await settle(400);
-    await page.click(tab('Home'));
     await page.locator('.home-hero').waitFor({ state: 'visible', timeout: 10000 });
     await page.locator('.cont').waitFor({ state: 'visible', timeout: 10000 });
   });
@@ -1908,7 +1986,7 @@ try {
   try {
     await page.click(tab('Home'));
     await page.click('button[aria-label="Settings"]');
-    await page.click('button:has-text("Open diagnostics")');
+    await page.click('button[aria-label="Open diagnostics"]');
     await page.click('button[aria-label="Refresh diagnostics"]');
     await settle(600);
     const lines = await page.locator('.diag-line').allTextContents();
@@ -2296,7 +2374,8 @@ try {
 
   await check('desktop layout: docked panel replaces the player bar', async () => {
     await page.click('nav.desktop-sidebar .side-item:has-text("Settings")');
-    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.locator('.settings-menu').first().waitFor({ state: 'visible', timeout: 10000 });
+    await openSettingsSection('Desktop');
     await page.selectOption('#desktop-layout', 'docked');
     await settle(300);
 

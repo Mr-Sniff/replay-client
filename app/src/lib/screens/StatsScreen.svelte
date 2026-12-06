@@ -193,7 +193,7 @@
         <Icon name="expand" size={15} /> Open in Replay
       </a>
     {:else}
-      <button class="text-btn accent st-open" onclick={() => ui.openSettings()}>
+      <button class="text-btn accent st-open" onclick={() => ui.openSettings('tracking')}>
         <Icon name="settings" size={15} /> Set up Replay for the full site
       </button>
     {/if}

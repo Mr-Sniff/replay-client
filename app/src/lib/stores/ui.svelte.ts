@@ -8,14 +8,30 @@
 
 export type Tab = 'home' | 'search' | 'library' | 'activity';
 
+export const SETTINGS_SECTIONS = [
+  'account',
+  'playback',
+  'desktop',
+  'lyrics',
+  'downloads',
+  'tracking',
+  'updates',
+] as const;
+
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
 export type Route =
   | { kind: 'tab'; tab: Tab }
   | { kind: 'artist'; id: string }
   | { kind: 'album'; id: string }
   | { kind: 'playlist'; id: string }
-  | { kind: 'settings' }
+  | { kind: 'settings'; section?: SettingsSection }
   | { kind: 'diagnostics' }
   | { kind: 'downloads' };
+
+function isSettingsSection(value: string): value is SettingsSection {
+  return (SETTINGS_SECTIONS as readonly string[]).includes(value);
+}
 
 export type LibrarySegment = 'playlists' | 'albums' | 'artists' | 'tracks';
 export type NowTab = 'info' | 'playback' | 'lyrics' | 'queue';
@@ -34,7 +50,7 @@ export function hrefFor(route: Route): string {
     case 'playlist':
       return `#/playlist/${encodeURIComponent(route.id)}`;
     case 'settings':
-      return '#/settings';
+      return route.section ? `#/settings/${route.section}` : '#/settings';
     case 'diagnostics':
       return '#/diagnostics';
     case 'downloads':
@@ -62,7 +78,7 @@ function parseHash(hash: string): Route {
       if (id) return { kind: 'playlist', id };
       break;
     case 'settings':
-      return { kind: 'settings' };
+      return id && isSettingsSection(id) ? { kind: 'settings', section: id } : { kind: 'settings' };
     case 'diagnostics':
       return { kind: 'diagnostics' };
     case 'downloads':
@@ -76,6 +92,7 @@ function parseHash(hash: string): Route {
 function sameRoute(a: Route, b: Route): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === 'tab' && b.kind === 'tab') return a.tab === b.tab;
+  if (a.kind === 'settings' && b.kind === 'settings') return a.section === b.section;
   if ('id' in a && 'id' in b) return a.id === b.id;
   return true;
 }
@@ -86,7 +103,9 @@ function plainRoute(route: Route): Route {
     route.kind === 'tab'
       ? { kind: 'tab', tab: route.tab }
       : route.kind === 'settings'
-        ? { kind: 'settings' }
+        ? route.section
+          ? { kind: 'settings', section: route.section }
+          : { kind: 'settings' }
         : route.kind === 'diagnostics'
           ? { kind: 'diagnostics' }
           : route.kind === 'downloads'
@@ -154,6 +173,7 @@ class UiStore {
     if (route.kind === 'album' || route.kind === 'artist' || route.kind === 'playlist') {
       return `${route.kind}:${route.id}`;
     }
+    if (route.kind === 'settings') return `settings:${route.section ?? 'main'}`;
     return route.kind;
   }
 
@@ -269,8 +289,26 @@ class UiStore {
     if (id) this.navigate({ kind: 'playlist', id });
   }
 
-  openSettings(): void {
-    this.navigate({ kind: 'settings' });
+  /**
+   * Open Settings. A section keeps the main page underneath it in history, so Back (on-screen,
+   * browser, Android, desktop) always lands on the menu first, even when linked from elsewhere.
+   */
+  openSettings(section?: SettingsSection): void {
+    if (section && this.route.kind !== 'settings') {
+      this.navigate({ kind: 'settings' });
+      this.navigate({ kind: 'settings', section });
+      return;
+    }
+    this.navigate(section ? { kind: 'settings', section } : { kind: 'settings' });
+  }
+
+  /** Back from a Settings sub-page: to the menu, and to the previous screen from the menu. */
+  backFromSettings(): void {
+    if (this.route.kind === 'settings' && this.route.section && this.depth === 0) {
+      this.navigate({ kind: 'settings' }, true);
+      return;
+    }
+    this.back();
   }
 
   openDiagnostics(): void {
