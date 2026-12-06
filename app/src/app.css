@@ -4215,3 +4215,7 @@ body.is-desktop .toast-stack {
     animation: none !important;
   }
 }
+
+/* Poster + Replay word sync: the whole line is up, words fill in as they are sung. */
+.lyr-poster-word { opacity: .28; transition: opacity 90ms linear; }
+.lyr-poster-word.sung { opacity: 1; }

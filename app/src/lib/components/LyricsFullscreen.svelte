@@ -79,6 +79,16 @@
       }
       const windowMs = next !== undefined && next > start ? next - start : 4000;
       const text = line.value.trim();
+      // Replay word sync: real per-word times from the server.
+      if (line.words?.length) {
+        lines.push({
+          index,
+          start,
+          text,
+          words: line.words.map((word) => ({ text: word.text, at: word.start + offset })),
+        });
+        return;
+      }
       const parts = text ? text.split(/\s+/) : [];
       const weights = parts.map((word) => word.length + 2);
       const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
@@ -117,6 +127,8 @@
   });
 
   interface PosterFrame {
+    /** Per-word sung state when the line has real word times (Replay word sync). */
+    words?: { text: string; sung: boolean }[] | null;
     text: string;
     lineIndex: number;
     textIndex: number;
@@ -156,7 +168,10 @@
     }
     const line = timed[idx];
     const gap = !meaningful(line.text);
+    // With real word times the whole line stays up and each word fills in as it is sung.
+    const wordTimed = !gap && !!lyrics?.line[line.index]?.words?.length;
     return {
+      words: wordTimed ? line.words.map((word) => ({ text: word.text, sung: t >= word.at })) : null,
       text: gap ? '' : line.text,
       lineIndex: line.index,
       textIndex,
@@ -457,7 +472,7 @@
               class:lyr-poster-short={isShortLine(poster.text)}
               class:pop={!still}
               style:font-size={posterSize > 0 ? `${posterSize}px` : undefined}
-            >{poster.text}</div>
+            >{#if poster.words}{#each poster.words as word, w (w)}<span class="lyr-poster-word" class:sung={word.sung}>{word.text}</span>{#if w < poster.words.length - 1}{' '}{/if}{/each}{:else}{poster.text}{/if}</div>
           {/key}
         {/if}
       </div>
