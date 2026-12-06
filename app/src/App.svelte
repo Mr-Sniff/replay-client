@@ -242,6 +242,7 @@
     class="app-shell"
     class:desktop={isDesktop}
     class:sidebar-collapsed={isDesktop && ui.sidebarCollapsed}
+    class:layout-docked={isDesktop && settings.s.desktopLayout === 'docked'}
   >
     {#if isDesktop}
       <DesktopSidebar />
@@ -280,7 +281,15 @@
     {/key}
 
     {#if isDesktop}
-      <DesktopPlayerBar />
+      {#if settings.s.desktopLayout === 'docked'}
+        {#if !ui.nowOpen}
+          <div class="docked-host">
+            <NowPlayingScreen docked />
+          </div>
+        {/if}
+      {:else}
+        <DesktopPlayerBar />
+      {/if}
     {:else if ui.showDock}
       <div class="dock">
         <MiniBar />

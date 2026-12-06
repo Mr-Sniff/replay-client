@@ -2138,6 +2138,63 @@ try {
     assert(await page.locator('.desktop-player').isVisible(), 'player bar disappeared after closing Now playing');
   });
 
+  await check('desktop layout: docked panel replaces the player bar', async () => {
+    await page.click('nav.desktop-sidebar .side-item:has-text("Settings")');
+    await page.locator('.settings-card').first().waitFor({ state: 'visible', timeout: 10000 });
+    await page.selectOption('#desktop-layout', 'docked');
+    await settle(300);
+
+    await page.locator('.docked-player').waitFor({ state: 'visible', timeout: 10000 });
+    assert((await page.locator('.desktop-player').count()) === 0, 'player bar is still mounted');
+    assert(await page.locator('.docked-player .np-controls').isVisible(), 'docked controls are not visible');
+    assert(await page.locator('.docked-player .np-details').isVisible(), 'docked details are not visible');
+    assert(
+      ((await page.locator('.docked-player .np-tab.on').textContent()) ?? '').trim() === 'Queue',
+      'docked panel did not open on Queue',
+    );
+
+    const play = page.locator('.docked-player .np-controls .playbtn');
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.docked-player .np-controls .playbtn')?.getAttribute('aria-label') ===
+        'Pause',
+      null,
+      { timeout: 10000 },
+    );
+    await play.click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.docked-player .np-controls .playbtn')?.getAttribute('aria-label') ===
+        'Play',
+      null,
+      { timeout: 5000 },
+    );
+    await play.click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('.docked-player .np-controls .playbtn')?.getAttribute('aria-label') ===
+        'Pause',
+      null,
+      { timeout: 5000 },
+    );
+
+    await page.click('.docked-player button[aria-label="Open Now playing"]');
+    await page.locator('.now-panel').first().waitFor({ state: 'visible', timeout: 10000 });
+    assert((await page.locator('.docked-player').count()) === 0, 'docked column stayed behind Now playing');
+    await page.keyboard.press('Escape');
+    await page.locator('.now-wrap').waitFor({ state: 'detached', timeout: 5000 });
+    await page.locator('.docked-player').waitFor({ state: 'visible', timeout: 10000 });
+
+    await page.selectOption('#desktop-layout', 'bar');
+    await settle(300);
+    await page.locator('.desktop-player').waitFor({ state: 'visible', timeout: 10000 });
+    assert((await page.locator('.docked-player').count()) === 0, 'docked column stayed after switching back');
+
+    // Back to the library so the checks that follow still have track rows to work with.
+    await page.click('nav.desktop-sidebar .side-item:has-text("Library")');
+    await page.locator('.track-hit').first().waitFor({ state: 'visible', timeout: 10000 });
+  });
+
   await check('desktop layout: casting shows Playing on and routes play/pause', async () => {
     await page.click('.desktop-player button[aria-label="Play on"]');
     const deviceRow = page.locator('.cast-row', { hasText: 'QA Living Room' });

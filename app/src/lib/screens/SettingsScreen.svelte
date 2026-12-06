@@ -250,6 +250,25 @@
     <section class="settings-card">
       <h2 class="h2">Desktop</h2>
       <div class="setting-row">
+        <label class="setting-name" for="desktop-layout">Layout</label>
+        <select
+          id="desktop-layout"
+          class="select"
+          value={settings.s.desktopLayout}
+          onchange={(e) =>
+            void settings.patch({
+              desktopLayout: e.currentTarget.value as 'bar' | 'docked',
+            })}
+        >
+          <option value="bar">Player bar</option>
+          <option value="docked">Docked panel</option>
+        </select>
+      </div>
+      <p class="setting-note">
+        The player bar sits under the library. The docked panel puts Now playing's details and
+        controls in a column on the right, with the library running to the bottom.
+      </p>
+      <div class="setting-row">
         <span class="setting-name">Close to tray</span>
         <button
           class="switch"

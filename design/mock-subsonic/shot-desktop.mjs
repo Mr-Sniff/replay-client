@@ -27,6 +27,11 @@ await page.fill('input[autocomplete="username"]', 'demo');
 await page.fill('input[autocomplete="current-password"]', 'x');
 await page.click('button[type="submit"]');
 await page.locator('.home-hero').waitFor({ timeout: 15000 });
+if (process.env.DOCKED) {
+  await page.click('nav.desktop-sidebar .side-item:has-text("Settings")');
+  await page.selectOption('#desktop-layout', 'docked');
+  await page.click('nav.desktop-sidebar .side-item:has-text("Home")');
+}
 const nav = async (label) => { await page.click(`nav.desktop-sidebar .side-item:has-text("${label}")`); await page.waitForTimeout(500); };
 const safe = async (name, fn) => { try { await fn(); await shot(name); } catch (e) { console.log('skip', name, e.message.split('\n')[0]); } };
 await safe('01-home', async () => {});

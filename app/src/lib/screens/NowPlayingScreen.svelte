@@ -36,6 +36,9 @@
     { id: 'queue', label: 'Queue' },
   ];
 
+  /** Desktop docked layout: render only the two right-side panels, in normal flow. */
+  let { docked = false }: { docked?: boolean } = $props();
+
   const SLEEP_PRESETS = [5, 15, 30, 45, 60];
   const SPEED_CHIPS = [0.75, 1, 1.25, 1.5, 2];
   /** Desktop accent plate width: 380 px panels plus 12 px margins on each side. */
@@ -53,7 +56,7 @@
   let panel = $state<HTMLDivElement | null>(null);
   let npBody = $state<HTMLDivElement | null>(null);
   let sheetOpen = $state(isDesktop);
-  let tab = $state<NowTab>('info');
+  let tab = $state<NowTab>(docked ? 'queue' : 'info');
   let lyricsFullscreen = $state(false);
   let heroWantsLevels = false;
 
@@ -253,7 +256,7 @@
   });
 
   onMount(() => {
-    levels.init();
+    if (!docked) levels.init();
     // The desktop player bar can request Lyrics or Queue before this overlay exists.
     const requested = ui.takeNowTab();
     if (requested) {
@@ -406,7 +409,7 @@
 
   // The Android back button collapses the expanded details panel before the screen closes.
   $effect(() => {
-    if (!sheetOpen) return;
+    if (docked || !sheetOpen) return;
     return registerBack(() => {
       setSheet(false);
       return true;
@@ -648,7 +651,7 @@
   }
 
   function escape(event: KeyboardEvent): void {
-    if (event.key !== 'Escape') return;
+    if (docked || event.key !== 'Escape') return;
     // The full-screen lyrics overlay listens for Escape itself and closes first.
     if (lyricsFullscreen) return;
     // On desktop the details panel is a permanent column, so Escape always leaves the view;
@@ -969,97 +972,7 @@
   {/if}
 {/snippet}
 
-<div class="now-wrap open">
-  <div class="now" role="dialog" aria-modal="true" aria-label="Now playing">
-    <canvas class="now-dots" bind:this={canvas} aria-hidden="true"></canvas>
-    {#if isDesktop}
-      <div class="now-plate" aria-hidden="true"></div>
-    {/if}
-    <div class="now-content">
-      <div class="now-head">
-        <button class="iconbtn soft" aria-label="Close now playing" onclick={close}>
-          <Icon name="chevronDown" size={22} />
-        </button>
-        <span class="now-eyebrow">Now playing</span>
-        {#if current}
-          <button
-            class="iconbtn soft"
-            aria-label="Devices"
-            title="Devices"
-            onclick={() => devicesSheet.show()}
-          >
-            <Icon name="devices" size={20} />
-          </button>
-          {#if player.state.castAvailable !== false}
-            <button
-              class="iconbtn soft"
-              class:on={cast?.active}
-              aria-label="Play on"
-              title={cast?.active ? `Playing on ${cast.deviceName}` : 'Play on'}
-              onclick={() => castSheet.show()}
-            >
-              <Icon name="cast" size={20} />
-            </button>
-          {/if}
-          <button
-            class="iconbtn soft"
-            aria-label="Song options"
-            onclick={(event) => {
-              if (!current) return;
-              const rect = event.currentTarget.getBoundingClientRect();
-              songMenu.open(songFromTrack(current), { x: rect.left, y: rect.bottom + 6 });
-            }}
-          >
-            <Icon name="more" size={20} />
-          </button>
-        {:else}
-          <span class="now-spacer"></span>
-        {/if}
-      </div>
-
-      {#if !current}
-        <div class="now-empty">
-          <p class="eyebrow">Nothing playing</p>
-          <h1 class="np-title">Silence.</h1>
-          <p class="np-artist">Pick an album and this screen fills itself.</p>
-          <button class="pill" onclick={close}>Go back</button>
-        </div>
-      {:else}
-        <div class="now-art" aria-hidden="true">
-          {#each artLayers as layer (layer.key)}
-            <div
-              class="art-layer"
-              class:art-leaving={layer.leaving}
-              class:anim-enter-next={layer.entering && !layer.leaving && layer.dir === 'next'}
-              class:anim-enter-prev={layer.entering && !layer.leaving && layer.dir === 'previous'}
-              class:anim-enter-fade={layer.entering && !layer.leaving && layer.dir === 'other'}
-              class:anim-leave-next={layer.leaving && layer.dir === 'next'}
-              class:anim-leave-prev={layer.leaving && layer.dir === 'previous'}
-              class:anim-leave-fade={layer.leaving && layer.dir === 'other'}
-            >
-              <Cover url={layer.url} alt="" className="art-fill" eager />
-            </div>
-          {/each}
-        </div>
-        {#if !isDesktop && cast?.active}
-          <div class="np-cast-bubble" class:hidden={sheetOpen}>{@render castBar()}</div>
-        {/if}
-        <div class="now-panel" class:sheet-open={sheetOpen} bind:this={panel}>
-          <button
-            class="np-handle"
-            aria-controls="np-sheet"
-            aria-expanded={sheetOpen}
-            aria-label={sheetOpen ? 'Collapse now playing details' : 'Expand now playing details'}
-            onpointerdown={handlePointerDown}
-            onkeydown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                setSheet(!sheetOpen);
-              }
-            }}
-          >
-            <span></span>
-          </button>
+{#snippet panels()}
           <div class="np-controls">
           <div class="np-headline">
             <span class="eyebrow np-track-line">
@@ -1445,16 +1358,169 @@
             </div>
           </div>
           </div>
+{/snippet}
+
+{#if docked}
+  <aside class="docked-player" aria-label="Player">
+    <div class="dock-head">
+      <button
+        class="dock-cover"
+        aria-label={current ? `Open now playing: ${current.title}` : 'Open now playing'}
+        title="Open now playing"
+        onclick={() => ui.openNowPlaying()}
+      >
+        {#if current}
+          <Cover url={coverUrl} alt="" className="dock-art" />
+        {:else}
+          <span class="dock-art dock-art-empty"><Icon name="disc" size={18} /></span>
+        {/if}
+      </button>
+      <div class="dock-actions">
+        <button
+          class="iconbtn dock-btn"
+          aria-label="Devices"
+          title="Devices"
+          onclick={() => devicesSheet.show()}
+        >
+          <Icon name="devices" size={18} />
+        </button>
+        {#if current && player.state.castAvailable !== false}
+          <button
+            class="iconbtn dock-btn"
+            class:on={cast?.active}
+            aria-label="Play on"
+            title={cast?.active ? `Playing on ${cast.deviceName}` : 'Play on'}
+            onclick={() => castSheet.show()}
+          >
+            <Icon name="cast" size={18} />
+          </button>
+        {/if}
+        <button
+          class="iconbtn dock-btn"
+          aria-label="Open Now playing"
+          title="Now playing"
+          onclick={() => ui.openNowPlaying()}
+        >
+          <Icon name="expand" size={18} />
+        </button>
+      </div>
+    </div>
+    {#if current}
+      <div class="now-panel docked-panel sheet-open" bind:this={panel}>
+        {@render panels()}
+      </div>
+    {:else}
+      <div class="dock-empty">
+        <p class="eyebrow">Nothing playing</p>
+        <p class="dock-empty-note">Pick a track and its details appear here.</p>
+      </div>
+    {/if}
+  </aside>
+{:else}
+<div class="now-wrap open">
+  <div class="now" role="dialog" aria-modal="true" aria-label="Now playing">
+    <canvas class="now-dots" bind:this={canvas} aria-hidden="true"></canvas>
+    {#if isDesktop}
+      <div class="now-plate" aria-hidden="true"></div>
+    {/if}
+    <div class="now-content">
+      <div class="now-head">
+        <button class="iconbtn soft" aria-label="Close now playing" onclick={close}>
+          <Icon name="chevronDown" size={22} />
+        </button>
+        <span class="now-eyebrow">Now playing</span>
+        {#if current}
+          <button
+            class="iconbtn soft"
+            aria-label="Devices"
+            title="Devices"
+            onclick={() => devicesSheet.show()}
+          >
+            <Icon name="devices" size={20} />
+          </button>
+          {#if player.state.castAvailable !== false}
+            <button
+              class="iconbtn soft"
+              class:on={cast?.active}
+              aria-label="Play on"
+              title={cast?.active ? `Playing on ${cast.deviceName}` : 'Play on'}
+              onclick={() => castSheet.show()}
+            >
+              <Icon name="cast" size={20} />
+            </button>
+          {/if}
+          <button
+            class="iconbtn soft"
+            aria-label="Song options"
+            onclick={(event) => {
+              if (!current) return;
+              const rect = event.currentTarget.getBoundingClientRect();
+              songMenu.open(songFromTrack(current), { x: rect.left, y: rect.bottom + 6 });
+            }}
+          >
+            <Icon name="more" size={20} />
+          </button>
+        {:else}
+          <span class="now-spacer"></span>
+        {/if}
+      </div>
+
+      {#if !current}
+        <div class="now-empty">
+          <p class="eyebrow">Nothing playing</p>
+          <h1 class="np-title">Silence.</h1>
+          <p class="np-artist">Pick an album and this screen fills itself.</p>
+          <button class="pill" onclick={close}>Go back</button>
+        </div>
+      {:else}
+        <div class="now-art" aria-hidden="true">
+          {#each artLayers as layer (layer.key)}
+            <div
+              class="art-layer"
+              class:art-leaving={layer.leaving}
+              class:anim-enter-next={layer.entering && !layer.leaving && layer.dir === 'next'}
+              class:anim-enter-prev={layer.entering && !layer.leaving && layer.dir === 'previous'}
+              class:anim-enter-fade={layer.entering && !layer.leaving && layer.dir === 'other'}
+              class:anim-leave-next={layer.leaving && layer.dir === 'next'}
+              class:anim-leave-prev={layer.leaving && layer.dir === 'previous'}
+              class:anim-leave-fade={layer.leaving && layer.dir === 'other'}
+            >
+              <Cover url={layer.url} alt="" className="art-fill" eager />
+            </div>
+          {/each}
+        </div>
+        {#if !isDesktop && cast?.active}
+          <div class="np-cast-bubble" class:hidden={sheetOpen}>{@render castBar()}</div>
+        {/if}
+        <div class="now-panel" class:sheet-open={sheetOpen} bind:this={panel}>
+          <button
+            class="np-handle"
+            aria-controls="np-sheet"
+            aria-expanded={sheetOpen}
+            aria-label={sheetOpen ? 'Collapse now playing details' : 'Expand now playing details'}
+            onpointerdown={handlePointerDown}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                setSheet(!sheetOpen);
+              }
+            }}
+          >
+            <span></span>
+          </button>
+          {@render panels()}
         </div>
       {/if}
     </div>
   </div>
 
-  {#if lyricsFullscreen}
-    <LyricsFullscreen
-      lyrics={activeLyrics}
-      loading={lyricsLoading}
-      onclose={() => (lyricsFullscreen = false)}
-    />
-  {/if}
-</div>
+  </div>
+{/if}
+
+{#if lyricsFullscreen}
+  <LyricsFullscreen
+    lyrics={activeLyrics}
+    loading={lyricsLoading}
+    onclose={() => (lyricsFullscreen = false)}
+  />
+{/if}
