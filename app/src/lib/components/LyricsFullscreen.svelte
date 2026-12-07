@@ -1092,6 +1092,16 @@
       {/if}
       {#if !poster.gap && poster.layout}
         {#key poster.key}
+          <!-- A bigger, blurred echo of the line trails each word in, lower right of it. -->
+          <div class="lyr-poster-echo" class:still aria-hidden="true">
+            {#each poster.layout.words as word, w (w)}
+              <span
+                class="lyr-poster-echo-word"
+                class:sung={poster.words?.[w]?.sung}
+                style={wordStyle(word, poster.layout.scale)}
+              >{word.text}</span>
+            {/each}
+          </div>
           <div
             class="lyr-poster-cluster"
             class:zoom={!still}
@@ -1259,11 +1269,39 @@
     opacity: 1;
   }
   .lyr-poster-word.pop.sung {
-    animation: lyr-poster-pop 150ms cubic-bezier(.2, .75, .3, 1);
+    animation: lyr-poster-pop 280ms cubic-bezier(.16, .84, .3, 1);
   }
+  /* Each word slides into place from the lower left, sharpening as it lands. */
   @keyframes lyr-poster-pop {
-    from { opacity: 0; scale: .85; filter: blur(4px); }
-    to { opacity: 1; scale: 1; filter: blur(0); }
+    from { opacity: 0; translate: -0.22em 0.28em; scale: .94; filter: blur(5px); }
+    55% { opacity: 1; }
+    to { opacity: 1; translate: 0 0; scale: 1; filter: blur(0); }
+  }
+  .lyr-poster-echo {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    translate: 4% 9%;
+    scale: 1.18;
+    filter: blur(7px);
+    opacity: .42;
+  }
+  .lyr-poster-echo-word {
+    position: absolute;
+    display: block;
+    white-space: nowrap;
+    line-height: 1;
+    letter-spacing: -0.01em;
+    opacity: 0;
+    /* Trails the sharp word a moment later. */
+    transition: opacity 420ms ease-out 90ms;
+  }
+  .lyr-poster-echo-word.sung {
+    opacity: 1;
+  }
+  .lyr-poster-echo.still .lyr-poster-echo-word {
+    transition: none;
   }
   @media (prefers-reduced-motion: reduce) {
     .lyr-poster-cluster.zoom,

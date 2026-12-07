@@ -1440,6 +1440,12 @@ try {
         parity: el.getAttribute('data-poster-parity'),
         line: el.querySelector('[data-poster-line]')?.getAttribute('data-poster-line') ?? null,
       }));
+    // The mock song is only 29 s long: jump back to an early line, then reopen Poster to time it.
+    await page.keyboard.press('Escape');
+    await settle(400);
+    await page.locator('.lyr').nth(1).click();
+    await page.click('button[aria-label="Full-screen lyrics"]');
+    await page.locator('.lyr-full.poster').waitFor({ state: 'attached', timeout: 3000 });
     // Playback can still be settling (cold dev server): make sure it is playing before timing lines.
     if ((await play.getAttribute('aria-label')) === 'Play') await play.click({ force: true });
     await page.waitForFunction(() => document.querySelector('.lyr-full-play')?.getAttribute('aria-label') === 'Pause', null, { timeout: 5000 }).catch(() => undefined);
