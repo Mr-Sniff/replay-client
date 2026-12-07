@@ -2,6 +2,7 @@
 
 import { ReplayPlayer } from '../native/player';
 import type { PlayEvent } from '../native/player';
+import { playStats } from './play-stats.svelte';
 
 const PAGE = 150;
 
@@ -63,17 +64,21 @@ class PlaysStore {
       );
     }
     this.rev += 1;
+    // Fold the closed play into the Library totals if they are already loaded.
+    playStats.observe(play);
   }
 
   remove(id: string): void {
     this.plays = this.plays.filter((p) => p.id !== id);
     this.rev += 1;
+    playStats.rebuildLater();
   }
 
   clear(): void {
     this.plays = [];
     this.done = false;
     this.rev += 1;
+    playStats.rebuildLater();
   }
 
   /** Newest first, including the in-progress play on top. */

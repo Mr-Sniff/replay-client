@@ -4,6 +4,7 @@
   import { ReplayPlayer } from '../native/player';
   import type { RemoteSession } from '../native/player';
   import { friendlyError } from '../api/subsonic';
+  import { cacheReady } from '../api/cache';
   import { auth } from '../stores/auth.svelte';
   import { player } from '../stores/player.svelte';
   import { plays } from '../stores/plays.svelte';
@@ -233,6 +234,9 @@
   async function load(): Promise<void> {
     error = '';
     const client = auth.require();
+    // The cache mirror loads once at startup; wait for it so the shelves can paint before the network.
+    loading = true;
+    await cacheReady;
     // Album lists are cached by the client: paint the shelves from cache before the network.
     const cachedShelves = [
       client.peekAlbumList2('recent', { size: 12 }),

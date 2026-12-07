@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Playlist } from '../api/subsonic';
+  import { cacheReady } from '../api/cache';
   import { auth } from '../stores/auth.svelte';
   import { libraryData } from '../stores/library-data.svelte';
   import { ui, type Tab } from '../stores/ui.svelte';
@@ -22,12 +23,14 @@
 
   async function loadPlaylists(): Promise<void> {
     if (loadingPlaylists || libraryData.playlists.length) return;
+    loadingPlaylists = true;
     try {
       const client = auth.require();
+      // Wait for the cache mirror (fast after startup) instead of leaving the list blank.
+      await cacheReady;
       // Show the cached list immediately, then refresh quietly in the background.
       const cachedList = client.peek<Playlist[]>('playlists');
       if (cachedList) libraryData.playlists = cachedList;
-      else loadingPlaylists = true;
       libraryData.playlists = await client.getPlaylists();
     } catch {
       // the library screen will retry when opened

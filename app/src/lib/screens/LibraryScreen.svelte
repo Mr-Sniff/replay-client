@@ -3,8 +3,9 @@
   import type { Album, Artist, Playlist, Song, Subsonic } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
-  import { player } from '../stores/player.svelte';
   import { plays } from '../stores/plays.svelte';
+  import { playStats } from '../stores/play-stats.svelte';
+  import { cacheReady } from '../api/cache';
   import { ui, type LibrarySegment } from '../stores/ui.svelte';
   import { libraryData, type LibrarySort } from '../stores/library-data.svelte';
   import { toast } from '../stores/toast.svelte';
@@ -73,7 +74,6 @@
   let sortOpen = $state(false);
 
   const segment = $derived(ui.librarySegment);
-  const all = $derived(plays.merged(player.currentPlay));
   const playlists = $derived(libraryData.playlists);
   const entries = $derived(libraryData.entries);
   const albums = $derived(libraryData.albums);
@@ -85,6 +85,7 @@
 
   onMount(() => {
     void plays.init();
+    void playStats.init();
     if (screen) screen.scrollTop = ui.libraryScroll;
     return () => {
       if (screen) ui.libraryScroll = screen.scrollTop;
@@ -98,24 +99,6 @@
 
   function rememberScroll(): void {
     if (screen) ui.libraryScroll = screen.scrollTop;
-  }
-
-  function statsOf(match: (play: import('../native/player').PlayEvent) => boolean): {
-    ms: number;
-    plays: number;
-    last: number;
-  } {
-    let ms = 0;
-    let count = 0;
-    let last = 0;
-    for (const play of all) {
-      if (!match(play)) continue;
-      ms += play.msPlayed;
-      count++;
-      const at = new Date(play.start).getTime();
-      if (at > last) last = at;
-    }
-    return { ms, plays: count, last };
   }
 
   function sortRows<T>(rows: SortRow<T>[], key: SortKey): SortRow<T>[] {
@@ -133,9 +116,7 @@
   const playlistRows = $derived.by(() => {
     const rows: SortRow<Playlist>[] = playlists.map((playlist) => {
       const ids = new Set((entries[playlist.id] ?? []).map((song) => song.id));
-      const stats = ids.size
-        ? statsOf((play) => ids.has(play.track.navidromeId))
-        : { ms: 0, plays: 0, last: 0 };
+      const stats = playStats.playlist(ids);
       return {
         name: playlist.name,
         added: playlist.changed ?? playlist.created ?? '',
@@ -150,9 +131,7 @@
 
   const albumRows = $derived.by(() => {
     const rows: SortRow<Album>[] = albums.map((album) => {
-      const stats = statsOf(
-        (play) => play.track.album === album.name && play.track.artist === (album.artist ?? ''),
-      );
+      const stats = playStats.albumArtist(album.name, album.artist ?? '');
       return {
         name: album.name,
         added: album.created ?? '',
@@ -168,7 +147,7 @@
 
   const artistRows = $derived.by(() => {
     const rows: SortRow<Artist>[] = artists.map((artist) => {
-      const stats = statsOf((play) => play.track.artist === artist.name);
+      const stats = playStats.artist(artist.name);
       return {
         name: artist.name,
         added: '',
@@ -183,11 +162,7 @@
 
   const trackRows = $derived.by(() => {
     const rows: SortRow<Song>[] = tracks.map((song) => {
-      const stats = statsOf(
-        (play) =>
-          play.track.navidromeId === song.id ||
-          (play.track.title === song.title && play.track.artist === (song.artist ?? '')),
-      );
+      const stats = playStats.song(song.id, song.title, song.artist ?? '');
       return {
         name: song.title,
         added: song.created ?? '',
@@ -330,9 +305,12 @@
     let fromCache = false;
     try {
       const client = auth.require();
+      // cacheReady is fast after startup; show the spinner rather than an empty list meanwhile.
+      loading = true;
+      await cacheReady;
       // Paint the last known list right away; the spinner is only for a truly empty screen.
       fromCache = fillFromCache(client, seg);
-      if (!fromCache) loading = true;
+      if (fromCache) loading = false;
 
       if (seg === 'playlists') {
         const list = await client.getPlaylists();
