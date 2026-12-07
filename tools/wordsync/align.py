@@ -22,6 +22,7 @@ import torch
 import torchaudio
 
 import subsonic
+from holds import envelope, extend_holds
 
 WORK = Path(os.environ.get("WORDSYNC_WORK", str(Path.home() / ".cache" / "wordsync")))
 SR = 16000
@@ -314,12 +315,14 @@ def main():
                      "whisperWords": len(pool)}
             log("cross-check:", check)
 
+    held = extend_holds(result_lines, envelope(wav[0].numpy(), SR))
+    log(f"held notes: lengthened {held} word(s)")
     confs = [w["conf"] for l in result_lines for w in l["words"]]
     doc = {
         "v": 1, "songId": args.song_id, "title": song.get("title"), "artist": song.get("artist"),
         "source": source, "lang": args.lang or detected_lang, "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "model": "htdemucs + torchaudio MMS_FA" + (" + faster-whisper large-v3-turbo" if source == "whisper" or check else ""),
-        "check": check, "meanConf": round(sum(confs) / len(confs), 3) if confs else None,
+        "holds": 1, "check": check, "meanConf": round(sum(confs) / len(confs), 3) if confs else None,
         "lines": result_lines,
     }
     out = Path(args.out)
