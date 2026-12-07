@@ -25,6 +25,11 @@ export function readCache<T>(key: string): T | null {
   }
 }
 
+/** Last cached value for key, without fetching. Lets screens paint before the network answers. */
+export function peekCache<T>(key: string): T | null {
+  return readCache<T>(key);
+}
+
 export function writeCache<T>(key: string, data: T): void {
   try {
     localStorage.setItem(key, JSON.stringify({ at: Date.now(), data } satisfies CacheEntry<T>));

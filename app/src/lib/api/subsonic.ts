@@ -8,7 +8,7 @@
 
 import SparkMD5 from 'spark-md5';
 import type { TrackItem } from '../native/player';
-import { cacheKey, cached, dropCachePrefix } from './cache';
+import { cacheKey, cached, dropCachePrefix, peekCache, writeCache } from './cache';
 
 export const CLIENT_NAME = 'replay-player';
 export const API_VERSION = '1.16.1';
@@ -138,6 +138,23 @@ export type AlbumListType =
   | 'alphabeticalByArtist'
   | 'byYear'
   | 'byGenre';
+
+export interface AlbumListOptions {
+  size?: number;
+  offset?: number;
+  fromYear?: number;
+  toYear?: number;
+  genre?: string;
+}
+
+export interface SearchOptions {
+  artistCount?: number;
+  albumCount?: number;
+  songCount?: number;
+  artistOffset?: number;
+  albumOffset?: number;
+  songOffset?: number;
+}
 
 export type TranscodeFormat = 'original' | 'opus-128' | 'opus-96' | 'mp3-192' | 'mp3-128';
 
@@ -271,6 +288,16 @@ export class Subsonic {
     dropCachePrefix(cacheKey(this.creds.user, this.creds.server, ''));
   }
 
+  /** Last cached response for a client key, for instant paint before a refresh. */
+  peek<T>(name: string): T | null {
+    return peekCache<T>(cacheKey(this.creds.user, this.creds.server, name));
+  }
+
+  /** Store a small app-level entry under this account's prefix (e.g. playlist summaries). */
+  remember<T>(name: string, data: T): void {
+    writeCache(cacheKey(this.creds.user, this.creds.server, name), data);
+  }
+
   /* ----- URLs ----- */
 
   authQuery(): string {
@@ -383,23 +410,25 @@ export class Subsonic {
     });
   }
 
+  /** Cache name shared by getAlbumList2 and peekAlbumList2, so both ask for the same key. */
+  private albumList2Name(type: AlbumListType, opts: AlbumListOptions = {}): string {
+    const size = opts.size ?? 30;
+    const offset = opts.offset ?? 0;
+    return `albumList2.${type}.${size}.${offset}.${opts.fromYear ?? ''}.${opts.toYear ?? ''}.${opts.genre ?? ''}`;
+  }
+
+  /** Last cached page for an album list, without a network request. */
+  peekAlbumList2(type: AlbumListType, opts: AlbumListOptions = {}): Album[] | null {
+    return this.peek<Album[]>(this.albumList2Name(type, opts));
+  }
+
   async getAlbumList2(
     type: AlbumListType,
-    opts: {
-      size?: number;
-      offset?: number;
-      fromYear?: number;
-      toYear?: number;
-      genre?: string;
-    } = {},
+    opts: AlbumListOptions = {},
   ): Promise<Album[]> {
     const size = opts.size ?? 30;
     const offset = opts.offset ?? 0;
-    const key = cacheKey(
-      this.creds.user,
-      this.creds.server,
-      `albumList2.${type}.${size}.${offset}.${opts.fromYear ?? ''}.${opts.toYear ?? ''}.${opts.genre ?? ''}`,
-    );
+    const key = cacheKey(this.creds.user, this.creds.server, this.albumList2Name(type, opts));
     return cached(key, async () => {
       const res = await this.call<{ albumList2?: { album?: Album[] } }>('getAlbumList2', {
         type,
@@ -430,27 +459,35 @@ export class Subsonic {
     });
   }
 
-  async search3(
-    query: string,
-    opts: {
-      artistCount?: number;
-      albumCount?: number;
-      songCount?: number;
-      artistOffset?: number;
-      albumOffset?: number;
-      songOffset?: number;
-    } = {},
-  ): Promise<SearchResult> {
-    const res = await this.call<{ searchResult3?: SearchResult }>('search3', {
-      query,
-      artistCount: opts.artistCount ?? 20,
-      albumCount: opts.albumCount ?? 30,
-      songCount: opts.songCount ?? 40,
-      artistOffset: opts.artistOffset,
-      albumOffset: opts.albumOffset,
-      songOffset: opts.songOffset,
-    });
-    return res.searchResult3 ?? {};
+  /** Cache name shared by search3 and peekSearch3, so both ask for the same key. */
+  private search3Name(query: string, opts: SearchOptions = {}): string {
+    return `search3.${query}.${opts.artistCount ?? 20}.${opts.albumCount ?? 30}.${opts.songCount ?? 40}.${opts.artistOffset ?? 0}.${opts.albumOffset ?? 0}.${opts.songOffset ?? 0}`;
+  }
+
+  /** Last cached search response, without a network request. */
+  peekSearch3(query: string, opts: SearchOptions = {}): SearchResult | null {
+    return this.peek<SearchResult>(this.search3Name(query, opts));
+  }
+
+  async search3(query: string, opts: SearchOptions = {}): Promise<SearchResult> {
+    const run = async (): Promise<SearchResult> => {
+      const res = await this.call<{ searchResult3?: SearchResult }>('search3', {
+        query,
+        artistCount: opts.artistCount ?? 20,
+        albumCount: opts.albumCount ?? 30,
+        songCount: opts.songCount ?? 40,
+        artistOffset: opts.artistOffset,
+        albumOffset: opts.albumOffset,
+        songOffset: opts.songOffset,
+      });
+      return res.searchResult3 ?? {};
+    };
+    // Only the library's empty-query browse is cached; typed searches are one-off and would fill
+    // the small localStorage cache.
+    if (!query) {
+      return cached(cacheKey(this.creds.user, this.creds.server, this.search3Name(query, opts)), run);
+    }
+    return run();
   }
 
   /* ----- playlists ----- */

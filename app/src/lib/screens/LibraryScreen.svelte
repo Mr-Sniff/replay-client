@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { Album, Artist, Playlist, Song } from '../api/subsonic';
+  import type { Album, Artist, Playlist, Song, Subsonic } from '../api/subsonic';
   import { friendlyError } from '../api/subsonic';
   import { auth } from '../stores/auth.svelte';
   import { player } from '../stores/player.svelte';
@@ -41,6 +41,19 @@
   };
   const PAGE_ALBUMS = 60;
   const PAGE_TRACKS = 100;
+  /** Full playlist song lists are heavy: fetch a few at a time so the list fills in gradually. */
+  const PLAYLIST_CONCURRENCY = 4;
+
+  /**
+   * Compact per-playlist cache: only what the list needs (track ids for stats, durations for the
+   * total, and the first four distinct covers). Full playlists can overflow localStorage.
+   */
+  interface PlaylistSummary {
+    /** Playlist `changed` timestamp; a mismatch means these cached songs are stale. */
+    changed?: string;
+    songs: { id: string; duration?: number }[];
+    covers: { id: string; coverArt?: string; albumId?: string }[];
+  }
 
   interface SortRow<T> {
     name: string;
@@ -203,28 +216,143 @@
     return `${tracks.length}${libraryData.tracksDone ? '' : '+'} tracks`;
   });
 
+  function markLoaded(seg: LibrarySegment): void {
+    libraryData.loaded = { ...libraryData.loaded, [seg]: true };
+  }
+
+  /** Minimal Song-shaped entries from a playlist summary (Song requires only id and title). */
+  function songsFromSummary(summary: PlaylistSummary): Song[] {
+    return summary.songs.map((song, i) => {
+      const cover = summary.covers[Math.min(i, summary.covers.length - 1)];
+      return {
+        id: song.id,
+        title: '',
+        duration: song.duration,
+        // Every entry shares one of the four summary covers, so the collage never falls back to a
+        // song id and paints an unrelated cover.
+        coverArt: cover?.coverArt ?? cover?.id,
+        albumId: cover?.albumId,
+      };
+    });
+  }
+
+  function summarisePlaylist(playlist: Playlist, songs: Song[]): PlaylistSummary {
+    const covers: PlaylistSummary['covers'] = [];
+    const seen = new Set<string>();
+    for (const song of songs) {
+      const id = song.coverArt ?? song.albumId ?? song.id;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      covers.push({ id, coverArt: song.coverArt, albumId: song.albumId });
+      if (covers.length === 4) break;
+    }
+    return {
+      changed: playlist.changed,
+      songs: songs.map((song) => ({ id: song.id, duration: song.duration })),
+      covers,
+    };
+  }
+
+  /** Fill the segment from the client's last cached copy. Returns false when there is none. */
+  function fillFromCache(client: Subsonic, seg: LibrarySegment): boolean {
+    if (seg === 'playlists') {
+      const list = client.peek<Playlist[]>('playlists');
+      if (!list) return false;
+      libraryData.playlists = list;
+      const map: Record<string, Song[]> = { ...libraryData.entries };
+      for (const playlist of list) {
+        const summary = client.peek<PlaylistSummary>(`playlistSummary.${playlist.id}`);
+        if (summary) map[playlist.id] = songsFromSummary(summary);
+      }
+      libraryData.entries = map;
+    } else if (seg === 'albums') {
+      const page = client.peekAlbumList2('alphabeticalByName', { size: PAGE_ALBUMS, offset: 0 });
+      if (!page) return false;
+      libraryData.albums = page;
+      libraryData.albumOffset = page.length;
+      libraryData.albumsDone = page.length < PAGE_ALBUMS;
+    } else if (seg === 'artists') {
+      const list = client.peek<Artist[]>('artists');
+      if (!list) return false;
+      libraryData.artists = list;
+    } else {
+      const page = client.peekSearch3('', {
+        songCount: PAGE_TRACKS,
+        songOffset: 0,
+        albumCount: 0,
+        artistCount: 0,
+      });
+      if (!page?.song) return false;
+      libraryData.tracks = page.song;
+      libraryData.trackOffset = page.song.length;
+      libraryData.tracksDone = page.song.length < PAGE_TRACKS;
+    }
+    markLoaded(seg);
+    return true;
+  }
+
+  /** Refresh playlist songs in the background, a few at a time, replacing entries as they land. */
+  async function hydratePlaylists(client: Subsonic, list: Playlist[]): Promise<void> {
+    const map: Record<string, Song[]> = { ...libraryData.entries };
+    const pending: Playlist[] = [];
+    for (const playlist of list) {
+      const summary = client.peek<PlaylistSummary>(`playlistSummary.${playlist.id}`);
+      if (summary) map[playlist.id] = songsFromSummary(summary);
+      // Same `changed`: the cached summary is current, so there is nothing to fetch.
+      if (!summary || summary.changed !== playlist.changed) pending.push(playlist);
+    }
+    libraryData.entries = map;
+
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < pending.length) {
+        const playlist = pending[next++];
+        try {
+          const full = await client.getPlaylist(playlist.id);
+          const songs = full.entry ?? [];
+          client.remember(`playlistSummary.${playlist.id}`, summarisePlaylist(full, songs));
+          libraryData.entries = { ...libraryData.entries, [playlist.id]: songs };
+        } catch (err) {
+          // One slow or missing playlist must not clear the rest of the list.
+          console.warn(`Could not load playlist ${playlist.name}`, err);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PLAYLIST_CONCURRENCY, pending.length) }, worker));
+  }
+
+  const inFlight = new Set<LibrarySegment>();
+
   async function loadSegment(seg: LibrarySegment): Promise<void> {
-    if (loading) return;
-    loading = true;
+    if (inFlight.has(seg)) return;
+    inFlight.add(seg);
     error = '';
+    let fromCache = false;
     try {
       const client = auth.require();
+      // Paint the last known list right away; the spinner is only for a truly empty screen.
+      fromCache = fillFromCache(client, seg);
+      if (!fromCache) loading = true;
+
       if (seg === 'playlists') {
-        libraryData.playlists = await client.getPlaylists();
-        const subset = libraryData.playlists;
-        const results = await Promise.allSettled(subset.map((playlist) => client.getPlaylist(playlist.id)));
-        const map: Record<string, Song[]> = {};
-        results.forEach((result, i) => {
-          if (result.status === 'fulfilled') map[subset[i].id] = result.value.entry ?? [];
-        });
-        libraryData.entries = map;
+        const list = await client.getPlaylists();
+        libraryData.playlists = list;
+        // The list is here: stop waiting before the heavy per-playlist songs arrive.
+        markLoaded(seg);
+        loading = false;
+        void hydratePlaylists(client, list);
       } else if (seg === 'albums') {
         const page = await client.getAlbumList2('alphabeticalByName', { size: PAGE_ALBUMS, offset: 0 });
-        libraryData.albums = page;
-        libraryData.albumOffset = page.length;
-        libraryData.albumsDone = page.length < PAGE_ALBUMS;
+        // A cached page may be on screen; don't drop pages the user loaded in the meantime.
+        if (!fromCache || libraryData.albumOffset <= PAGE_ALBUMS) {
+          libraryData.albums = page;
+          libraryData.albumOffset = page.length;
+          libraryData.albumsDone = page.length < PAGE_ALBUMS;
+        }
+        markLoaded(seg);
       } else if (seg === 'artists') {
         libraryData.artists = await client.getArtists();
+        markLoaded(seg);
       } else {
         const page = await client.search3('', {
           songCount: PAGE_TRACKS,
@@ -232,14 +360,20 @@
           albumCount: 0,
           artistCount: 0,
         });
-        libraryData.tracks = page.song ?? [];
-        libraryData.trackOffset = libraryData.tracks.length;
-        libraryData.tracksDone = libraryData.tracks.length < PAGE_TRACKS;
+        const songs = page.song ?? [];
+        if (!fromCache || libraryData.trackOffset <= PAGE_TRACKS) {
+          libraryData.tracks = songs;
+          libraryData.trackOffset = songs.length;
+          libraryData.tracksDone = songs.length < PAGE_TRACKS;
+        }
+        markLoaded(seg);
       }
-      libraryData.loaded = { ...libraryData.loaded, [seg]: true };
     } catch (err) {
-      error = friendlyError(err);
+      // With a cached list on screen, a failed refresh keeps the view instead of an error page.
+      if (fromCache) console.warn(`Could not refresh ${seg}`, err);
+      else error = friendlyError(err);
     } finally {
+      inFlight.delete(seg);
       loading = false;
     }
   }

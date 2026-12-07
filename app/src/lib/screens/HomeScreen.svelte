@@ -231,9 +231,22 @@
   });
 
   async function load(): Promise<void> {
-    loading = true;
     error = '';
     const client = auth.require();
+    // Album lists are cached by the client: paint the shelves from cache before the network.
+    const cachedShelves = [
+      client.peekAlbumList2('recent', { size: 12 }),
+      client.peekAlbumList2('frequent', { size: 12 }),
+      client.peekAlbumList2('newest', { size: 12 }),
+      client.peekAlbumList2('random', { size: 12 }),
+    ];
+    if (cachedShelves[0]) recent = cachedShelves[0];
+    if (cachedShelves[1]) frequent = cachedShelves[1];
+    if (cachedShelves[2]) newest = cachedShelves[2];
+    if (cachedShelves[3]) random = cachedShelves[3];
+    const fromCache = cachedShelves.some(Boolean);
+    loading = !fromCache;
+
     const results = await Promise.allSettled([
       client.getAlbumList2('recent', { size: 12 }),
       client.getAlbumList2('frequent', { size: 12 }),
@@ -252,10 +265,15 @@
     if (rnd.status === 'fulfilled') random = rnd.value;
     else failed++;
     if (failed === 4) {
-      error =
-        r.status === 'rejected'
-          ? friendlyError(r.reason)
-          : "The library couldn't be loaded. Check your connection.";
+      // A failed refresh keeps the cached shelves; only an empty screen gets the error page.
+      if (fromCache) {
+        console.warn('Could not refresh the home shelves', r.status === 'rejected' ? r.reason : undefined);
+      } else {
+        error =
+          r.status === 'rejected'
+            ? friendlyError(r.reason)
+            : "The library couldn't be loaded. Check your connection.";
+      }
     }
     loading = false;
   }
