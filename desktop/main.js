@@ -240,7 +240,12 @@ async function start() {
   // Enable Chromium's native media-key / MPRIS / SMTC integration in addition to globalShortcut.
   app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
   // Laptops with a discrete GPU (Optimus) otherwise run the app on the integrated one.
-  if (process.platform === 'win32') app.commandLine.appendSwitch('force_high_performance_gpu');
+  if (process.platform === 'win32') {
+    app.commandLine.appendSwitch('force_high_performance_gpu');
+    // Windows occlusion tracking can report the window as hidden while it is on screen (overlays,
+    // some school/IT tools), which stops requestAnimationFrame and freezes the dot background.
+    app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  }
 
   await app.whenReady();
 
