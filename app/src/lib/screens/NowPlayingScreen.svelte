@@ -438,6 +438,21 @@
     }
   });
 
+  // Word lyrics come from Replay: connecting it (server + token) reloads the open song's lyrics
+  // instead of keeping the line-synced copy until the next song.
+  let replayKey = `${settings.s.replayServer}|${settings.s.replayToken}`;
+  $effect(() => {
+    const key = `${settings.s.replayServer}|${settings.s.replayToken}`;
+    if (key === replayKey) return;
+    replayKey = key;
+    const id = untrack(() => current?.id);
+    if (!id) return;
+    const timer = setTimeout(() => {
+      if (current?.id === id) void loadLyrics(id);
+    }, 600);
+    return () => clearTimeout(timer);
+  });
+
   $effect(() => {
     const line = activeLine;
     if (!sheetOpen || tab !== 'lyrics' || line === lastScrolled) return;
