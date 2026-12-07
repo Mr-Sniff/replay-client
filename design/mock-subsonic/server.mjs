@@ -114,6 +114,18 @@ for (const [albumId, title, duration] of songSeeds) {
   });
 }
 
+/* MOCK_WORD_LYRICS=<file.json>: a JSON array of real Replay word-lyrics docs. Song N (in seed order)
+   then serves doc N as its word sync and line lyrics, and lasts as long as that doc (poster tests). */
+const realLyrics = process.env.MOCK_WORD_LYRICS ? JSON.parse(readFileSync(process.env.MOCK_WORD_LYRICS, 'utf8')) : [];
+const realLyricsBySong = new Map();
+realLyrics.slice(0, songs.length).forEach((doc, i) => {
+  const song = songs[i];
+  const last = doc.lines[doc.lines.length - 1];
+  song.duration = Math.ceil((last?.end ?? last?.start ?? 0) / 1000) + 5;
+  song.title = `${doc.title}`.slice(0, 40);
+  realLyricsBySong.set(song.id, doc);
+});
+
 const albums = albumSeeds.map((seed) => {
   const artist = artists.find((a) => a.id === seed.artistId);
   const albumSongs = songs.filter((s) => s.albumId === seed.id);
@@ -459,6 +471,11 @@ function sendBinary(req, res, buffer, contentType) {
 function lyricsFor(id) {
   const song = songs.find((s) => s.id === id);
   if (!song) return [];
+  const real = realLyricsBySong.get(id);
+  if (real) {
+    return [{ displayArtist: song.artist, displayTitle: song.title, lang: 'en', synced: true, offset: 0,
+      line: real.lines.map((line) => ({ start: line.start, value: line.text })) }];
+  }
   const lines = [
     `The ${song.album.toLowerCase()} keeps its own time`,
     'A window left open, a light left behind',
@@ -609,6 +626,10 @@ const server = createServer(async (req, res) => {
     // "Raster" has no word sync until it has been requested (the song-menu request check uses it).
     if (songs.find((song) => song.id === id)?.title === 'Raster' && wordSyncRequests.get(id)?.status !== 'done') {
       json(res, { error: 'no word lyrics for this song' }, 404);
+      return;
+    }
+    if (realLyricsBySong.has(id)) {
+      json(res, realLyricsBySong.get(id));
       return;
     }
     const [first] = lyricsFor(id);
