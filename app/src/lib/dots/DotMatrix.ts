@@ -657,10 +657,13 @@ export class DotMatrix {
     // The desktop is plugged in: it keeps the slow idle swell at ~10 fps instead of parking.
     if (settled && this.parkedFrameDrawn && !isDesktop) return;
     const since = ts - this.lastFrame;
-    if (since >= (settled && isDesktop ? 100 : 30)) {
+    if (since >= (settled && isDesktop ? 100 : this.slow ? 48 : 30)) {
       const delta = this.lastFrame ? Math.min(since, 100) : 33;
-      this.lastFrame = since > 100 ? ts : this.lastFrame + 33.33 * Math.max(1, Math.floor(since / 33.33));
+      const step = this.slow ? 50 : 33.33;
+      this.lastFrame = since > 100 ? ts : this.lastFrame + step * Math.max(1, Math.floor(since / step));
+      const t0 = performance.now();
       this.draw(ts, delta);
+      if (!settled) this.measureCost(performance.now() - t0);
       if (settled && !isDesktop) {
         this.parkedFrameDrawn = true;
         return;
@@ -668,6 +671,27 @@ export class DotMatrix {
     }
     this.raf = requestAnimationFrame(this.frame);
   };
+
+  /**
+   * Adaptive quality for weaker machines (e.g. a laptop on its integrated GPU): when frames cost
+   * more than ~14 ms on average, first drop the canvas to 1x pixels, then to 20 fps.
+   */
+  private slow = false;
+  private costAvg = 0;
+  private costFrames = 0;
+
+  private measureCost(ms: number): void {
+    this.costAvg = this.costFrames === 0 ? ms : this.costAvg * 0.95 + ms * 0.05;
+    this.costFrames += 1;
+    if (this.costFrames < 60 || this.costAvg < 14) return;
+    this.costFrames = 0;
+    if (this.dpr > 1) {
+      this.dpr = 1;
+      void this.rebuild();
+    } else if (!this.slow) {
+      this.slow = true;
+    }
+  }
 
   private draw(ts: number, delta: number): void {
     const ctx = this.ctx;

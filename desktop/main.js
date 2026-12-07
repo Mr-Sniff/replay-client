@@ -239,6 +239,8 @@ async function start() {
 
   // Enable Chromium's native media-key / MPRIS / SMTC integration in addition to globalShortcut.
   app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaSessionService');
+  // Laptops with a discrete GPU (Optimus) otherwise run the app on the integrated one.
+  if (process.platform === 'win32') app.commandLine.appendSwitch('force_high_performance_gpu');
 
   await app.whenReady();
 
