@@ -30,6 +30,25 @@
   interface TimedWord {
     text: string;
     at: number;
+    /** 0..1: how much longer than normal the word is held (real word timings only). */
+    hold?: number;
+    /** How long the word is sung, ms (real word timings only). */
+    holdMs?: number;
+  }
+
+  /** Extra letter spacing a fully held word stretches to (em). */
+  const HOLD_SPREAD = 0.08;
+
+  /**
+   * A held word lasts much longer than its letters need: a sung word takes roughly
+   * 120 ms + 75 ms per letter. About 2.4× that (and at least 0.8 s) starts to count as held;
+   * across the synced library that is roughly one word in ten.
+   */
+  function holdOf(text: string, ms: number): number {
+    if (!(ms >= 800)) return 0;
+    const letters = Math.max(1, text.replace(/[^\p{L}\p{N}]/gu, '').length);
+    const ratio = ms / (120 + 75 * letters);
+    return Math.max(0, Math.min(1, (ratio - 2.4) / 2.5));
   }
   interface TimedLine {
     index: number;
@@ -87,7 +106,13 @@
           index,
           start,
           text,
-          words: line.words.map((word) => ({ text: word.text, at: word.start + offset })),
+          words: line.words.map((word) => {
+            const ms = word.end !== undefined ? word.end - word.start : 0;
+            const hold = holdOf(word.text, ms);
+            return hold > 0
+              ? { text: word.text, at: word.start + offset, hold, holdMs: ms }
+              : { text: word.text, at: word.start + offset };
+          }),
         });
         return;
       }
@@ -131,6 +156,9 @@
   interface PosterWordLayout {
     text: string;
     at: number;
+    /** 0..1 held-word strength and its sung length (ms). */
+    hold: number;
+    holdMs: number;
     /** Centre of the word's ink box, relative to the centre of the finished cluster (layout px). */
     x: number;
     y: number;
@@ -529,13 +557,24 @@
       const biggestOther = Math.max(...sizes.map((size, i) => (i === longest ? 0 : size)));
       sizes[longest] = Math.min(BASE_SIZE * 3, Math.max(sizes[longest] ?? BASE_SIZE, biggestOther * 1.06));
     }
+    // Held words are sung with weight: they grow with how long they are held, even short ones ("oh").
+    line.words.forEach((word, i) => {
+      const hold = word.hold ?? 0;
+      if (hold > 0) sizes[i] = Math.min(BASE_SIZE * 3, Math.max(sizes[i] ?? BASE_SIZE, BASE_SIZE * (2 + hold)));
+    });
 
     const placed: PosterWordLayout[] = [];
     for (let i = 0; i < line.words.length; i += 1) {
       const text = line.words[i].text;
       const size = sizes[i] ?? BASE_SIZE;
       const weight = smallWord(text) ? 400 : 500;
-      const metrics = measure(text, size, weight);
+      const measured = measure(text, size, weight);
+      // A held word stretches its letter spacing while it is sung: reserve the final width.
+      const hold = line.words[i].hold ?? 0;
+      const metrics =
+        hold > 0
+          ? { ...measured, w: measured.w + lettersOf(text) * HOLD_SPREAD * hold * size }
+          : measured;
       // A tight but safe optical gap; rows are still spaced by the real ascent/descent.
       const gap = size * 0.09;
       let chosen: Candidate;
@@ -636,6 +675,8 @@
       placed.push({
         text,
         at: line.words[i].at,
+        hold,
+        holdMs: line.words[i].holdMs ?? 0,
         x: chosen.x,
         y: chosen.y,
         w: metrics.w,
@@ -1114,7 +1155,11 @@
                 class="lyr-poster-word"
                 class:sung={poster.words?.[w]?.sung}
                 class:pop={!still}
-                style={wordStyle(word, poster.layout.scale)}
+                class:held={word.hold > 0}
+                style={wordStyle(word, poster.layout.scale) +
+                  (word.hold > 0
+                    ? `--hold-ms:${Math.round(word.holdMs)}ms;--hold-spread:${(HOLD_SPREAD * word.hold).toFixed(3)}em;`
+                    : '')}
               >{word.text}</span>
             {/each}
           </div>
@@ -1270,6 +1315,19 @@
   }
   .lyr-poster-word.pop.sung {
     animation: lyr-poster-pop 280ms cubic-bezier(.16, .84, .3, 1);
+  }
+  /* A held word slowly spreads its letters for exactly as long as it is sung, then stays open. */
+  .lyr-poster-word.held.sung {
+    letter-spacing: calc(-0.01em + var(--hold-spread, 0em));
+  }
+  .lyr-poster-word.pop.held.sung {
+    animation:
+      lyr-poster-pop 280ms cubic-bezier(.16, .84, .3, 1),
+      lyr-poster-hold var(--hold-ms, 1s) cubic-bezier(.3, .1, .3, 1) both;
+  }
+  @keyframes lyr-poster-hold {
+    from { letter-spacing: -0.01em; }
+    to { letter-spacing: calc(-0.01em + var(--hold-spread, 0em)); }
   }
   /* Each word slides into place from the lower left, sharpening as it lands. */
   @keyframes lyr-poster-pop {
