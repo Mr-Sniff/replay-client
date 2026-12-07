@@ -234,6 +234,7 @@ def main():
     wav = load_16k(vocals)
     duration = wav.shape[1] / SR
     result_lines, source = [], None
+    emission = tokenize = None
 
     if synced or plain:
         aligner = Aligner()
@@ -265,6 +266,9 @@ def main():
                          for (d, s, e, sc), o in zip(aligned, keep_owner) if o == li]
                 if words:
                     result_lines.append({"start": words[0]["start"], "end": words[-1]["end"], "text": text, "words": words})
+        em = aligner.emission(wav)
+        emission = (em, wav.shape[1] / SR / em.shape[0])
+        tokenize = aligner.tokenizer
         del aligner
         torch.cuda.empty_cache()
 
@@ -315,14 +319,14 @@ def main():
                      "whisperWords": len(pool)}
             log("cross-check:", check)
 
-    held = extend_holds(result_lines, envelope(wav[0].numpy(), SR))
+    held = extend_holds(result_lines, envelope(wav[0].numpy(), SR), emission, romanise, tokenize)
     log(f"held notes: lengthened {held} word(s)")
     confs = [w["conf"] for l in result_lines for w in l["words"]]
     doc = {
         "v": 1, "songId": args.song_id, "title": song.get("title"), "artist": song.get("artist"),
         "source": source, "lang": args.lang or detected_lang, "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "model": "htdemucs + torchaudio MMS_FA" + (" + faster-whisper large-v3-turbo" if source == "whisper" or check else ""),
-        "holds": 1, "check": check, "meanConf": round(sum(confs) / len(confs), 3) if confs else None,
+        "holds": 2, "check": check, "meanConf": round(sum(confs) / len(confs), 3) if confs else None,
         "lines": result_lines,
     }
     out = Path(args.out)
