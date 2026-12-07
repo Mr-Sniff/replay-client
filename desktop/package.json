@@ -14,7 +14,7 @@
     "pack": "npm run build:web && electron-builder --dir",
     "dist:linux": "npm run icon && npm run build:web && electron-builder --linux AppImage",
     "dist:win": "npm run icon && npm run build:web && electron-builder --win nsis --x64 -p never",
-    "dist:linux-tar": "npm run icon && npm run build:web && electron-builder --linux tar.gz -c.artifactName='replay-player-linux-x64.${ext}'"
+    "dist:linux-tar": "npm run icon && npm run build:web && electron-builder --linux tar.gz -c.artifactName='replay-player-linux-x64.next.${ext}' && mv -f dist/replay-player-linux-x64.next.tar.gz dist/replay-player-linux-x64.tar.gz"
   },
   "dependencies": {
     "castv2-client": "1.2.0",
