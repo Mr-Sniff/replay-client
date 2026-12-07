@@ -568,8 +568,11 @@
         const canRight = !last.rot && (i < 2 || box.r + gap + metrics.w <= box.l + rowLimit);
         const xSpan = Math.max(0, box.r - box.l - metrics.w);
 
+        // Side by side on one row needs a real word space, or two same-size words read as one
+        // ("But I" → "ButI").
+        const space = Math.max(size, last.size) * 0.3;
         const right = (): Candidate => ({
-          x: lastBox.r + gap + metrics.w / 2,
+          x: lastBox.r + space + metrics.w / 2,
           y: last.y,
           rot: false,
         });
@@ -1092,7 +1095,8 @@
           <div
             class="lyr-poster-cluster"
             class:zoom={!still}
-            style:animation-duration={`${poster.windowMs}ms`}
+            style:animation-duration={`${poster.windowMs}ms, 9s`}
+            style:animation-delay={`0ms, ${poster.windowMs}ms`}
             style:animation-play-state={player.state.playing ? 'running' : 'paused'}
           >
             {#each poster.layout.words as word, w (w)}
@@ -1218,11 +1222,20 @@
   .lyr-poster-cluster.zoom {
     /* Hold the final size when the line outlasts its window (late next line, slow position
        updates on the phone) instead of snapping back to 1. */
-    animation: lyr-poster-zoom linear forwards;
+    /* After the line's window a slow drift takes over, so a line held through a long pause keeps
+       moving gently instead of standing still. */
+    animation:
+      lyr-poster-zoom linear forwards,
+      lyr-poster-drift ease-in-out infinite alternate;
   }
   @keyframes lyr-poster-zoom {
     from { scale: 1; }
     to { scale: 1.04; }
+  }
+  @keyframes lyr-poster-drift {
+    0% { scale: 1.04; translate: 0 0; rotate: 0deg; }
+    50% { scale: 1.075; translate: 0.6% -0.8%; rotate: 0.5deg; }
+    100% { scale: 1.06; translate: -0.6% 0.5%; rotate: -0.4deg; }
   }
   .lyr-poster-word {
     position: absolute;

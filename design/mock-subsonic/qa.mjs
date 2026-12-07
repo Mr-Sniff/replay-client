@@ -1440,12 +1440,25 @@ try {
         parity: el.getAttribute('data-poster-parity'),
         line: el.querySelector('[data-poster-line]')?.getAttribute('data-poster-line') ?? null,
       }));
+    // Playback can still be settling (cold dev server): make sure it is playing before timing lines.
+    if ((await play.getAttribute('aria-label')) === 'Play') await play.click({ force: true });
+    await page.waitForFunction(() => document.querySelector('.lyr-full-play')?.getAttribute('aria-label') === 'Pause', null, { timeout: 5000 }).catch(() => undefined);
     const before = await posterState();
-    await page.waitForFunction(
-      (prev) => document.querySelector('.lyr-full [data-poster-line]')?.getAttribute('data-poster-line') !== prev,
-      before.line,
-      { timeout: 16000 },
-    );
+    await page
+      .waitForFunction(
+        (prev) => document.querySelector('.lyr-full [data-poster-line]')?.getAttribute('data-poster-line') !== prev,
+        before.line,
+        { timeout: 16000 },
+      )
+      .catch(async (error) => {
+        const diag = await page.evaluate(() => ({
+          line: document.querySelector('.lyr-full [data-poster-line]')?.getAttribute('data-poster-line'),
+          play: document.querySelector('.lyr-full-play')?.getAttribute('aria-label'),
+          ms: navigator.mediaSession?.playbackState, title: navigator.mediaSession?.metadata?.title, toast: document.querySelector('.toast')?.textContent,
+          audio: [...document.querySelectorAll('audio')].map((a) => [a.currentTime, a.paused, a.duration, a.src.slice(-40)]),
+        }));
+        throw new Error(`${error.message.split('\n')[0]} ${JSON.stringify({ before, diag })}`);
+      });
     const after = await posterState();
     assert(after.parity !== before.parity, `poster tone did not flip (${before.parity} -> ${after.parity})`);
     if (!(await page.locator('.lyr-full-ctl').evaluate((el) => el.classList.contains('show')))) {
