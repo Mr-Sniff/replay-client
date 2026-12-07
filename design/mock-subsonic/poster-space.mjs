@@ -126,13 +126,17 @@ for (const size of SIZES) {
           const s = stage.getBoundingClientRect();
           let l = Infinity, r = -Infinity, t = Infinity, b = -Infinity, minF = Infinity, maxF = 0;
           const spans = [...cluster.querySelectorAll('.lyr-poster-word')];
+          const boxes = [];
           for (const el of spans) {
             const q = el.getBoundingClientRect();
+            boxes.push({ x: Math.round((q.left + q.right) / 2), y: Math.round((q.top + q.bottom) / 2), w: Math.round(q.width), h: Math.round(q.height),
+              f: parseFloat(getComputedStyle(el).fontSize), rot: /rotate/.test(el.getAttribute('style') || '') });
             l = Math.min(l, q.left); r = Math.max(r, q.right); t = Math.min(t, q.top); b = Math.max(b, q.bottom);
             const f = parseFloat(getComputedStyle(el).fontSize);
             minF = Math.min(minF, f); maxF = Math.max(maxF, f);
           }
           return {
+            boxes,
             line: stage.getAttribute('data-poster-line'),
             text: spans.map((e) => e.textContent).join(' '),
             n: spans.length,
@@ -144,7 +148,7 @@ for (const size of SIZES) {
         if (!m) continue;
         const rec = { song: song.title, size: size.name, i, ...m };
         results.push(rec);
-        if (m.area < 0.3 || i % 10 === 0) await page.screenshot({ path: `${out}/${size.name}-${song.title.replace(/\W+/g, '_')}-${i}.png` });
+        if (process.env.SHOTS === 'all' || m.area < 0.3 || i % 10 === 0) await page.screenshot({ path: `${out}/${size.name}-${song.title.replace(/\W+/g, '_')}-${i}.png` });
       }
     }
   }

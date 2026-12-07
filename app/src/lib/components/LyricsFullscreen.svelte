@@ -380,6 +380,14 @@
    * plus where that ink box sits relative to the CSS box (advance width × font size).
    */
   function measure(text: string, size: number, weight: number): Metrics {
+    // Ink metrics scale linearly with font size: measure each word once at BASE_SIZE and scale,
+    // so the layout's many random sizes don't each cost a canvas text measurement.
+    const base = measureAt(text, BASE_SIZE, weight);
+    const k = size / BASE_SIZE;
+    return { w: base.w * k, h: base.h * k, dx: base.dx * k, dy: base.dy * k };
+  }
+
+  function measureAt(text: string, size: number, weight: number): Metrics {
     const key = `${weight}:${size}:${text}`;
     const cached = measureCache.get(key);
     if (cached !== undefined) return cached;
@@ -530,11 +538,12 @@
    * Place every word of a line once: a tight cluster built around the words placed so far.
    * Later words go right of the previous word (most common), on a new row below/above, or
    * rotated -90° along an edge. Every candidate is checked against the real ink boxes and
-   * rejected on overlap, so the dense cluster stays readable. The union box of the finished
-   * line is then centred in the viewport and scaled to fit.
+   * rejected on overlap, so the dense cluster stays readable. All random choices (sizes,
+   * preferences, candidate offsets) come from `rng`, so the same stream always arranges the
+   * line the same way; buildLayout runs it several times with one stream to get variants.
+   * Returns the placed words before centring: the first word sits at (0, 0).
    */
-  function buildLayout(line: TimedLine): PosterLineLayout {
-    const rng = seeded(seedFor(line.index, line.text));
+  function arrange(line: TimedLine, rng: () => number): PosterWordLayout[] {
     const letters = line.words.map((word) => lettersOf(word.text));
     let longest = -1;
     let longestLetters = -1;
@@ -689,15 +698,157 @@
       });
     }
 
-    const box = clusterBox(placed);
+    return placed;
+  }
+
+  interface PosterAttempt {
+    /** Placed words before centring. */
+    words: PosterWordLayout[];
+    box: Box;
+    /** Fit scale for this attempt at the current viewport. */
+    scale: number;
+    /** Share of the viewport the scaled cluster covers (0..1). */
+    fill: number;
+    /** Coarse shape description, used to keep consecutive lines from repeating. */
+    signature: string;
+  }
+
+  /** How many random arrangements are tried per line. */
+  const ATTEMPTS = 10;
+  /** Attempts filling less than this share of the best one are discarded. */
+  const GOOD_FILL = 0.8;
+  /** After a line with a sideways word, an upright attempt may fill down to this share of the best. */
+  const SIDEWAYS_FILL = 0.6;
+
+  function thirdOf(value: number, lo: number, hi: number): number {
+    const t = (value - lo) / Math.max(1, hi - lo);
+    return t < 1 / 3 ? 0 : t < 2 / 3 ? 1 : 2;
+  }
+
+  /**
+   * A coarse shape fingerprint: aspect bucket, number of rows, rotation, and which third of
+   * the cluster box holds the biggest word. Two lines with the same signature read as nearly
+   * the same layout, so consecutive duplicates are avoided.
+   */
+  function shapeSignature(words: PosterWordLayout[], box: Box): string {
+    const width = Math.max(1, box.r - box.l);
+    const height = Math.max(1, box.b - box.t);
+    const ratio = width / height;
+    const aspect = ratio < 0.6 ? 'tall' : ratio < 1.1 ? 'square' : ratio < 1.8 ? 'wide' : 'strip';
+    const rows = new Set<number>();
+    let rotated = false;
+    let biggest: PosterWordLayout | undefined;
+    for (const word of words) {
+      if (word.rot) rotated = true;
+      else rows.add(Math.round(word.y / (0.5 * BASE_SIZE)));
+      if (!biggest || word.w * word.h > biggest.w * biggest.h) biggest = word;
+    }
+    const col = thirdOf(biggest?.x ?? 0, box.l, box.r);
+    const row = thirdOf(biggest?.y ?? 0, box.t, box.b);
+    return `${aspect}/${rows.size}/${rotated ? 'r' : 'n'}/${col}${row}`;
+  }
+
+  /** One attempt: arrange the line, then measure its fitted cluster and fill of the screen. */
+  function attemptsFor(line: TimedLine, rng: () => number): PosterAttempt[] {
+    const attempts: PosterAttempt[] = [];
+    for (let n = 0; n < ATTEMPTS; n += 1) {
+      const words = arrange(line, rng);
+      const box = clusterBox(words);
+      const clusterW = Math.max(1, box.r - box.l);
+      const clusterH = Math.max(1, box.b - box.t);
+      // Fit the FULL line, so nothing jumps as words appear: 80 % width, 70 % height.
+      const scale = Math.min((viewportW * 0.8) / clusterW, (viewportH * 0.7) / clusterH, 6);
+      const fill = (clusterW * scale * clusterH * scale) / Math.max(1, viewportW * viewportH);
+      attempts.push({ words, box, scale, fill, signature: shapeSignature(words, box) });
+    }
+    return attempts;
+  }
+
+  /**
+   * Best-fit-but-random: keep the attempts that fill the screen nearly as well as the best
+   * one, then pick one uniformly. That keeps the screen use of the old single best arrangement
+   * while letting the layout vary. When a shape would repeat the previous line it is skipped,
+   * unless that would empty the good set.
+   */
+  function pickAttempt(attempts: PosterAttempt[], roll: number, skip: string | null): number {
+    let best = 0;
+    for (const attempt of attempts) best = Math.max(best, attempt.fill);
+    const good: number[] = [];
+    attempts.forEach((attempt, i) => {
+      if (attempt.fill >= best * GOOD_FILL) good.push(i);
+    });
+    // A sideways word is the most recognisable shape: never two lines in a row when avoidable
+    // (tall phone screens would otherwise pick one for every other line).
+    const afterSideways = skip !== null && skip.includes('/r/');
+    let varied = skip === null ? good : good.filter((i) => attempts[i].signature !== skip);
+    if (afterSideways) {
+      // Give up a little more fill for an upright line, rather than another sideways word.
+      const upright = attempts
+        .map((attempt, i) => ({ attempt, i }))
+        .filter(({ attempt }) => !attempt.signature.includes('/r/') && attempt.fill >= best * SIDEWAYS_FILL)
+        .map(({ i }) => i);
+      if (upright.length) varied = upright;
+    }
+    const pool = varied.length ? varied : good;
+    if (!pool.length) return 0;
+    return pool[Math.floor(roll * pool.length)];
+  }
+
+  /** The timed line just before this one, in the same list buildLayout is called from. */
+  function previousLine(line: TimedLine): TimedLine | null {
+    const at = timed.findIndex((entry) => entry === line);
+    if (at > 0) return timed[at - 1];
+    if (at === 0) return null;
+    // Not in the current list (stale call): fall back to lyric order.
+    let previous: TimedLine | null = null;
+    for (const entry of timed) {
+      if (entry.index >= line.index) break;
+      previous = entry;
+    }
+    return previous;
+  }
+
+  const signatureCache = new Map<string, string>();
+
+  /**
+   * Signature of a line's unconstrained pick: the same attempts and random pick without the
+   * anti-repeat filter, from the line's own seed. This is what the next line compares against,
+   * so a line's choice never depends on the line before it (no recursion). Cached like layouts.
+   */
+  function signatureOf(line: TimedLine): string {
+    const key = `${viewportW}x${viewportH}:${fontTick}:${line.index}:${line.text}`;
+    const cached = signatureCache.get(key);
+    if (cached !== undefined) return cached;
+    const rng = seeded(seedFor(line.index, line.text));
+    const attempts = attemptsFor(line, rng);
+    const signature = attempts[pickAttempt(attempts, rng(), null)].signature;
+    signatureCache.set(key, signature);
+    if (signatureCache.size > 240) signatureCache.clear();
+    return signature;
+  }
+
+  /**
+   * Build one line's finished layout. Ten arrangements are tried from the line's seed (one rng
+   * stream, so each differs); the pick favours good screen fill but is random, and avoids
+   * repeating the previous line's shape. The chosen cluster is then centred and scaled so
+   * nothing jumps as words appear.
+   */
+  function buildLayout(line: TimedLine): PosterLineLayout {
+    const rng = seeded(seedFor(line.index, line.text));
+    const attempts = attemptsFor(line, rng);
+    const previous = previousLine(line);
+    const skip = previous ? signatureOf(previous) : null;
+    const roll = rng();
+    // The unconstrained pick (same roll as signatureOf would use) is what the next line compares
+    // against: remember it now so the next line doesn't rebuild this line's attempts.
+    const ownKey = `${viewportW}x${viewportH}:${fontTick}:${line.index}:${line.text}`;
+    if (!signatureCache.has(ownKey)) signatureCache.set(ownKey, attempts[pickAttempt(attempts, roll, null)].signature);
+    const chosen = attempts[pickAttempt(attempts, roll, skip)];
+    const box = chosen.box;
     const cx = (box.l + box.r) / 2;
     const cy = (box.t + box.b) / 2;
-    const clusterW = Math.max(1, box.r - box.l);
-    const clusterH = Math.max(1, box.b - box.t);
-    // Scale from the FULL line so nothing jumps as words appear: 80 % width, 70 % height.
-    const scale = Math.min((viewportW * 0.8) / clusterW, (viewportH * 0.7) / clusterH, 6);
-    const words = placed.map((word) => ({ ...word, x: word.x - cx, y: word.y - cy }));
-    const layout: PosterLineLayout = { index: line.index, text: line.text, words, scale };
+    const words = chosen.words.map((word) => ({ ...word, x: word.x - cx, y: word.y - cy }));
+    const layout: PosterLineLayout = { index: line.index, text: line.text, words, scale: chosen.scale };
     layoutCache.set(`${viewportW}x${viewportH}:${fontTick}:${line.index}:${line.text}`, layout);
     if (layoutCache.size > 240) layoutCache.clear();
     return layout;
@@ -954,6 +1105,7 @@
       .then(() => {
         measureCache.clear();
         layoutCache.clear();
+        signatureCache.clear();
         measureTextZoom();
         fontTick += 1;
       })
