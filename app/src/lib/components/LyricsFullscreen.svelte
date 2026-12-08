@@ -14,6 +14,7 @@
   import { registerBack } from '../stores/back.svelte';
   import { toast } from '../stores/toast.svelte';
   import { energy } from '../energy';
+  import { lyricsLeadMs } from '../lyrics-timing';
   import { rgbToHex } from '../color';
   import Icon from './Icon.svelte';
 
@@ -134,7 +135,7 @@
 
   // Fully derived from the interpolated position: seeks and skips land on the right line at once.
   const view = $derived.by(() => {
-    const t = posMs;
+    const t = posMs + lyricsLeadMs();
     let line: TimedLine | null = null;
     for (const candidate of timed) {
       if (candidate.start <= t) line = candidate;
@@ -876,7 +877,7 @@
   // The current line's cluster, the ghost of the last finished one, and each word's sung state.
   const poster = $derived.by<PosterFrame | null>(() => {
     if (!posterActive) return null;
-    const t = posMs;
+    const t = posMs + lyricsLeadMs();
     let idx = -1;
     for (let i = 0; i < timed.length; i += 1) {
       if (timed[i].start <= t) idx = i;
@@ -948,7 +949,7 @@
   // Bold: the whole current line at once, with a hard colour cut on every line.
   const bold = $derived.by<BoldFrame | null>(() => {
     if (!boldActive) return null;
-    const t = posMs;
+    const t = posMs + lyricsLeadMs();
     let idx = -1;
     for (let i = 0; i < timed.length; i += 1) {
       if (timed[i].start <= t) idx = i;
@@ -1481,10 +1482,12 @@
     from { letter-spacing: -0.01em; }
     to { letter-spacing: calc(-0.01em + var(--hold-spread, 0em)); }
   }
-  /* Each word slides into place from the lower left, sharpening as it lands. */
+  /* Each word slides into place from the lower left, sharpening as it lands. It is readable
+     almost at once (fast songs need a word every ~150 ms); the motion settles after. */
   @keyframes lyr-poster-pop {
-    from { opacity: 0; translate: -0.22em 0.28em; scale: .94; filter: blur(5px); }
-    55% { opacity: 1; }
+    from { opacity: .3; translate: -0.16em 0.2em; scale: .96; filter: blur(2px); }
+    12% { opacity: 1; filter: blur(0.5px); }
+    40% { filter: blur(0); }
     to { opacity: 1; translate: 0 0; scale: 1; filter: blur(0); }
   }
   .lyr-poster-echo {

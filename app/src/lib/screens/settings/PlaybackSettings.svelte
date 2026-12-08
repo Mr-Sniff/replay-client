@@ -18,6 +18,18 @@
     else void settings.patch({ mobileFormat: format });
   }
 
+  const LYRICS_OFFSETS = [-300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, 300];
+
+  function offsetLabel(ms: number): string {
+    if (ms === 0) return 'Default';
+    return ms > 0 ? `${ms} ms earlier` : `${-ms} ms later`;
+  }
+
+  function setLyricsOffset(value: string): void {
+    const n = Number(value);
+    void settings.patch({ lyricsOffsetMs: Number.isFinite(n) ? Math.max(-300, Math.min(300, n)) : 0 });
+  }
+
   function setBackgroundMotion(value: string): void {
     void settings.patch({ backgroundMotion: value as 'system' | 'always' | 'off' });
   }
@@ -59,6 +71,23 @@
   </div>
   <p class="setting-note">
     “Original” streams the file untouched. Opus and MP3 are converted by Navidrome on the fly.
+  </p>
+  <div class="setting-row">
+    <label class="setting-name" for="lyrics-offset">Lyrics timing</label>
+    <select
+      id="lyrics-offset"
+      class="select"
+      value={String(settings.s.lyricsOffsetMs ?? 0)}
+      onchange={(e) => setLyricsOffset(e.currentTarget.value)}
+    >
+      {#each LYRICS_OFFSETS as ms (ms)}
+        <option value={String(ms)}>{offsetLabel(ms)}</option>
+      {/each}
+    </select>
+  </div>
+  <p class="setting-note">
+    Shifts synced lyrics against the music. If words light up after they are sung, pick “earlier”;
+    if they come too soon, pick “later”. Bluetooth headphones usually need earlier.
   </p>
 </section>
 

@@ -11,6 +11,7 @@ import { WebPlugin } from '@capacitor/core';
 import type { PluginListenerHandle } from '@capacitor/core';
 import { clearDiagLines, diagLines, diagLog, stripQuery } from '../diag';
 import { desktopApi, isDesktop } from '../desktop';
+import { setOutputLatencyMs } from './output-latency';
 import type {
   DesktopCastItem,
   DesktopCastStartOptions,
@@ -348,6 +349,14 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
   private bassAverage = 0;
   private lastLevelsAt = 0;
   private audioCtx: AudioContext | null = null;
+
+  /** The audio graph's output delay, so word-synced lyrics can run that much ahead. */
+  private noteOutputLatency(): void {
+    const ctx = this.audioCtx;
+    if (!ctx) return;
+    const seconds = (ctx.baseLatency || 0) + (('outputLatency' in ctx ? ctx.outputLatency : 0) || 0);
+    setOutputLatencyMs(seconds * 1000);
+  }
   private analyser: AnalyserNode | null = null;
   private analyserTried = false;
   private timeData: Uint8Array<ArrayBuffer> | null = null;
@@ -697,6 +706,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
       silent.connect(ctx.destination);
 
       this.audioCtx = ctx;
+      this.noteOutputLatency();
       this.analyser = analyser;
       this.midAnalyser = mid;
       this.sideAnalyser = side;
@@ -752,6 +762,7 @@ export class ReplayPlayerWeb extends WebPlugin implements ReplayPlayerPlugin {
     const timeData = this.timeData;
     const freqData = this.freqData;
     if (analyser && timeData && freqData && this.audioCtx?.state === 'running') {
+      this.noteOutputLatency();
       analyser.getByteTimeDomainData(timeData);
       let sum = 0;
       let peak = 0;

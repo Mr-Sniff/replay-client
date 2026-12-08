@@ -26,6 +26,7 @@
   import Cover from '../components/Cover.svelte';
   import Icon from '../components/Icon.svelte';
   import LyricsFullscreen from '../components/LyricsFullscreen.svelte';
+  import { lyricsLeadMs } from '../lyrics-timing';
 
   type NowTab = 'info' | 'queue' | 'lyrics' | 'playback';
 
@@ -202,7 +203,7 @@
     const entry = activeLyrics;
     if (!entry || !entry.synced) return -1;
     const offset = entry.offset ?? 0;
-    const t = player.state.positionMs + offset;
+    const t = player.state.positionMs + offset + lyricsLeadMs();
     let found = -1;
     entry.line.forEach((line, index) => {
       if (line.start !== undefined && line.start <= t) found = index;
@@ -1411,7 +1412,7 @@
                       }}
                     >
                       {#if i === activeLine && line.words?.length}
-                        {#each line.words as word, w (w)}<span class="lyr-word" class:sung={position >= word.start}>{word.text}</span>{' '}{/each}
+                        {#each line.words as word, w (w)}<span class="lyr-word" class:sung={position + lyricsLeadMs() >= word.start}>{word.text}</span>{' '}{/each}
                       {:else}
                         {line.value || '·'}
                       {/if}

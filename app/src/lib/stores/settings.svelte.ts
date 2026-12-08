@@ -27,6 +27,8 @@ export interface Settings {
   lyricsAccent: boolean;
   /** Full-screen lyrics look: word-by-word, one whole bold line, or a kinetic word cloud. */
   lyricsStyle: 'classic' | 'bold' | 'poster';
+  /** Lyrics timing adjustment in ms, -300..300: positive shows words earlier (default 0). */
+  lyricsOffsetMs: number;
   /** Playback rate 0.5–2.0, pitch preserved (default 1). */
   playbackSpeed: number;
   /** Crossfade length in seconds, 0 = off (gapless), up to 12. */
@@ -74,6 +76,7 @@ export function defaultSettings(): Settings {
     deviceName: 'my phone',
     lyricsAccent: false,
     lyricsStyle: 'classic',
+    lyricsOffsetMs: 0,
     playbackSpeed: 1,
     crossfadeSeconds: 0,
     crossfadeSkipAlbums: true,
